@@ -172,6 +172,7 @@ declare module "@earendil-works/pi-coding-agent" {
 			) => Promise<void> | void,
 		): void;
 		on(event: "agent_start" | "agent_settled", handler: (event: unknown, ctx: ExtensionContext) => Promise<void> | void): void;
+		on(event: "message_start", handler: (event: { message: { role?: string; content?: unknown } }, ctx: ExtensionContext) => Promise<void> | void): void;
 		on(
 			event: "message_update",
 			handler: (
