@@ -1,9 +1,26 @@
-# Custom OMP harness plugins
+# Harness plugins
 
-Personal extensions loaded from `~/.omp/agent/extensions/`.
+Private collection of personal harness extensions. Clone it **outside** the harnesses' extension directories:
 
-## Plugins
+```sh
+gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins"
+```
 
-- `codex-usage-bar/`: adds remaining Codex quota windows to the OMP status line while preserving the configured layout.
+## OMP
 
-Clone this repository into `~/.omp/agent/extensions/` to use the plugins. The repository contains plugin source only; keep OMP configuration, credentials, sessions, and caches outside Git.
+[`codex-usage-bar`](omp/codex-usage-bar/) displays remaining quota in the status line on OMP 19.2. Link only its directory:
+
+```sh
+omp plugin link "$HOME/src/harness-plugins/omp/codex-usage-bar"
+```
+
+If upgrading from `omp-harness-plugins`, remove the previous link or plugin registration before linking the new path. Restart OMP.
+
+## Pi
+
+- [`nerd-footer`](pi/nerd-footer/): theme-aware editor and modular status line.
+- [`pi-guardian`](pi/pi-guardian/): intent-aware tool approval.
+
+Install both with `pi install "$HOME/src/harness-plugins"` or `pi install git:github.com/skeltavik/harness-plugins`. Use `pi config` to select which extensions load from the catalog. Alternatively, install just `"$HOME/src/harness-plugins/pi/nerd-footer"` or `"$HOME/src/harness-plugins/pi/pi-guardian"` as a local package.
+
+Before enabling a migrated extension, disable its old package or local copy to prevent duplicate handlers. Keep credentials, personal settings, sessions and caches outside Git.

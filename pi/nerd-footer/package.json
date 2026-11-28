@@ -1,0 +1,32 @@
+{
+  "name": "pi-nerd-footer",
+  "version": "1.0.0",
+  "description": "Modular, theme-aware 2-line editor and Nerd Font status line extension for Pi",
+  "main": "src/index.ts",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "nerd-font",
+    "status-line",
+    "footer"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}

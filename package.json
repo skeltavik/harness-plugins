@@ -1,0 +1,14 @@
+{
+  "name": "harness-plugins",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  },
+  "pi": {
+    "extensions": ["./pi/nerd-footer/src/index.ts", "./pi/pi-guardian/src/index.ts"]
+  }
+}

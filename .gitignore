@@ -4,3 +4,11 @@ dist/
 .DS_Store
 .env
 .env.*
+coverage/
+LOCAL.md
+auth.json
+mcp.json
+nerd-footer.json
+auto-mode*.json
+auto-mode*.jsonl
+auto-mode*.lock.sqlite*

@@ -1,0 +1,287 @@
+/**
+ * Pi Theme-Aware Clean 2-Line Editor + Modular Nerd Font Status Line Extension
+ *
+ * Keeps Pi's native 2-line editor layout (no enclosing box, no heavy powerline pills)
+ * while removing clashing thinking-level borders and adding a modular, theme-aware
+ * Nerd Font status line underneath with per-model vendor glyphs.
+ *
+ * Commands:
+ * - /footer                           Cycle style: clean -> compact -> default
+ * - /footer <clean|compact|default>   Set style
+ * - /footer context                   Toggle embedded context bar vs right-side badge
+ * - /footer spacing                   Toggle icon gap (wide 2-space vs compact 1-space)
+ * - /footer modules                   Show enabled/disabled modules
+ * - /footer toggle|enable|disable <m> Configure individual modules
+ * - /footer reset                     Reset all settings and modules to defaults
+ */
+
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	ReadonlyFooterDataProvider,
+	Theme,
+} from "@earendil-works/pi-coding-agent";
+import type { TUI } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { registerFooterCommand } from "./commands.ts";
+import { createCleanTwoLineEditor } from "./editor.ts";
+import { formatTerminalTitle } from "./format.ts";
+import { AutoModeTracker } from "./providers/companions.ts";
+import { CopilotQuotaProvider } from "./providers/copilot-quota.ts";
+import { GitStatusProvider } from "./providers/git.ts";
+import { McpStatusProvider } from "./providers/mcp.ts";
+import { UsageTracker } from "./providers/usage.ts";
+import { renderExtensionStatusLine, renderStatusBar } from "./render.ts";
+import { loadSettings, saveSettings } from "./settings.ts";
+import type { FooterSettings, TextMeasureOps } from "./types.ts";
+
+export * from "./commands.ts";
+export * from "./context-track.ts";
+export * from "./format.ts";
+export * from "./providers/companions.ts";
+export * from "./providers/copilot-quota.ts";
+export * from "./providers/git.ts";
+export * from "./providers/mcp.ts";
+export * from "./providers/usage.ts";
+export * from "./render.ts";
+export * from "./settings.ts";
+export * from "./symbols.ts";
+export * from "./types.ts";
+
+const TUI_MEASURE: TextMeasureOps = {
+	visibleWidth,
+	truncateToWidth,
+};
+
+export default function nerdFooterExtension(pi: ExtensionAPI) {
+	let settings: FooterSettings = loadSettings();
+	let isAgentWorking = false;
+
+	let activeTui: TUI | null = null;
+	let activeFooterData: ReadonlyFooterDataProvider | null = null;
+	let activeCtx: ExtensionContext | null = null;
+	let currentCwd = process.cwd();
+
+	const requestRender = () => {
+		activeTui?.requestRender();
+	};
+
+	const gitProvider = new GitStatusProvider(requestRender);
+	const mcpProvider = new McpStatusProvider(requestRender, () => pi.getAllTools());
+	const copilotQuotaProvider = new CopilotQuotaProvider(requestRender);
+	const usageTracker = new UsageTracker(requestRender);
+	const autoModeTracker = new AutoModeTracker(pi, requestRender);
+
+	const updateTerminalTitle = (ctx: ExtensionContext | null = activeCtx) => {
+		if (!ctx?.hasUI || !settings.modules.terminalTitle) return;
+		const title = formatTerminalTitle(
+			ctx.sessionManager.getCwd(),
+			activeFooterData?.getGitBranch(),
+			ctx.sessionManager.getSessionName(),
+			isAgentWorking,
+		);
+		ctx.ui.setTitle(title);
+	};
+
+	const syncProviders = (cwd: string) => {
+		currentCwd = cwd;
+		const active = settings.style !== "default";
+
+		if (active && settings.modules.git) {
+			gitProvider.start(cwd);
+		} else {
+			gitProvider.clear();
+		}
+
+		if (active && settings.modules.mcp) {
+			mcpProvider.start(cwd);
+		} else {
+			mcpProvider.stop();
+		}
+
+		if (active && settings.modules.copilotQuota) {
+			copilotQuotaProvider.start();
+		} else {
+			copilotQuotaProvider.clear();
+		}
+
+		if (active && settings.modules.autoMode) {
+			autoModeTracker.query();
+		}
+	};
+
+	const applyLayout = (ctx: ExtensionContext) => {
+		if (!ctx.hasUI) return;
+
+		if (settings.style === "default") {
+			activeFooterData = null;
+			ctx.ui.setEditorComponent(undefined);
+			ctx.ui.setFooter(undefined);
+			return;
+		}
+
+		if (settings.modules.editor) {
+			ctx.ui.setEditorComponent((tui, editorTheme, keybindings) => {
+				activeTui = tui;
+				return createCleanTwoLineEditor(ctx, tui, editorTheme, keybindings);
+			});
+		} else {
+			ctx.ui.setEditorComponent(undefined);
+		}
+
+		const barStyle = settings.style;
+		ctx.ui.setFooter((tui, theme: Theme, footerData) => {
+			activeTui = tui;
+			activeFooterData = footerData;
+
+			const unsubBranch = footerData.onBranchChange(() => {
+				if (settings.modules.git) {
+					gitProvider.refresh(ctx.sessionManager.getCwd());
+				}
+				updateTerminalTitle(ctx);
+				tui.requestRender();
+			});
+
+			return {
+				dispose() {
+					unsubBranch();
+					activeFooterData = null;
+				},
+				invalidate() {},
+				render(width: number): string[] {
+					const extStatuses = footerData.getExtensionStatuses();
+					const autoModeState = autoModeTracker.getState();
+					const contextUsage = ctx.getContextUsage();
+					const contextWindow = contextUsage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
+					const contextPercent = contextUsage?.percent ?? null;
+
+					const lines = [
+						renderStatusBar({
+							theme,
+							width,
+							barStyle,
+							settings,
+							measure: TUI_MEASURE,
+							cwd: ctx.sessionManager.getCwd(),
+							branch: footerData.getGitBranch(),
+							sessionName: ctx.sessionManager.getSessionName(),
+							modelId: ctx.model?.id ?? "no-model",
+							modelProvider: ctx.model?.provider,
+							modelReasoning: Boolean(ctx.model?.reasoning),
+							thinkingLevel: pi.getThinkingLevel(),
+							copilotRoute: extStatuses.get("copilot-auto"),
+							gitStatus: gitProvider.getState(),
+							autoModeState,
+							mcpCounts: mcpProvider.getCounts(),
+							usage: usageTracker.computeUsageStats(ctx),
+							tps: usageTracker.getDisplayedTps(),
+							copilotQuota: copilotQuotaProvider.getState(),
+							contextPercent,
+							contextWindow,
+						}),
+					];
+
+					const exclude = new Set<string>();
+					if (settings.modules.model && settings.modules.copilotRoute) {
+						exclude.add("copilot-auto");
+					}
+					if (settings.modules.autoMode && autoModeState) {
+						exclude.add("auto-mode");
+					}
+					const extLine = renderExtensionStatusLine(
+						extStatuses,
+						theme,
+						width,
+						TUI_MEASURE,
+						exclude,
+					);
+					if (extLine !== null) {
+						lines.push(extLine);
+					}
+					return lines;
+				},
+			};
+		});
+	};
+
+	// Lifecycle events
+	pi.on("session_start", async (_event, ctx) => {
+		activeCtx = ctx;
+		usageTracker.invalidateCache();
+		syncProviders(ctx.sessionManager.getCwd());
+		applyLayout(ctx);
+		updateTerminalTitle(ctx);
+	});
+
+	pi.on("session_shutdown", async () => {
+		gitProvider.stop();
+		mcpProvider.stop();
+		copilotQuotaProvider.stop();
+		activeTui = null;
+		activeFooterData = null;
+		activeCtx = null;
+		usageTracker.invalidateCache();
+	});
+
+	pi.on("agent_start", async (_event, ctx) => {
+		activeCtx = ctx;
+		isAgentWorking = true;
+		updateTerminalTitle(ctx);
+	});
+
+	pi.on("message_start", async (event) => {
+		usageTracker.onMessageStart(event.message.role);
+	});
+
+	pi.on("message_update", async (event) => {
+		usageTracker.onMessageUpdate(event.message.role, event.assistantMessageEvent);
+	});
+
+	pi.on("message_end", async (event) => {
+		usageTracker.onMessageEnd(event.message);
+	});
+
+	pi.on("tool_execution_end", async () => {
+		if (settings.style !== "default" && settings.modules.git) {
+			gitProvider.refresh(currentCwd);
+		}
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		activeCtx = ctx;
+		isAgentWorking = false;
+		usageTracker.onAgentSettled();
+		if (settings.style !== "default") {
+			if (settings.modules.git) gitProvider.refresh(currentCwd);
+			if (settings.modules.copilotQuota) void copilotQuotaProvider.refresh();
+		}
+		updateTerminalTitle(ctx);
+		requestRender();
+	});
+
+	pi.on("model_select", async () => {
+		requestRender();
+	});
+
+	pi.on("thinking_level_select", async () => {
+		requestRender();
+	});
+
+	pi.on("session_info_changed", async (_event, ctx) => {
+		activeCtx = ctx;
+		updateTerminalTitle(ctx);
+		requestRender();
+	});
+
+	registerFooterCommand(pi, {
+		getSettings: () => settings,
+		updateSettings: (next, ctx) => {
+			settings = next;
+			void saveSettings(settings);
+			syncProviders(ctx.sessionManager.getCwd());
+			applyLayout(ctx);
+			updateTerminalTitle(ctx);
+			requestRender();
+		},
+	});
+}
