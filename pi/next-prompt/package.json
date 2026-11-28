@@ -1,0 +1,18 @@
+{
+  "name": "harness-next-prompt",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "scripts": { "typecheck": "tsc --noEmit", "test": "bun test" },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.6.1",
+    "@earendil-works/pi-tui": ">=1.6.1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-tui": "1.6.1",
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  },
+  "pi": { "extensions": ["./src/index.ts"] }
+}

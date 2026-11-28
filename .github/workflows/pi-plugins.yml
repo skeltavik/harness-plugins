@@ -32,9 +32,10 @@ jobs:
         run: |
           bun install --cwd pi/pi-guardian --frozen-lockfile --ignore-scripts
           bun install --cwd pi/nerd-footer --frozen-lockfile --ignore-scripts
-      - name: Typecheck and test both extensions
+          bun install --cwd pi/next-prompt --frozen-lockfile --ignore-scripts
+      - name: Typecheck and test Pi extensions
         run: |
-          for dir in pi/pi-guardian pi/nerd-footer; do
+          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt; do
             bun run --cwd "$dir" typecheck
             bun run --cwd "$dir" test
           done

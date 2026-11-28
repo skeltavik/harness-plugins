@@ -24,7 +24,8 @@ If upgrading from `omp-harness-plugins`, remove the previous link or plugin regi
 
 - [`nerd-footer`](pi/nerd-footer/): theme-aware editor and modular status line.
 - [`pi-guardian`](pi/pi-guardian/): intent-aware tool approval.
+- [`next-prompt`](pi/next-prompt/): OMP-style follow-up suggestions in the Pi input box.
 
-Install both with `pi install "$HOME/src/harness-plugins"` or `pi install git:github.com/skeltavik/harness-plugins`. Use `pi config` to select which extensions load from the catalog. Alternatively, install just `"$HOME/src/harness-plugins/pi/nerd-footer"` or `"$HOME/src/harness-plugins/pi/pi-guardian"` as a local package.
+Install the catalog with `pi install "$HOME/src/harness-plugins"` or `pi install git:github.com/skeltavik/harness-plugins`. Use `pi config` to select which extensions load, or install a single subdirectory such as `"$HOME/src/harness-plugins/pi/next-prompt"` as a local package.
 
 Before enabling a migrated extension, disable its old package or local copy to prevent duplicate handlers. Keep credentials, personal settings, sessions and caches outside Git.
