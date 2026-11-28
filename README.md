@@ -25,6 +25,7 @@ If upgrading from `omp-harness-plugins`, remove the previous link or plugin regi
 - [`nerd-footer`](pi/nerd-footer/): theme-aware editor and modular status line.
 - [`pi-guardian`](pi/pi-guardian/): intent-aware tool approval.
 - [`next-prompt`](pi/next-prompt/): OMP-style follow-up suggestions in the Pi input box.
+- [`codex-web-search`](pi/codex-web-search/): Pi's `web_search` tool backed by Codex's standalone alpha search. Install separately with `pi install ./pi/codex-web-search` and sign in with `/login openai-codex`. On Omarchy, disable the stock search tool in Pi's user settings by adding `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` to avoid a duplicate tool. Only the public query goes to OpenAI, even when chatting with a local model. The tool uses a personal Codex OAuth login and the official endpoint only; search may count toward your Codex quota.
 
 Install the catalog with `pi install "$HOME/src/harness-plugins"` or `pi install git:github.com/skeltavik/harness-plugins`. Use `pi config` to select which extensions load, or install a single subdirectory such as `"$HOME/src/harness-plugins/pi/next-prompt"` as a local package.
 
