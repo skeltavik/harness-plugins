@@ -57,6 +57,7 @@ if (process.argv[2] !== "--isolated") {
 		const commands = runner.getRegisteredCommands().map(({ name }) => name);
 		assert.equal(commands.filter((name) => name === "auto").length, 1, "Expected one Guardian /auto command");
 		assert.equal(commands.filter((name) => name === "footer").length, 1, "Expected one Nerd Footer /footer command");
+		assert.equal(commands.filter((name) => name === "next-prompt").length, 1, "Expected one /next-prompt command");
 		for (const event of ["session_start", "agent_settled", "tool_call", "tool_result"]) {
 			assert(runner.hasHandlers(event), `Guardian did not register ${event}`);
 		}
@@ -70,7 +71,7 @@ if (process.argv[2] !== "--isolated") {
 		assert.equal(result?.block, true);
 		assert.match(result?.reason ?? "", /^Classifier unavailable:/);
 		assert.equal(fetchAttempts, 0, "Guardian attempted network access in the offline smoke");
-		console.log("Pi 1.6.1 loaded both extensions from the catalog and dispatched Guardian's tool_call hook offline.");
+		console.log("Pi 1.6.1 loaded all three extensions from the catalog and dispatched Guardian's tool_call hook offline.");
 	} finally {
 		await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		session.dispose();

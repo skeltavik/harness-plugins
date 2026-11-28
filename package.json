@@ -9,6 +9,6 @@
     "@earendil-works/pi-tui": "*"
   },
   "pi": {
-    "extensions": ["./pi/nerd-footer/src/index.ts", "./pi/pi-guardian/src/index.ts"]
+    "extensions": ["./pi/nerd-footer/src/index.ts", "./pi/pi-guardian/src/index.ts", "./pi/next-prompt/src/index.ts"]
   }
 }
