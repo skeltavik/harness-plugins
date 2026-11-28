@@ -115,8 +115,8 @@
     <text x="856" y="276" class="body">• The AI's reason</text>
     <line x1="856" y1="294" x2="994" y2="294" stroke="#f85149" stroke-opacity="0.25"/>
     <text x="856" y="318" class="body">You allow or block</text>
-    <text x="856" y="336" class="body">and Pi remembers</text>
-    <text x="856" y="354" class="body">for next time.</text>
+    <text x="856" y="336" class="body">and choose whether</text>
+    <text x="856" y="354" class="body">to teach a rule.</text>
   </g>
 
   <!-- Straight green arrows down to Runs automatically (ZERO crossings!) -->

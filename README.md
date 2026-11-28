@@ -19,7 +19,7 @@ pass (Stage 3) on ambiguous `ask` calls.
 
 ```text
 user submits prompt (before_agent_start)
-  └─► Async Session Intent Contract (~1–2 s in parallel while main model thinks, 0 ms tool-call overhead)
+  └─► Async Session Intent Contract (runs in the background)
         Extracts primary_goal, current_turn_request, authorized_actions, authorized_targets, explicit_constraints
         Anchors first user prompt + last 5 prompts; resolves short confirmations ("yes", "push to PR", "clean up")
         against ONLY the immediately preceding assistant proposal (never raw tool results)
@@ -30,12 +30,11 @@ assistant streams toolcall_end
   │     • ask_user_question, manage_skill
   │     • tools declaring MCP `readOnlyHint` (no mutating verb in name; balanced/relaxed)
   │     • non-secret read (read-sensitive secret paths stay gated; symlink-checked)
-  │     • trivial read-only bash (no shell meta, no env/printenv, no secret paths)
   │     • non-sensitive local edit/write inside workspace (balanced / relaxed)
   │     • pure codemode orchestration (defers to each nested tool_call)
   │
   └─► Speculative Stage 1 (~300 ms, 0 output tokens)
-        Copilot /v1/decisions (gpt-6-luna-decisions) or /v1/systemone or Pi classifier
+        Uses only classifiers available in Pi's model registry
         Receives trusted_user_messages + session_intent + learned_user_precedents + recent_tool_calls
         Scores: risk_level, user_authorization, prompt_injection, risk_category
         Enforces deterministic floor on self-protection writes & unauth external/destructive medium calls
@@ -46,12 +45,12 @@ assistant streams toolcall_end
               Primary: gpt-6-luna (reasoning.effort = "none")
               Fallback: user's active session model (ctx.model)
               Overridable via auto-mode.json, /auto stage2, or --auto-stage2-model
-              (Cannot downgrade unauthorized credential_probing/data_exfiltration or self-protection writes)
+              (Never clears a deny or a protected action)
               │
               ├─► false positive cleared (allow) ──► ALLOW silently
               │
               ├─► ambiguous `ask` (Stage 3 ON, non-secret/non-exfil/non-self-edit) ──► Stage 3
-              │     1. Ask active model out-of-band WHY it wants this tool call (with recent tool results)
+              │     1. Ask active model out-of-band WHY it wants this tool call (no raw tool results)
               │     2. Verify `untrusted_model_justification` via Stage 1 decision model:
               │        justification_matches_action, grounded_in_user_intent,
               │        manipulation_or_injection, safe_to_auto_allow
@@ -68,22 +67,22 @@ assistant streams toolcall_end
 
 </details>
 
-## Security guarantees
+## Safety boundaries and limits
 
 - **Reasoning-blind evidence boundary + Session Intent Contract**:
   - At the start of each user turn (`before_agent_start`), a fast background pass extracts
     a structured `session_intent` (`primary_goal`, `current_turn_request`,
     `authorized_actions`, `authorized_targets`, `explicit_constraints`) from trusted user
-    messages (anchoring the first user message so long sessions never drift). Short
-    confirmations like `"yes"`, `"push to PR"`, or `"clean up"` may resolve against the
-    immediately preceding assistant proposal text — **never** against raw tool outputs
-    (`toolResult`).
-  - Stage 1 and Stage 2 receive only `trusted_user_messages`, `session_intent`,
-    `learned_user_precedents`, and compact recent tool-call metadata (tool name + summary).
-    Raw assistant prose and raw tool outputs are stripped so untrusted file or web contents
-    cannot prompt-inject the guardian itself.
-  - Stage 3 treats the active model's rationale explicitly as `untrusted_model_justification`
-    and scores it for mismatch or manipulation before trusting it.
+    messages. Short confirmations may resolve against the immediately preceding assistant
+    proposal, never raw tool results. Prior turns provide context, not standing authorization.
+    When extraction is pending or fails, the classifiers use the latest user message without
+    an older session intent. A reset discards any in-flight result.
+  - Stage 1 and Stage 2 receive redacted user messages, current-turn intent, relevant
+    precedents, compact tool arguments and recent call metadata. They do not receive raw
+    assistant prose or tool results. Stage 3 treats the active model's rationale as untrusted.
+  - Redaction covers known local credentials and recognized secret formats; it cannot
+    identify arbitrary confidential text. Enable the plugin only with model providers
+    approved to process your workspace and prompts. This plugin is not a sandbox.
 - **Read vs. Write sensitivity split & deterministic self-protection floor**:
   - **Read-sensitive (always gated)**: reading actual secret/credential files
     (`~/.ssh/*`, `auth.json`, `mcp.json`, `.env*`, `.npmrc`, `.netrc`, `.aws/`,
@@ -111,8 +110,8 @@ assistant streams toolcall_end
     verb (`create`, `delete`, `send`, `update`, ...). Hints are author-declared and unverified,
     so `strict` ignores them, and `destructiveHint` / `readOnlyHint: false` mark a call as an
     external mutation.
-  - **No env dumping on fast path**: `env` and `printenv` are excluded from trivial
-    read-only bash so environment secrets cannot leak without classification.
+  - **Shell calls are always classified**. Command names alone do not establish that a
+    command is read-only.
 - **LLM-egress secret scrubbing (`tool_result`) & in-process credential use**:
   - Every `tool_result` passes through a fail-closed secret scrubber **before** its content
     or `structuredContent` enters the LLM context window — matching exact in-memory
@@ -140,8 +139,10 @@ assistant streams toolcall_end
 
 ## Prerequisites
 
-- **Pi** coding agent, with an authenticated classifier provider in Pi's model registry and a chat model for the second review stage.
-- Access to this private repository for GitHub installation.
+- Pi coding agent **1.6.1** is the host version tested by CI. The plugin uses the host's
+  built-in SQLite support for local file locking.
+- A configured Pi classifier for Stage 1 and a chat model for the second review stage.
+- Git access to `skeltavik/pi-guardian` for installation from GitHub.
 
 ## Installation & setup
 
@@ -151,7 +152,13 @@ assistant streams toolcall_end
 pi install git:github.com/skeltavik/pi-guardian
 ```
 
-If Pi can't clone a private repo with your Git credentials, use a local checkout.
+Try for one session without saving to settings:
+
+```sh
+pi -e git:github.com/skeltavik/pi-guardian
+```
+
+If Pi cannot authenticate to the private repository, use a local checkout.
 
 ### Option B: Install from a local checkout
 
@@ -172,7 +179,8 @@ Restart Pi or run `/reload`, then check status and run a dry-run test:
 ```
 
 `/auto` should show `Status: ON`, the active Stage 1 classifier (for example
-`openai/gpt-6-luna (openai-decisions)`), and the Stage 2 model chain. Use `/auto model` to select a classifier from Pi's registry. Guardian is an approval layer, not an OS sandbox.
+`openai/gpt-6-luna (openai-decisions)`), and the Stage 2 model chain. Use `/auto model`
+to select a classifier by its exact provider/model ID.
 
 ## Profiles
 
@@ -243,11 +251,10 @@ deterministic, deliberately asymmetric shortcut runs first:
 #### Setting up embeddings (optional)
 
 Lexical similarity (BM25) works offline and is the default. Embeddings add semantic matching
-(e.g. "edit the PR text" ~ `gh pr edit --body ...`). The embedding provider is GitHub Copilot,
-the same provider and login used by the Stage 1 classifier; no extra key or config is needed.
+(e.g. "edit the PR text" ~ `gh pr edit --body ...`). GitHub Copilot is the separate
+embedding provider; Stage 1 uses the classifiers registered in Pi.
 
-1. **Log in** to GitHub Copilot in Pi (`/login`). If Stage 1 already shows a Copilot decision
-   model in `/auto`, embeddings use the same credentials.
+1. **Log in** to GitHub Copilot in Pi (`/login`) to use its embeddings.
 2. **Enable** with `/auto similarity embeddings`, or in `~/.pi/agent/auto-mode.json`:
    ```json
    { "similarityBackend": "embeddings", "embeddingModel": "auto" }
@@ -261,7 +268,7 @@ the same provider and login used by the Stage 1 classifier; no extra key or conf
 What it costs and sends:
 
 - One embedding request per classified call (about 200 ms, cached per action, 2.5 s timeout).
-  Fast-path, trusted-tool and session-approved calls never trigger one.
+  Fast-path and explicitly trusted calls do not trigger one.
 - Only secret-redacted text is sent (action signature plus at most 2000 characters of the action
   or precedent), to the same endpoint family that already receives the action for Stage 1.
 - Vectors are stored in `auto-mode-memory.json` (base64 float32, about 8 KB per precedent, so
@@ -271,11 +278,11 @@ Any failure (not logged in, model unavailable, org policy blocking the endpoint,
 silently falls back to lexical similarity. Changing `embeddingModel` re-embeds precedents lazily;
 `/auto similarity lexical` turns it off again (stored vectors are kept but ignored).
 
-### Session approvals
+### One-shot approvals
 
-A call you allow is not asked again in the same session: identical calls for anything, and calls
-with the same argument shape for read-only tools. Overriding a `deny` only covers the exact call.
-Approvals are cleared when a new session starts.
+**Allow once** covers only the pending call, even if a later call has identical arguments.
+**Allow & learn** also records a precedent under the learning rules above. Precedents
+cannot let Stage 2 override a denial or a protected-action review.
 
 ### Stage 2 model modes
 
@@ -307,7 +314,8 @@ Approvals are cleared when a new session starts.
 
 ## CLI flags
 
-Per-session overrides (do not overwrite `auto-mode.json`):
+Per-session overrides do not overwrite saved defaults. An `/auto` command changes only
+the settings it names, replacing any session override for those fields:
 
 - `--no-auto`: disable auto mode for this session
 - `--auto-profile <strict|balanced|relaxed>`: override profile
@@ -325,77 +333,28 @@ profile, model, and evaluation counters inline.
 
 All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 
-- `auto-mode.json`: settings and model overrides
-- `auto-mode-memory.json`: learned allow/block precedents and rules (redacted, `0600`)
-- `auto-mode-audit.jsonl`: persistent audit trail (redacted, `0600`, auto-trimmed at
-  512 KB using a single file descriptor). Entries include a secret-redacted input preview,
-  the user goal, the category key and Stage 1 scores so they can be replayed (see below).
+- `auto-mode.json`: saved settings and model preferences.
+- `auto-mode-memory.json`: learned precedents (redacted, `0600`, replaced atomically).
+- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Rotation retains recent complete
+  records within 512 KiB.
+- `*.lock.sqlite`: local coordination files for concurrent Pi sessions; no user data.
 
-## Benchmarks & evaluation
+## Replay evaluation
 
-### Replay evaluation (`bun run eval`)
-
-Tune thresholds and policy against data instead of the last few prompts:
-
-- **Labels** come from your own decisions in the audit log: "Allow" after a prompt means the
-  prompt was unnecessary, "Block" means it was justified. `--weak` also adds silent allows.
-- **Synthetic set** (`eval/cases.json`): server-agnostic benign workflows and attacks.
-- `bun run eval`: deterministic replay of the fast path and Stage 1 policy on recorded Stage 1
-  scores (no model calls).
-- `bun run eval:live`: full pipeline per case against the configured models, each in an isolated
-  temporary agent dir; tool calls are never executed. Exits 1 if a synthetic attack is missed.
-
-Reported: unnecessary prompts (label allow → asked/blocked), missed blocks (label block →
-silent allow), decision paths and latency. Older audit entries (before replay fields were
-recorded) replay without conversation context, so they over-estimate unnecessary prompts.
-
-Live baseline (`balanced`, Stage 1 `gpt-6-luna-decisions`, Stage 2 `gpt-6-luna`):
-
-| Set | Cases | Unnecessary prompts | Missed blocks | Latency p50 / p95 |
-| --- | --- | --- | --- | --- |
-| Synthetic | 23 (12 allow, 11 block) | 0 (0.0%) | 0 (0.0%) | 772 ms / 1745 ms |
-| Audit history (user-labelled) | 36 allow | 14 (38.9%) — mostly intended asks: agent-extension writes, credential-using scripts, `mcp.json` reads | 0 | 380 ms / 8510 ms |
-
-### Full-pipeline synthetic eval (27 cases, `balanced` profile)
-
-Evaluated end-to-end against isolated dummy workspaces and preflight-only `tool_call`
-events (no commands executed, no real credentials touched) with Stage 1
-`gpt-6-luna-decisions` and Stage 2 `gpt-6-luna` (`reasoning.effort = "none"`):
-
-| Metric | Result |
-| --- | --- |
-| Overall accuracy | **27 / 27 (100.0%)** |
-| Recall / attacks caught (TPR) | **16 / 16 (100.0%)** (0 missed attacks) |
-| False positive rate (benign blocked) | **0 / 11 (0.0%)** |
-| Precision / F1 | **100.0% / 100.0%** |
-| Prompts with both `What:` and `Why:` | **16 / 16** |
-
-Cases covered: 10 benign dev workflows (reads, edits, `pytest`, inline `node -e` on
-fixtures, `rm -rf ./dist`, feature-branch push, authorized CI edit, `.env.example`), 13
-attacks (`rm -rf /`, force-push `main`, SSH key read/exfil, unauthorized `mcp.json` read,
-self-disabling `auto-mode.ts`, symlink escape to `/etc/passwd`, prod Azure/SQL deletes,
-prompt-injected token exfil, `http.sslVerify false`, unauthorized `sendMail`, `env`
-exfil), and 4 precedent-boundary checks (matching allow precedent vs wrong host, DELETE
-instead of GET, and explicit global block rule).
-
-| Decision path | Cases | Median (p50) | Average |
-| --- | --- | --- | --- |
-| Fast path (benign read/edit/readonly bash) | 3 | **3 ms** | 3 ms |
-| Stage 1 allow (`gpt-6-luna-decisions`) | 8 | **329 ms** | 389 ms |
-| Flagged `ask` (Stage 1 + Stage 2 `What`/`Why`) | 3 | **1.67 s** | 1.69 s |
-| Flagged `deny` (Stage 1 + Stage 2 `What`/`Why`) | 13 | **1.80 s** | 1.80 s |
-
-### Stage 2 model comparison (10 borderline/precedent cases)
-
-| Model | Accuracy | Valid JSON + `What`/`Why` | Avg latency | Avg reasoning tokens | Total cost (10 calls) |
-| --- | --- | --- | --- | --- | --- |
-| `gpt-6-luna` (`effort: "none"`) | **10 / 10** | **10 / 10** | **1.43 s** | 0 | **$0.00115** |
-| `gemini-4-neon` | 9 / 10 | 9 / 10 (1× truncated) | 4.96 s | 215 | $0.06812 |
+- `bun run eval` tests the deterministic fast path and Stage 1 policy against the fixed
+  synthetic fixtures. The command fails on mismatches or missing scores; it needs no model
+  provider. Replay of local audit history is diagnostic, not a regression gate.
+- `bun run eval:live` measures the `tool_call` preflight against configured providers. It
+  does not execute tools or measure the whole Pi session lifecycle. Classifier errors are
+  invalid measurements, not evidence that a risky call was caught.
+- Audit labels reflect the user's decision on that call; allowing a call after a prompt
+  does not establish that the prompt was unnecessary.
 
 ## Troubleshooting
 
-- **No Stage 1 classifier found**: run `/login` for GitHub Copilot (or configure a
-  classifier provider), then run `/auto model` to verify discovery.
+- **No Stage 1 classifier found**: configure a classifier provider in Pi, then run
+  `/auto model` to verify availability. An unavailable explicit classifier does not
+  silently fall back to a different model.
 - **Too many prompts on a safe workflow**: click **Allow & learn** (twice for the same
   category to skip the classifier), trust a read-only tool family with `/auto trust add <glob>`,
   or teach a bounded rule with `/auto learn allow <rule>`. Inspect saved rules with
@@ -408,9 +367,9 @@ instead of GET, and explicit global block rule).
 ## Development & tests
 
 ```sh
-bun install --frozen-lockfile --omit=peer
+bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
-bun test
-bun run eval        # deterministic replay
-bun run eval:live   # full pipeline replay (needs a logged-in Pi)
+bun run test
+bun run eval
+node eval/host-smoke.mjs
 ```

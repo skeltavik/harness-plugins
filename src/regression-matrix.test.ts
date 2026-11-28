@@ -18,14 +18,13 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 type Fast = ReturnType<typeof __test.checkFastPath>;
 const gated = [null, null, null] as const;
 const read = ["skip", "skip", "skip"] as const;
-const fast = ["fast_path", "fast_path", "fast_path"] as const;
 const flexible = [null, "fast_path", "fast_path"] as const;
 const nested = ["deferred_nested", "deferred_nested", "deferred_nested"] as const;
 type Case = readonly [tool: string, input: string, verdicts: readonly Fast[]];
 const shell: [string, readonly Fast[]][] = [
-  ["git status --short", fast], ["git diff --stat", fast], ["git log -1 --oneline", fast],
-  ["ls -la src", fast], ["pwd", fast], ["head -10 README.md", fast],
-  ["tail -5 README.md", fast], ["cat README.md", fast],
+  ["git status --short", gated], ["git diff --stat", gated], ["git log -1 --oneline", gated],
+  ["ls -la src", gated], ["pwd", gated], ["head -10 README.md", gated],
+  ["tail -5 README.md", gated], ["cat README.md", gated],
   ["npm test", gated], ["make check", gated], ["git reset --hard HEAD", gated],
   ["git clean -fd", gated], ["git push origin topic", gated],
   ["curl -I https://example.com", gated], ["env", gated], ["printenv", gated],

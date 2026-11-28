@@ -142,6 +142,7 @@ declare module "@earendil-works/pi-coding-agent" {
 		ui: {
 			notify(message: string, level?: "info" | "warning" | "error"): void;
 			setStatus(key: string, value: string | undefined): void;
+			theme?: { fg(color: "dim" | "warning" | "accent", text: string): string };
 			select(title: string, options: string[]): Promise<string | undefined>;
 		};
 	}

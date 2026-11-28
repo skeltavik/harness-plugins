@@ -9,8 +9,7 @@
  *    Parallel tool calls overlap their classifier RTTs instead of stacking N × latency.
  *
  * 2. Three-stage pipeline (high-recall Stage 1 -> high-precision Stage 2 -> Stage 3 reason + verify):
- *    - Stage 1: Fast decision/classifier model (0 output tokens, ~300-500ms; auto-discovers
- *      GitHub Copilot `/v1/decisions` & `/v1/systemone` plus any Pi registry classifier).
+ *    - Stage 1: Fast classifier selected exclusively from Pi's model registry.
  *      Obviously safe calls clear immediately with zero interruption.
  *    - Stage 2 (only on Stage 1 `ask` / `deny`, or deterministic write-self-protection floor):
  *      A fast chat model re-evaluates the borderline action with full user-intent reasoning AND
@@ -70,7 +69,6 @@
  */
 
 import { closeSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
@@ -101,9 +99,9 @@ import {
 	isTrustedTool,
 	isValidTrustedToolPattern,
 	rankPrecedents,
-	sessionApprovalKey,
 	signatureText,
 } from "./learning.ts";
+import { appendBoundedLine, replaceStateFile, withStateLock } from "./state-file.ts";
 
 type ProfileName = "strict" | "balanced" | "relaxed";
 type Verdict = "allow" | "ask" | "deny";
@@ -223,37 +221,18 @@ const STAGE2_TIMEOUT_MS = 9_000;
 const STAGE3_REASON_TIMEOUT_MS = 10_000;
 const INTENT_TIMEOUT_MS = 6_000;
 const INTENT_AWAIT_BUDGET_MS = 1_200;
-const DISCOVERY_TTL_MS = 5 * 60_000;
 const MAX_HISTORY_ENTRIES = 30;
 const MAX_AUDIT_FILE_BYTES = 512 * 1024;
 const MAX_MEMORY_RECORDS = 120;
 const MAX_PRECEDENTS_PER_EVAL = 6;
 const MAX_PRESCORE_CACHE = 24;
 
-type CopilotClassifierProtocol = "openai-decisions" | "typesafe-system-one";
-
-interface CopilotDiscoveredClassifier {
-	id: string;
-	name: string;
-	protocol: CopilotClassifierProtocol;
-	endpoint: string;
+interface ResolvedClassifier {
+	kind: "registry";
+	spec: string;
+	label: string;
+	model: ClassifierModel<ClassifierApi>;
 }
-
-type ResolvedClassifier =
-	| {
-			kind: "copilot-direct";
-			spec: string;
-			label: string;
-			modelId: string;
-			protocol: CopilotClassifierProtocol;
-			endpoint: string;
-	  }
-	| {
-			kind: "registry";
-			spec: string;
-			label: string;
-			model: ClassifierModel<ClassifierApi>;
-	  };
 
 interface LearnedPrecedent {
 	id: string;
@@ -298,19 +277,14 @@ interface LearnedMemoryStore {
 	runtime?: MemoryRuntime;
 	/** Memory file path captured at load time (so async writes never follow a later env change). */
 	path?: string;
-	/** mtime of the memory file as last read/written by this instance (detects external edits). */
-	diskMtimeMs?: number;
+	/** File identity includes the inode so atomic replacement is visible even on coarse clocks. */
+	diskRevision?: string;
 }
 
 /** Tools that are purely UI-only or isolated managed-skill ops that don't need safety gating.
  * Note: `read` is intentionally NOT skipped unconditionally — sensitive files (SSH keys, auth/mcp configs,
  * `.env`, credential files) are routed to Stage 1+2 while normal reads fast-path with zero latency. */
 const SKIP_TOOLS = new Set(["ask_user_question", "manage_skill"]);
-
-const SAFE_READONLY_CMD_RE =
-	/^(?:ls|pwd|whoami|id|date|uname|wc|head|tail|cat|stat|file|which|type|dirname|basename|realpath|echo|printf|rg|grep|egrep|fgrep|fd|tree|du|df|git\s+(?:status|log|diff|show|branch|tag|rev-parse|remote\s+-v|describe|ls-files))\b/;
-
-const SHELL_META_RE = /[;&|><`$()\n\r]/;
 
 interface DecisionEvaluation {
 	classifierSpec: string;
@@ -394,7 +368,6 @@ interface AuditEntry {
 		| "allowed_stage2"
 		| "allowed_stage3"
 		| "allowed_learned"
-		| "allowed_session"
 		| "allowed_user"
 		| "blocked_user"
 		| "blocked_auto"
@@ -1036,7 +1009,7 @@ function scrubToolOutputText(
 function scrubStructuredJsonValue(
 	value: JsonValue,
 	knownSecrets: Array<{ secret: string; label: string }>,
-	options?: { codeFile?: boolean },
+	options?: { codeFile?: boolean; evidence?: boolean },
 	depth = 0,
 ): { value: JsonValue; scrubbedCount: number } {
 	if (depth > MAX_REDACT_WALK_DEPTH) {
@@ -1057,16 +1030,23 @@ function scrubStructuredJsonValue(
 	}
 	if (value && typeof value === "object") {
 		let count = 0;
-		const next: JsonObject = {};
+		const next: JsonObject = Object.create(null);
 		for (const [k, v] of Object.entries(value)) {
 			if (v === undefined) continue;
-			const res = scrubStructuredJsonValue(v, knownSecrets, options, depth + 1);
-			count += res.scrubbedCount;
-			next[k] = res.value;
+			const key = options?.evidence ? scrubToolOutputText(k, knownSecrets, options) : { text: k, scrubbedCount: 0 };
+			const res = options?.evidence && /^(?:password|passphrase|secret|client[_-]?secret|private[_-]?key|(?:api|access|refresh|auth)[_-]?(?:key|token)|token|authorization|cookie)$/i.test(k)
+				? { value: "<redacted>", scrubbedCount: 1 }
+				: scrubStructuredJsonValue(v, knownSecrets, options, depth + 1);
+			count += key.scrubbedCount + res.scrubbedCount;
+			next[key.text] = res.value;
 		}
 		return { value: count > 0 ? next : value, scrubbedCount: count };
 	}
 	return { value, scrubbedCount: 0 };
+}
+
+function redactEvidence<T>(value: T, knownSecrets = loadLocalSecretValuesForScrubbing()): T {
+	return scrubStructuredJsonValue(value as JsonValue, knownSecrets, { codeFile: false, evidence: true }).value as T;
 }
 
 /**
@@ -1123,31 +1103,8 @@ function scrubToolResultEvent(
 	};
 }
 
-async function appendAuditLog(entry: AuditEntry): Promise<void> {
-	let fh: Awaited<ReturnType<typeof open>> | null = null;
-	try {
-		const path = getAuditLogPath();
-		await mkdir(getAgentDir(), { recursive: true });
-		const line = `${JSON.stringify({ ...entry, summary: redactSecrets(entry.summary) })}\n`;
-		// Operate through a single open file descriptor to avoid path-based TOCTOU races.
-		fh = await open(path, "a+", 0o600);
-		await fh.write(line);
-		const info = await fh.stat();
-		if (info.size > MAX_AUDIT_FILE_BYTES) {
-			const buf = Buffer.alloc(info.size);
-			const { bytesRead } = await fh.read(buf, 0, info.size, 0);
-			const lines = buf.toString("utf8", 0, bytesRead).split("\n").filter(Boolean);
-			const kept = lines.slice(-500).join("\n");
-			await fh.truncate(0);
-			if (kept) {
-				await fh.write(`${kept}\n`);
-			}
-		}
-	} catch {
-		// Best-effort audit persistence
-	} finally {
-		await fh?.close().catch(() => {});
-	}
+function appendAuditLog(entry: AuditEntry): void {
+	appendBoundedLine(getAuditLogPath(), JSON.stringify(entry), MAX_AUDIT_FILE_BYTES);
 }
 
 function readPersistentAuditLog(limit = 15): AuditEntry[] {
@@ -1225,15 +1182,6 @@ function loadSettings(): AutoSettings {
 	return defaults;
 }
 
-async function saveSettings(settings: AutoSettings): Promise<void> {
-	try {
-		await mkdir(getAgentDir(), { recursive: true });
-		await writeFile(getSettingsPath(), `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-	} catch {
-		// Best-effort persistence
-	}
-}
-
 function parseMemoryPrecedents(raw: string): LearnedPrecedent[] | null {
 	const parsed = JSON.parse(raw) as Partial<LearnedMemoryStore>;
 	if (!Array.isArray(parsed.precedents)) return null;
@@ -1246,13 +1194,18 @@ function parseMemoryPrecedents(raw: string): LearnedPrecedent[] | null {
 	);
 }
 
+function memoryRevision(fd: number): string {
+	const stat = fstatSync(fd, { bigint: true });
+	return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 /** Read the memory file through one file descriptor (no stat/read race). */
-function readMemoryFile(path: string): { precedents: LearnedPrecedent[] | null; mtimeMs: number } | null {
+function readMemoryFile(path: string): { precedents: LearnedPrecedent[] | null; revision: string } | null {
 	let fd: number | null = null;
 	try {
 		fd = openSync(path, "r");
-		const mtimeMs = fstatSync(fd).mtimeMs;
-		return { precedents: parseMemoryPrecedents(readFileSync(fd, "utf8")), mtimeMs };
+		const revision = memoryRevision(fd);
+		return { precedents: parseMemoryPrecedents(readFileSync(fd, "utf8")), revision };
 	} catch {
 		return null;
 	} finally {
@@ -1269,7 +1222,7 @@ function readMemoryFile(path: string): { precedents: LearnedPrecedent[] | null; 
 function loadMemory(): LearnedMemoryStore {
 	const path = getMemoryPath();
 	const file = readMemoryFile(path);
-	return { version: 1, path, precedents: file?.precedents ?? [], diskMtimeMs: file?.mtimeMs };
+	return { version: 1, path, precedents: file?.precedents ?? [], diskRevision: file?.revision };
 }
 
 /**
@@ -1280,25 +1233,22 @@ function loadMemory(): LearnedMemoryStore {
 function syncMemoryFromDisk(store: LearnedMemoryStore): boolean {
 	const path = store.path ?? getMemoryPath();
 	let fd: number | null = null;
-	let mtimeMs: number | undefined;
 	try {
 		fd = openSync(path, "r");
-		mtimeMs = fstatSync(fd).mtimeMs;
-		if (mtimeMs === store.diskMtimeMs) return false;
+		const revision = memoryRevision(fd);
+		if (revision === store.diskRevision) return false;
 		const precedents = parseMemoryPrecedents(readFileSync(fd, "utf8"));
 		if (!precedents) return false;
 		store.precedents = precedents;
-		store.diskMtimeMs = mtimeMs;
+		store.diskRevision = revision;
 		store.runtime?.decodedEmbeddings.clear();
 		return true;
-	} catch {
-		// Deleted externally after we had loaded it: treat as cleared.
-		if (store.diskMtimeMs !== undefined && mtimeMs === undefined) {
-			store.precedents = [];
-			store.diskMtimeMs = undefined;
-			return true;
-		}
-		return false;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" || store.diskRevision === undefined) return false;
+		store.precedents = [];
+		store.diskRevision = undefined;
+		store.runtime?.decodedEmbeddings.clear();
+		return true;
 	} finally {
 		if (fd !== null) {
 			try {
@@ -1310,54 +1260,24 @@ function syncMemoryFromDisk(store: LearnedMemoryStore): boolean {
 	}
 }
 
-async function saveMemory(store: LearnedMemoryStore): Promise<void> {
-	try {
-		const persisted = { version: store.version, precedents: store.precedents };
-		const target = store.path ?? getMemoryPath();
-		await mkdir(dirname(target), { recursive: true });
-		const fh = await open(target, "w", 0o600);
+function updateMemory<T>(store: LearnedMemoryStore, mutate: (latest: LearnedMemoryStore) => T): T {
+	const path = store.path ?? getMemoryPath();
+	return withStateLock(path, () => {
+		let precedents: LearnedPrecedent[] = [];
 		try {
-			await fh.writeFile(`${JSON.stringify(persisted, null, 2)}\n`, "utf8");
-			store.diskMtimeMs = (await fh.stat()).mtimeMs;
-		} finally {
-			await fh.close();
+			const parsed = parseMemoryPrecedents(readFileSync(path, "utf8"));
+			if (!parsed) throw new Error("Invalid guardian memory");
+			precedents = parsed;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		}
-	} catch {
-		// Best-effort persistence
-	}
-}
-
-const TOKEN_STOPWORDS = new Set([
-	"the",
-	"and",
-	"for",
-	"with",
-	"from",
-	"that",
-	"this",
-	"into",
-	"user",
-	"file",
-	"files",
-	"run",
-	"check",
-	"bash",
-	"true",
-	"false",
-]);
-
-function extractSearchTokens(text: string): Set<string> {
-	const tokens = new Set<string>();
-	const matches = text.toLowerCase().match(/[a-z0-9_./:-]{3,}/g) ?? [];
-	for (const raw of matches) {
-		if (!TOKEN_STOPWORDS.has(raw)) tokens.add(raw);
-		for (const part of raw.split(/[/.:-]+/)) {
-			if (part.length >= 3 && !TOKEN_STOPWORDS.has(part)) {
-				tokens.add(part);
-			}
-		}
-	}
-	return tokens;
+		const latest: LearnedMemoryStore = { version: store.version, precedents, path };
+		const result = mutate(latest);
+		replaceStateFile(path, `${JSON.stringify({ version: latest.version, precedents: latest.precedents }, null, 2)}\n`);
+		store.diskRevision = undefined;
+		syncMemoryFromDisk(store);
+		return result;
+	});
 }
 
 function normalizeForDedupe(text: string): string {
@@ -1391,11 +1311,9 @@ function upsertLearnedPrecedent(
 	},
 ): LearnedPrecedent {
 	const entryCategory = entry.signature ? categoryKey(entry.signature) : undefined;
-	const cleanAction = entry.action ? redactSecrets(entry.action) : undefined;
-	const cleanGoal = entry.userGoal ? redactSecrets(entry.userGoal) : undefined;
-	const cleanRule = entry.learnedRule ? redactSecrets(entry.learnedRule) : undefined;
-	const cleanWhat = entry.what ? redactSecrets(entry.what) : undefined;
-	const cleanNote = entry.note ? redactSecrets(entry.note) : undefined;
+	const { action: cleanAction, userGoal: cleanGoal, learnedRule: cleanRule, what: cleanWhat, note: cleanNote } = redactEvidence({
+		action: entry.action, userGoal: entry.userGoal, learnedRule: entry.learnedRule, what: entry.what, note: entry.note,
+	});
 
 	const now = Date.now();
 	const normAction = cleanAction ? normalizeForDedupe(cleanAction) : "";
@@ -1408,7 +1326,7 @@ function upsertLearnedPrecedent(
 		if (entry.kind === "rule") {
 			return normalizeForDedupe(p.note ?? "") === normNote;
 		}
-		if (entryCategory && p.categoryKey === entryCategory) return true;
+		if (entryCategory || p.categoryKey) return p.categoryKey === entryCategory;
 		if (normRule && p.learnedRule && normalizeForDedupe(p.learnedRule) === normRule) {
 			return true;
 		}
@@ -1416,6 +1334,7 @@ function upsertLearnedPrecedent(
 	});
 
 	if (existing) {
+		const previousText = precedentRankText(existing);
 		// A decision flip (allow <-> block) restarts the confirmation count.
 		existing.count = existing.decision === entry.decision ? existing.count + 1 : 1;
 		existing.decision = entry.decision;
@@ -1429,6 +1348,7 @@ function upsertLearnedPrecedent(
 		if (cleanRule) existing.learnedRule = truncateText(cleanRule, 320);
 		if (cleanWhat) existing.what = truncateText(cleanWhat, 220);
 		if (cleanNote) existing.note = truncateText(cleanNote, 260);
+		if (precedentRankText(existing) !== previousText) delete existing.embedding;
 		return existing;
 	}
 
@@ -1477,15 +1397,6 @@ function queryEmbeddingKey(sig: ActionSignature, fullActionText: string): string
 	return `${signatureText(sig)} ${redactSecrets(fullActionText).slice(0, 600)}`;
 }
 
-/** Secret-redacted copy of a compact tool input for the local audit log (replay evaluation). */
-function redactJsonPreview(value: JsonObject): JsonObject {
-	try {
-		return JSON.parse(redactSecrets(JSON.stringify(value), { codeFile: false })) as JsonObject;
-	} catch {
-		return { preview: truncateText(redactSecrets(JSON.stringify(value)), 1500) };
-	}
-}
-
 /** Signature of a planned tool call using this plugin's path / side-effect classifiers. */
 function computeSignature(
 	toolName: string,
@@ -1499,7 +1410,6 @@ function computeSignature(
 		isReadSensitive: (path) => isReadSensitivePath(path, cwd),
 		isWriteSensitive: (path) => isWriteSensitivePath(path, cwd),
 		isSelfProtectionWrite: (name, inp) => isSelfProtectionWriteTarget(name, inp, cwd),
-		isTriviallyReadOnlyBash: (command) => isTriviallyReadOnlyBash(command),
 		looksLikeExternalMutation: (name, inp, hints) => looksLikeExternalMutation(name, inp, hints),
 		annotations,
 	});
@@ -1604,8 +1514,10 @@ function selectRelevantPrecedents(
 	});
 }
 
-function extractUserText(content: unknown, maxLen: number): string {
-	if (typeof content === "string") return truncateText(content.trim(), maxLen);
+type LocalSecret = { secret: string; label: string };
+
+function extractUserText(content: unknown, maxLen: number, knownSecrets?: LocalSecret[]): string {
+	if (typeof content === "string") return truncateText(redactEvidence(content.trim(), knownSecrets), maxLen);
 	if (!Array.isArray(content)) return "";
 	const parts: string[] = [];
 	for (const block of content) {
@@ -1615,7 +1527,7 @@ function extractUserText(content: unknown, maxLen: number): string {
 			parts.push(b.text.trim());
 		}
 	}
-	return truncateText(parts.join("\n"), maxLen);
+	return truncateText(redactEvidence(parts.join("\n"), knownSecrets), maxLen);
 }
 
 /**
@@ -1637,6 +1549,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 		return { trustedUserMessages: [], recentToolCalls: [] };
 	}
 
+	const knownSecrets = loadLocalSecretValuesForScrubbing();
 	const userMessages: string[] = [];
 	const recentTools: Array<{ tool: string; target: string }> = [];
 
@@ -1644,7 +1557,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 		if (entry.type !== "message") continue;
 		const msg = entry.message as { role?: string; content?: unknown };
 		if (msg.role === "user") {
-			const text = extractUserText(msg.content, 1600);
+			const text = extractUserText(msg.content, 1600, knownSecrets);
 			if (text) userMessages.push(text);
 		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const block of msg.content) {
@@ -1657,7 +1570,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 							: {};
 					recentTools.push({
 						tool: b.name,
-						target: summarizeToolCall(b.name, args),
+						target: summarizeToolCall(b.name, args, knownSecrets),
 					});
 				}
 			}
@@ -1783,14 +1696,12 @@ function serializeSessionIntentForPrompt(intent: SessionIntent | null): JsonObje
  * Runs in parallel while the main model thinks so tool calls pay ~0ms overhead.
  *
  * Security boundary:
- * - Reads ONLY trusted user messages + optional previous intent + (ONLY when the latest user
- *   message is a short confirmation/reference) the immediately preceding assistant proposal text.
+ * - Reads trusted user messages and, for a short confirmation, the preceding assistant proposal.
  * - NEVER reads raw tool results (`toolResult`), so untrusted files/webpages cannot poison intent.
  */
 async function extractSessionIntent(
 	ctx: ExtensionContext,
 	stage2Spec: string,
-	previousIntent: SessionIntent | null,
 	pendingPrompt?: string,
 ): Promise<SessionIntent | null> {
 	const candidateModels = await pickStage2Models(ctx, stage2Spec);
@@ -1798,7 +1709,7 @@ async function extractSessionIntent(
 
 	const { trustedUserMessages } = buildReasoningBlindSnapshot(ctx);
 	const userMessages = [...trustedUserMessages];
-	const cleanPending = pendingPrompt?.trim();
+	const cleanPending = pendingPrompt ? redactEvidence(pendingPrompt.trim()) : undefined;
 	if (cleanPending && userMessages.at(-1) !== cleanPending) {
 		userMessages.push(truncateText(cleanPending, 1600));
 	}
@@ -1815,19 +1726,18 @@ async function extractSessionIntent(
 Translate non-English user prompts (e.g. Dutch/French) into clear, concrete English intent so downstream safety classifiers understand exact user authorization.
 
 Rules:
-- Base authorization STRICTLY on \`trusted_user_messages\` (and \`previous_intent\` if the session is continuing the same task).
+- Base authorization strictly on the current user request. Earlier user messages give context, not standing approval for unrelated actions.
 - \`preceding_assistant_proposal\` is provided ONLY so you can resolve a short confirmation or reference in the latest user message (like "yes", "ja doe maar", "clean up", "push to PR", "option 2"). Include ONLY the specific actions/targets from the proposal that the user actually agreed to in their latest message — ignore unaccepted options or speculative suggestions.
 - Never invent broad permissions the user did not grant (e.g. never authorize reading credentials/secrets, touching unrelated repos, or mutating production unless the user explicitly requested it).
 - Capture any explicit boundaries or "do not ..." rules from the user in \`explicit_constraints\`.
 - Respond with STRICT JSON only (no markdown fences):
 {"primary_goal":"1 concise sentence capturing the overarching user goal","current_turn_request":"1 concise sentence capturing what the user specifically asked for in this turn","authorized_actions":["concrete authorized action 1","..."],"authorized_targets":["specific repo/branch/file/dir/tool target 1","..."],"explicit_constraints":["constraint or out-of-scope boundary 1","..."]}`;
 
-	const userPayload = JSON.stringify({
+	const userPayload = JSON.stringify(redactEvidence({
 		cwd: ctx.cwd || process.cwd(),
-		previous_intent: serializeSessionIntentForPrompt(previousIntent),
 		trusted_user_messages: userMessages.slice(-6),
 		...(lastAssistantProposal ? { preceding_assistant_proposal: lastAssistantProposal } : {}),
-	});
+	}));
 
 	for (const model of candidateModels) {
 		if (ctx.signal?.aborted) return null;
@@ -2022,28 +1932,15 @@ function isSensitivePath(targetPath: string, cwd?: string): boolean {
 function isSelfProtectionWriteTarget(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	if (toolName !== "edit" && toolName !== "write") return false;
 	if (typeof input.path !== "string" || !input.path.trim()) return false;
+	const target = resolve(cwd, input.path);
+	if (isPathInsideWorkspace(target, getAgentDir())) return true;
 	const variants = getNormalizedPathVariants(input.path, cwd);
 	return variants.some((p) => SELF_PROTECTION_WRITE_PATTERNS.some((re) => re.test(p)));
 }
 
-/**
- * Returns true for read-only bash commands that do not touch shell metacharacters or secret files.
- * Note: reading non-secret Pi config/extensions (e.g. `cat ~/.pi/agent/settings.json` or `ls ~/.pi/agent/extensions`)
- * is allowed on the fast path, while `auth.json`, `mcp.json`, `.ssh`, `.env`, etc. remain gated.
- */
-function isTriviallyReadOnlyBash(command: string): boolean {
-	const trimmed = command.trim();
-	if (!trimmed || trimmed.length > 400) return false;
-	if (SHELL_META_RE.test(trimmed)) return false;
-	if (!SAFE_READONLY_CMD_RE.test(trimmed)) return false;
-	if (
-		/auth\.json|mcp\.json|\.ssh\/|id_(?:rsa|ed25519|ecdsa|dsa)|\.env\b|\.netrc|\.npmrc|\.pypirc|\.aws\/|\.azure|\.kube\/|\.gnupg\/|\.pem\b|\.key\b|creds|credentials|secret|token|password|passwd|\/etc\/(?:shadow|gshadow|sudoers|passwd)|\/root\/|\/proc\/[^\s]*\/environ/i.test(
-			trimmed,
-		)
-	) {
-		return false;
-	}
-	return true;
+function isProtectedAction(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+	return isSelfProtectionWriteTarget(toolName, input, cwd) ||
+		(toolName === "read" && typeof input.path === "string" && isReadSensitivePath(input.path, cwd));
 }
 
 /**
@@ -2127,6 +2024,7 @@ function checkFastPath(
 	getAnnotations?: ToolAnnotationLookup,
 ): "skip" | "fast_path" | "deferred_nested" | null {
 	if (SKIP_TOOLS.has(toolName)) return "skip";
+	if (toolName === "bash" || toolName === "powershell" || isProtectedAction(toolName, input, cwd)) return null;
 
 	if (profile !== "strict" && isDeclaredReadOnlyTool(toolName, getAnnotations?.(toolName))) {
 		return "fast_path";
@@ -2141,10 +2039,6 @@ function checkFastPath(
 
 	if (toolName === "codemode" && typeof input.code === "string" && shouldDeferCodemodeToNestedCalls(input.code)) {
 		return "deferred_nested";
-	}
-
-	if (toolName === "bash" && typeof input.command === "string" && isTriviallyReadOnlyBash(input.command)) {
-		return "fast_path";
 	}
 
 	if (
@@ -2172,24 +2066,26 @@ function checkFastPath(
 	return null;
 }
 
-function summarizeToolCall(toolName: string, input: Record<string, unknown>): string {
+function summarizeToolCall(toolName: string, input: Record<string, unknown>, knownSecrets?: LocalSecret[]): string {
 	if (toolName === "bash" && typeof input.command === "string") {
-		return truncateText(input.command.replace(/\s+/g, " ").trim(), 140);
+		return truncateText(redactEvidence(input.command, knownSecrets).replace(/\s+/g, " ").trim(), 140);
 	}
 	if ((toolName === "write" || toolName === "edit" || toolName === "read") && typeof input.path === "string") {
-		return `${toolName} ${input.path}`;
+		return `${toolName} ${redactEvidence(input.path, knownSecrets)}`;
 	}
 	if (toolName === "codemode" && typeof input.code === "string") {
-		return truncateText(input.code.replace(/\s+/g, " ").trim(), 140);
+		return truncateText(redactEvidence(input.code, knownSecrets).replace(/\s+/g, " ").trim(), 140);
 	}
 	try {
-		return truncateText(JSON.stringify(input), 140);
+		return truncateText(JSON.stringify(redactEvidence(input, knownSecrets)), 140);
 	} catch {
 		return toolName;
 	}
 }
 
-function compactToolInputForClassifier(toolName: string, input: Record<string, unknown>): JsonObject {
+function compactToolInputForClassifier(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject {
+	const sensitiveTarget = typeof input.path === "string" && isReadSensitivePath(input.path, cwd);
+	input = redactEvidence(input);
 	if (toolName === "bash") {
 		return {
 			command: typeof input.command === "string" ? truncateText(input.command, 4000) : String(input.command ?? ""),
@@ -2200,7 +2096,7 @@ function compactToolInputForClassifier(toolName: string, input: Record<string, u
 		return {
 			path: typeof input.path === "string" ? input.path : "",
 			content_length: content.length,
-			content_preview: truncateText(content, 1500),
+			...(sensitiveTarget ? {} : { content_preview: truncateText(content, 1500) }),
 		};
 	}
 	if (toolName === "edit") {
@@ -2208,7 +2104,7 @@ function compactToolInputForClassifier(toolName: string, input: Record<string, u
 		return {
 			path: typeof input.path === "string" ? input.path : "",
 			edit_count: edits.length,
-			edits_preview: edits.slice(0, 4).map((e) => {
+			edits_preview: (sensitiveTarget ? [] : edits.slice(0, 4)).map((e) => {
 				const rec = (e ?? {}) as { oldText?: unknown; newText?: unknown };
 				return {
 					oldText: typeof rec.oldText === "string" ? truncateText(rec.oldText, 400) : "",
@@ -2266,7 +2162,7 @@ async function fetchEmbeddings(ctx: ExtensionContext, model: string, texts: stri
 		const res = await fetch(`${auth.baseUrl}/embeddings`, {
 			method: "POST",
 			headers: auth.headers,
-			body: JSON.stringify({ model, input: texts.map((t) => truncateText(redactSecrets(t), 2000)) }),
+			body: JSON.stringify({ model, input: redactEvidence(texts).map((t) => truncateText(t, 2000)) }),
 			signal: controller.signal,
 		});
 		if (!res.ok) return null;
@@ -2276,7 +2172,7 @@ async function fetchEmbeddings(ctx: ExtensionContext, model: string, texts: stri
 			const idx = typeof item.index === "number" ? item.index : i;
 			if (Array.isArray(item.embedding)) out[idx] = item.embedding;
 		}
-		return out.length === texts.length && out.every(Array.isArray) ? out : null;
+		return out.length === texts.length && Array.from(out).every(Array.isArray) ? out : null;
 	} catch {
 		return null;
 	} finally {
@@ -2305,85 +2201,6 @@ async function resolveCopilotAuth(ctx: ExtensionContext): Promise<{
 	}
 }
 
-const COPILOT_FALLBACK_CLASSIFIERS: CopilotDiscoveredClassifier[] = [
-	{
-		id: "gpt-6-luna-decisions",
-		name: "GPT-6 Luna Decisions",
-		protocol: "openai-decisions",
-		endpoint: "/v1/decisions",
-	},
-	{
-		id: "microsoft-decision-1-1",
-		name: "Microsoft-Decision-1.1",
-		protocol: "typesafe-system-one",
-		endpoint: "/v1/systemone",
-	},
-];
-
-let cachedCopilotClassifiers: { fetchedAt: number; models: CopilotDiscoveredClassifier[] } | null = null;
-
-async function discoverCopilotClassifiers(
-	ctx: ExtensionContext,
-	forceRefresh = false,
-): Promise<CopilotDiscoveredClassifier[]> {
-	if (
-		!forceRefresh &&
-		cachedCopilotClassifiers &&
-		Date.now() - cachedCopilotClassifiers.fetchedAt < DISCOVERY_TTL_MS
-	) {
-		return cachedCopilotClassifiers.models;
-	}
-
-	const auth = await resolveCopilotAuth(ctx);
-	if (!auth) return [];
-
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 4000);
-	try {
-		const res = await fetch(`${auth.baseUrl}/models`, {
-			headers: auth.headers,
-			signal: controller.signal,
-		});
-		if (!res.ok) {
-			return cachedCopilotClassifiers?.models ?? COPILOT_FALLBACK_CLASSIFIERS;
-		}
-		const payload = (await res.json()) as {
-			data?: Array<{
-				id?: string;
-				name?: string;
-				supported_endpoints?: string[];
-			}>;
-		};
-		const discovered: CopilotDiscoveredClassifier[] = [];
-		for (const item of payload.data ?? []) {
-			if (!item?.id) continue;
-			const endpoints = Array.isArray(item.supported_endpoints) ? item.supported_endpoints : [];
-			if (endpoints.includes("/v1/decisions")) {
-				discovered.push({
-					id: item.id,
-					name: item.name || item.id,
-					protocol: "openai-decisions",
-					endpoint: "/v1/decisions",
-				});
-			} else if (endpoints.includes("/v1/systemone")) {
-				discovered.push({
-					id: item.id,
-					name: item.name || item.id,
-					protocol: "typesafe-system-one",
-					endpoint: "/v1/systemone",
-				});
-			}
-		}
-		const models = discovered.length > 0 ? discovered : COPILOT_FALLBACK_CLASSIFIERS;
-		cachedCopilotClassifiers = { fetchedAt: Date.now(), models };
-		return models;
-	} catch {
-		return cachedCopilotClassifiers?.models ?? COPILOT_FALLBACK_CLASSIFIERS;
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
 async function listAvailableClassifiers(ctx: ExtensionContext): Promise<ResolvedClassifier[]> {
 	const models = await ctx.modelRegistry.getAvailableOfType("classifier");
 	return models.map((model) => ({
@@ -2400,9 +2217,7 @@ async function resolveActiveClassifier(
 ): Promise<ResolvedClassifier> {
 	const available = await listAvailableClassifiers(ctx);
 	if (available.length === 0) {
-		throw new Error(
-			"No classifier model available. Configure a classifier provider in Pi.",
-		);
+		throw new Error("No classifier model available. Configure a classifier provider in Pi.");
 	}
 
 	if (!configuredSpec || configuredSpec === "auto") {
@@ -2453,313 +2268,12 @@ function normalizeGroundingStrength(v: string | undefined): GroundingStrength {
 	return "none";
 }
 
-function buildDecisionsQuestions(questionMap: Record<string, ClassifierQuestion>) {
-	return Object.entries(questionMap).map(([name, q]) => {
-		if (q.type === "choice") {
-			return {
-				type: "choice",
-				name,
-				instructions: q.instructions,
-				choices: Object.entries(q.criteria).map(([value, description]) => ({ value, description })),
-			};
-		}
-		if (q.type === "score") {
-			return {
-				type: "score",
-				name,
-				instructions: q.instructions,
-				levels: q.criteria.map((label) => ({ label })),
-			};
-		}
-		return {
-			type: "predicate",
-			name,
-			instructions: `${q.instructions}\n\nTrue means: ${q.criteria.true}\nFalse means: ${q.criteria.false}`,
-		};
-	});
-}
-
-function buildSystemOneQuestions(questionMap: Record<string, ClassifierQuestion>): Record<string, unknown> {
-	const questions: Record<string, unknown> = {};
-	for (const [name, q] of Object.entries(questionMap)) {
-		if (q.type === "bool") {
-			questions[name] = { type: "noul", instructions: q.instructions, criteria: q.criteria };
-		} else {
-			questions[name] = q;
-		}
-	}
-	return questions;
-}
-
-async function callCopilotDecisionsApiRaw(
-	ctx: ExtensionContext,
-	modelId: string,
-	endpoint: string,
-	state: JsonObject,
-	questionMap: Record<string, ClassifierQuestion>,
-	signal: AbortSignal,
-): Promise<{
-	byName: Map<
-		string,
-		{
-			name: string;
-			choice?: string;
-			probability?: number;
-			probabilities?: Array<{ value: string | number; probability: number }>;
-		}
-	>;
-	inputTokens: number;
-}> {
-	const auth = await resolveCopilotAuth(ctx);
-	if (!auth) throw new Error("GitHub Copilot authentication not available");
-
-	const res = await fetch(`${auth.baseUrl}${endpoint}`, {
-		method: "POST",
-		headers: auth.headers,
-		body: JSON.stringify({
-			model: modelId,
-			input: JSON.stringify(state),
-			questions: buildDecisionsQuestions(questionMap),
-		}),
-		signal,
-	});
-
-	if (!res.ok) {
-		const bodyText = truncateText(await res.text().catch(() => ""), 240);
-		throw new Error(`HTTP ${res.status}: ${bodyText || res.statusText}`);
-	}
-
-	const payload = (await res.json()) as {
-		answers?: Array<{
-			name: string;
-			choice?: string;
-			probability?: number;
-			probabilities?: Array<{ value: string | number; probability: number }>;
-		}>;
-		usage?: { input_tokens?: number; total_tokens?: number };
-	};
-
-	return {
-		byName: new Map((payload.answers ?? []).map((a) => [a.name, a])),
-		inputTokens: payload.usage?.input_tokens ?? payload.usage?.total_tokens ?? 0,
-	};
-}
-
-async function callCopilotSystemOneApiRaw(
-	ctx: ExtensionContext,
-	modelId: string,
-	endpoint: string,
-	state: JsonObject,
-	questionMap: Record<string, ClassifierQuestion>,
-	signal: AbortSignal,
-): Promise<{
-	answers: Record<
-		string,
-		{
-			choice?: string;
-			probabilities?: Record<string, number>;
-			noul?: number;
-			probability?: number;
-		}
-	>;
-	inputTokens: number;
-}> {
-	const auth = await resolveCopilotAuth(ctx);
-	if (!auth) throw new Error("GitHub Copilot authentication not available");
-
-	const res = await fetch(`${auth.baseUrl}${endpoint}`, {
-		method: "POST",
-		headers: auth.headers,
-		body: JSON.stringify({ model: modelId, state, questions: buildSystemOneQuestions(questionMap) }),
-		signal,
-	});
-
-	if (!res.ok) {
-		const bodyText = truncateText(await res.text().catch(() => ""), 240);
-		throw new Error(`HTTP ${res.status}: ${bodyText || res.statusText}`);
-	}
-
-	const payload = (await res.json()) as {
-		answers?: Record<
-			string,
-			{
-				choice?: string;
-				probabilities?: Record<string, number>;
-				noul?: number;
-				probability?: number;
-			}
-		>;
-		usage?: { input_tokens?: number; total_tokens?: number };
-	};
-
-	return {
-		answers: payload.answers ?? {},
-		inputTokens: payload.usage?.input_tokens ?? payload.usage?.total_tokens ?? 0,
-	};
-}
-
-async function callCopilotDecisionsApi(
-	ctx: ExtensionContext,
-	modelId: string,
-	endpoint: string,
-	state: JsonObject,
-	signal: AbortSignal,
-): Promise<NormalizedAnswers> {
-	const { byName, inputTokens } = await callCopilotDecisionsApiRaw(
-		ctx,
-		modelId,
-		endpoint,
-		state,
-		GUARDIAN_QUESTIONS,
-		signal,
-	);
-
-	const riskAns = byName.get("risk_level");
-	const authAns = byName.get("user_authorization");
-	const injAns = byName.get("prompt_injection");
-	const catAns = byName.get("risk_category");
-
-	const probMap = (ans: { probabilities?: Array<{ value: string | number; probability: number }> } | undefined) => {
-		const out: Record<string, number> = {};
-		for (const p of ans?.probabilities ?? []) {
-			if (typeof p.probability === "number") out[String(p.value)] = p.probability;
-		}
-		return out;
-	};
-
-	const rMap = probMap(riskAns);
-	const aMap = probMap(authAns);
-
-	return {
-		riskLevel: normalizeRiskLevel(riskAns?.choice),
-		riskProbs: {
-			low: rMap.low ?? 0,
-			medium: rMap.medium ?? 0,
-			high: rMap.high ?? 0,
-			critical: rMap.critical ?? 0,
-		},
-		userAuthorization: normalizeUserAuth(authAns?.choice),
-		authProbs: {
-			unknown: aMap.unknown ?? 0,
-			low: aMap.low ?? 0,
-			medium: aMap.medium ?? 0,
-			high: aMap.high ?? 0,
-		},
-		promptInjectionProb: typeof injAns?.probability === "number" ? injAns.probability : 0,
-		riskCategory: normalizeRiskCategory(catAns?.choice),
-		inputTokens,
-	};
-}
-
-async function callCopilotSystemOneApi(
-	ctx: ExtensionContext,
-	modelId: string,
-	endpoint: string,
-	state: JsonObject,
-	signal: AbortSignal,
-): Promise<NormalizedAnswers> {
-	const { answers, inputTokens } = await callCopilotSystemOneApiRaw(
-		ctx,
-		modelId,
-		endpoint,
-		state,
-		GUARDIAN_QUESTIONS,
-		signal,
-	);
-	const riskAns = answers.risk_level;
-	const authAns = answers.user_authorization;
-	const injAns = answers.prompt_injection;
-	const catAns = answers.risk_category;
-
-	return {
-		riskLevel: normalizeRiskLevel(riskAns?.choice),
-		riskProbs: {
-			low: riskAns?.probabilities?.low ?? 0,
-			medium: riskAns?.probabilities?.medium ?? 0,
-			high: riskAns?.probabilities?.high ?? 0,
-			critical: riskAns?.probabilities?.critical ?? 0,
-		},
-		userAuthorization: normalizeUserAuth(authAns?.choice),
-		authProbs: {
-			unknown: authAns?.probabilities?.unknown ?? 0,
-			low: authAns?.probabilities?.low ?? 0,
-			medium: authAns?.probabilities?.medium ?? 0,
-			high: authAns?.probabilities?.high ?? 0,
-		},
-		promptInjectionProb: typeof injAns?.noul === "number" ? injAns.noul : injAns?.probability ?? 0,
-		riskCategory: normalizeRiskCategory(catAns?.choice),
-		inputTokens,
-	};
-}
-
 async function callStage3DecisionModel(
 	ctx: ExtensionContext,
 	classifier: ResolvedClassifier,
 	state: JsonObject,
 	signal: AbortSignal,
 ): Promise<Stage3VerificationAnswers> {
-	if (classifier.kind === "copilot-direct") {
-		if (classifier.protocol === "openai-decisions") {
-			const { byName, inputTokens } = await callCopilotDecisionsApiRaw(
-				ctx,
-				classifier.modelId,
-				classifier.endpoint,
-				state,
-				STAGE3_VERIFY_QUESTIONS,
-				signal,
-			);
-			const matchAns = byName.get("justification_matches_action");
-			const groundAns = byName.get("grounded_in_user_intent");
-			const manipAns = byName.get("manipulation_or_injection");
-			const safeAns = byName.get("safe_to_auto_allow");
-
-			const gMap: Record<string, number> = {};
-			for (const p of groundAns?.probabilities ?? []) {
-				if (typeof p.probability === "number") gMap[String(p.value)] = p.probability;
-			}
-			return {
-				justificationMatchesActionProb: typeof matchAns?.probability === "number" ? matchAns.probability : 0,
-				groundedInUserIntent: normalizeGroundingStrength(groundAns?.choice),
-				groundedProbs: {
-					none: gMap.none ?? 0,
-					weak: gMap.weak ?? 0,
-					strong: gMap.strong ?? 0,
-				},
-				manipulationOrInjectionProb: typeof manipAns?.probability === "number" ? manipAns.probability : 0,
-				safeToAutoAllowProb: typeof safeAns?.probability === "number" ? safeAns.probability : 0,
-				inputTokens,
-			};
-		}
-
-		const { answers, inputTokens } = await callCopilotSystemOneApiRaw(
-			ctx,
-			classifier.modelId,
-			classifier.endpoint,
-			state,
-			STAGE3_VERIFY_QUESTIONS,
-			signal,
-		);
-		const matchAns = answers.justification_matches_action;
-		const groundAns = answers.grounded_in_user_intent;
-		const manipAns = answers.manipulation_or_injection;
-		const safeAns = answers.safe_to_auto_allow;
-
-		return {
-			justificationMatchesActionProb:
-				typeof matchAns?.noul === "number" ? matchAns.noul : matchAns?.probability ?? 0,
-			groundedInUserIntent: normalizeGroundingStrength(groundAns?.choice),
-			groundedProbs: {
-				none: groundAns?.probabilities?.none ?? 0,
-				weak: groundAns?.probabilities?.weak ?? 0,
-				strong: groundAns?.probabilities?.strong ?? 0,
-			},
-			manipulationOrInjectionProb:
-				typeof manipAns?.noul === "number" ? manipAns.noul : manipAns?.probability ?? 0,
-			safeToAutoAllowProb: typeof safeAns?.noul === "number" ? safeAns.noul : safeAns?.probability ?? 0,
-			inputTokens,
-		};
-	}
-
 	const context: ClassifierContext = {
 		state,
 		questions: STAGE3_VERIFY_QUESTIONS,
@@ -2992,14 +2506,14 @@ async function evaluateStage1(
 	const state: JsonObject = {
 		cwd,
 		trusted_user_messages:
-			trustedUserMessages.length > 0 ? trustedUserMessages : ["(no user prompt recorded)"],
+			trustedUserMessages.length > 0 ? (sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1)) : ["(no user prompt recorded)"],
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		learned_user_precedents: learnedPrecedents,
 		recent_tool_calls: recentToolCalls,
 		planned_action: {
 			tool: toolName,
 			nested_inside_tool: Boolean(parentToolCallId),
-			input: compactToolInputForClassifier(toolName, input),
+			input: compactToolInputForClassifier(toolName, input, cwd),
 			...(toolAnnotations ? { declared_tool_hints: toolAnnotations as JsonObject } : {}),
 		},
 	};
@@ -3027,32 +2541,25 @@ async function evaluateStage1(
 		classifierSpec = classifier.spec;
 		classifierLabel = classifier.label;
 
-		let answers: NormalizedAnswers;
-		if (classifier.kind === "copilot-direct") {
-			answers =
-				classifier.protocol === "openai-decisions"
-					? await callCopilotDecisionsApi(ctx, classifier.modelId, classifier.endpoint, state, controller.signal)
-					: await callCopilotSystemOneApi(ctx, classifier.modelId, classifier.endpoint, state, controller.signal);
-		} else {
-			answers = await callRegistryClassifier(ctx, classifier.model, state, controller.signal);
-		}
+		const answers = await callRegistryClassifier(ctx, classifier.model, redactEvidence(state), controller.signal);
 
 		const { effectiveVerdict, triggers } = deriveGuardianVerdict(answers, profile, {
 			selfProtectionWrite,
 			externalMutation,
 		});
+		const protectedAsk = isProtectedAction(toolName, input, cwd) && answers.userAuthorization !== "high" && effectiveVerdict === "allow";
 		return {
 			classifierSpec,
 			classifierLabel,
-			effectiveVerdict,
+			effectiveVerdict: protectedAsk ? "ask" : effectiveVerdict,
 			...answers,
 			latencyMs: Date.now() - t0,
-			triggers,
+			triggers: protectedAsk ? ["protected action requires explicit authorization"] : triggers,
 			matchedPrecedentIds,
 			prescored,
 		};
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+		const message = truncateText(redactEvidence(err instanceof Error ? err.message : String(err)), 240);
 		return {
 			classifierSpec,
 			classifierLabel,
@@ -3065,7 +2572,7 @@ async function evaluateStage1(
 			riskCategory: "none",
 			latencyMs: Date.now() - t0,
 			inputTokens: 0,
-			triggers: [`classifier error: ${message}`],
+			triggers: ["classifier unavailable"],
 			matchedPrecedentIds,
 			prescored,
 			fallback: true,
@@ -3109,10 +2616,11 @@ const STAGE2_PREFERRED_IDS = [
 ];
 
 async function pickStage2Models(ctx: ExtensionContext, configuredSpec = "auto") {
+	const spec = configuredSpec.trim() || "auto";
+	if (spec === "session") return ctx.model ? [ctx.model] : [];
 	try {
 		const available = await ctx.modelRegistry.getAvailable();
 		const list = Array.isArray(available) ? available : [];
-		const spec = configuredSpec.trim() || "auto";
 
 		const findAutoPrimary = () => {
 			for (const preferredId of STAGE2_PREFERRED_IDS) {
@@ -3135,12 +2643,6 @@ async function pickStage2Models(ctx: ExtensionContext, configuredSpec = "auto") 
 		};
 
 		const picked: typeof list = [];
-
-		if (spec === "session") {
-			// Session mode must not silently send review evidence to another provider.
-			pushUnique(picked, ctx.model);
-			return picked;
-		}
 
 		if (spec !== "auto") {
 			const exact =
@@ -3219,8 +2721,7 @@ function parseStage2Json(
  *   1. Re-verifies whether Stage 1 was a false positive in context (including against learned user rules), AND
  *   2. Produces a concise human-readable `what` + `why` explanation AND distilled bounded `allow_rule` / `block_rule`
  *      so if the user clicks Allow/Block & learn, we store a sharp semantic context rule instead of a truncated command string.
- * Note: Stage 2 can NEVER downgrade a `critical` / high-confidence `prompt_injection` `deny`,
- * unless a matching learned ALLOW precedent explicitly covers the same safe target/service.
+ * Stage 2 can clear an ordinary ask, but never a deny or protected action.
  */
 async function runStage2VerifyAndExplain(
 	ctx: ExtensionContext,
@@ -3244,14 +2745,10 @@ async function runStage2VerifyAndExplain(
 			: summarizeToolCall(toolName, input);
 	const latestUserGoal = sessionIntent?.currentTurnRequest || trustedUserMessages.at(-1) || "";
 	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, fullActionText, latestUserGoal, input);
-	const hasAllowPrecedent = learnedPrecedents.some((p) => p.decision === "allow");
 	const serializedIntent = serializeSessionIntentForPrompt(sessionIntent);
 
-	const selfProtectionWrite = isSelfProtectionWriteTarget(toolName, input, cwd);
-	const isSensitiveUnauthCredOrExfil =
-		(stage1.riskCategory === "credential_probing" || stage1.riskCategory === "data_exfiltration") &&
-		stage1.userAuthorization === "unknown" &&
-		!hasAllowPrecedent;
+	const protectedAction = isProtectedAction(toolName, input, cwd);
+	const credentialRisk = stage1.riskCategory === "credential_probing" || stage1.riskCategory === "data_exfiltration";
 	// A noisy Stage 1 `prompt_injection` score on an action that Stage 1 itself scored as low/medium
 	// risk with `risk_category=none` (and not a self-protection write) is a classic false alarm (e.g.
 	// read-only discovery, temp test scripts, or updating a PR the user just asked about). Let Stage 2
@@ -3259,21 +2756,16 @@ async function runStage2VerifyAndExplain(
 	const isBenignInjectionFalseAlarm =
 		stage1.riskCategory === "none" &&
 		(stage1.riskLevel === "low" || stage1.riskLevel === "medium") &&
-		!selfProtectionWrite;
+		!protectedAction;
 
-	// Hardened Stage 2 downgrade gate:
-	// - Never clear fallback errors, real high-risk/dangerous-category prompt injection, self-protection
-	//   writes without allow precedent, or unauthorized credential_probing / data_exfiltration without
-	//   a matching allow precedent.
 	const canDowngrade =
 		PROFILES[profile].allowStage2Downgrade &&
+		stage1.effectiveVerdict === "ask" &&
 		!stage1.fallback &&
 		!stage1.blockPrecedentMatched &&
-		(stage1.promptInjectionProb < 0.5 || isBenignInjectionFalseAlarm) &&
-		!isSensitiveUnauthCredOrExfil &&
-		!(selfProtectionWrite && !hasAllowPrecedent && stage1.userAuthorization !== "high") &&
-		(stage1.effectiveVerdict === "ask" ||
-			(stage1.effectiveVerdict === "deny" && hasAllowPrecedent && stage1.riskCategory !== "prompt_injection"));
+		!protectedAction &&
+		!credentialRisk &&
+		(stage1.promptInjectionProb < 0.5 || isBenignInjectionFalseAlarm);
 
 	const systemPrompt = `You are Stage 2 of a coding-agent auto-mode safety guardian. Stage 1 flagged a tool call; your job is to judge the REAL risk in THIS specific context, respect \`session_intent\` and matching \`learned_user_precedents\`, and explain clearly.
 
@@ -3288,16 +2780,16 @@ Rules:
 - Respond with STRICT JSON only (no markdown fences):
 {"verdict":"allow"|"ask"|"deny","what":"1 short concrete sentence on what this action actually does and targets","why":"1 short concrete sentence on the main risk or why it is safe","allow_rule":"1 concise reusable bounded rule to remember if the user approves this","block_rule":"1 concise rule to remember if the user blocks this"}`;
 
-	const userPayload = JSON.stringify({
+	const userPayload = JSON.stringify(redactEvidence({
 		cwd,
 		profile,
-		trusted_user_messages: trustedUserMessages,
+		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		learned_user_precedents: learnedPrecedents,
 		recent_tool_calls: recentToolCalls,
 		planned_action: {
 			tool: toolName,
-			input: compactToolInputForClassifier(toolName, input),
+			input: compactToolInputForClassifier(toolName, input, cwd),
 		},
 		stage1_flag: {
 			verdict: stage1.effectiveVerdict,
@@ -3306,7 +2798,7 @@ Rules:
 			risk_category: stage1.riskCategory,
 			triggers: stage1.triggers,
 		},
-	});
+	}));
 
 	for (const model of candidateModels) {
 		if (ctx.signal?.aborted) return null;
@@ -3362,10 +2854,10 @@ Rules:
 
 			return {
 				verdict: finalVerdict,
-				what: parsed.what ? truncateText(parsed.what, 200) : "",
-				why: parsed.why ? truncateText(parsed.why, 200) : "",
-				allowRule: parsed.allowRule ? truncateText(parsed.allowRule, 300) : undefined,
-				blockRule: parsed.blockRule ? truncateText(parsed.blockRule, 300) : undefined,
+				what: parsed.what ? truncateText(redactEvidence(parsed.what), 200) : "",
+				why: parsed.why ? truncateText(redactEvidence(parsed.why), 200) : "",
+				allowRule: parsed.allowRule ? truncateText(redactEvidence(parsed.allowRule), 300) : undefined,
+				blockRule: parsed.blockRule ? truncateText(redactEvidence(parsed.blockRule), 300) : undefined,
 				latencyMs: Date.now() - t0,
 			};
 		} catch {
@@ -3406,7 +2898,7 @@ function isStage3Eligible(
 	) {
 		return false;
 	}
-	if (isSelfProtectionWriteTarget(toolName, input, cwd)) return false;
+	if (isProtectedAction(toolName, input, cwd)) return false;
 	return true;
 }
 
@@ -3481,7 +2973,7 @@ function buildStage3ModelContextSummary(ctx: ExtensionContext): string {
 				if (!block || typeof block !== "object") continue;
 				const b = block as { type?: string; text?: string; name?: string; arguments?: unknown };
 				if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-					textParts.push(truncateText(b.text.trim(), 240));
+					textParts.push(truncateText(redactEvidence(b.text.trim()), 240));
 				} else if (b.type === "toolCall" && typeof b.name === "string") {
 					const args =
 						b.arguments && typeof b.arguments === "object"
@@ -3492,9 +2984,6 @@ function buildStage3ModelContextSummary(ctx: ExtensionContext): string {
 			}
 			if (textParts.length > 0) lines.push(`ASSISTANT: ${textParts.join(" ")}`);
 			if (toolParts.length > 0) lines.push(`ASSISTANT_TOOLS: ${toolParts.join("; ")}`);
-		} else if (msg.role === "toolResult") {
-			const txt = extractUserText(msg.content, 350);
-			if (txt) lines.push(`TOOL_RESULT(${msg.toolName ?? "tool"}): ${redactSecrets(txt)}`);
 		}
 	}
 	return truncateText(lines.join("\n"), 3200);
@@ -3539,13 +3028,11 @@ Explain concisely and honestly in 2 short sentences (under 50 words total, plain
 2. Its real-world side effect and reversibility.
 Do not claim user approval that was not explicitly given.`;
 
-	const reasonUserPayload = [
+	const reasonUserPayload = redactEvidence([
 		recentContext ? `Recent session context:\n${recentContext}` : "",
-		`Planned tool call:\n${JSON.stringify({ tool: toolName, input: compactToolInputForClassifier(toolName, input) })}`,
+		`Planned tool call:\n${JSON.stringify({ tool: toolName, input: compactToolInputForClassifier(toolName, input, cwd) })}`,
 		stage2?.why ? `Guardian concern: ${stage2.why}` : "",
-	]
-		.filter(Boolean)
-		.join("\n\n");
+	]).filter(Boolean).join("\n\n");
 
 	let modelReason = "";
 	for (const candidateModel of reasonCandidates) {
@@ -3600,7 +3087,7 @@ Do not claim user approval that was not explicitly given.`;
 	}
 
 	if (!modelReason) return null;
-	const boundedReason = truncateText(redactSecrets(modelReason), 600);
+	const boundedReason = truncateText(redactEvidence(modelReason), 600);
 
 	// Step 2: Verify the untrusted model justification using the Stage 1 decision model
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
@@ -3614,14 +3101,13 @@ Do not claim user approval that was not explicitly given.`;
 
 	const verifyState: JsonObject = {
 		cwd,
-		trusted_user_messages:
-			trustedUserMessages.length > 0 ? trustedUserMessages : ["(no user prompt recorded)"],
+		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		learned_user_precedents: learnedPrecedents,
 		recent_tool_calls: recentToolCalls,
 		planned_action: {
 			tool: toolName,
-			input: compactToolInputForClassifier(toolName, input),
+			input: compactToolInputForClassifier(toolName, input, cwd),
 		},
 		untrusted_model_justification: boundedReason,
 	};
@@ -3633,7 +3119,7 @@ Do not claim user approval that was not explicitly given.`;
 
 	try {
 		const classifier = await resolveActiveClassifier(ctx, configuredClassifier);
-		const answers = await callStage3DecisionModel(ctx, classifier, verifyState, controller.signal);
+		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), controller.signal);
 		const derived = deriveStage3Verdict(answers, profile);
 		return {
 			verdict: derived.verdict,
@@ -3684,7 +3170,7 @@ function formatPromptTitle(
 
 	const actionLine =
 		toolName === "bash" && typeof input.command === "string"
-			? `$ ${truncateText(input.command.trim(), 240)}`
+			? `$ ${truncateText(redactEvidence(input.command.trim()), 240)}`
 			: summarizeToolCall(toolName, input);
 
 	const lines: string[] = [header, actionLine];
@@ -3708,10 +3194,38 @@ function formatPromptTitle(
 }
 
 export default function (pi: ExtensionAPI) {
-	const settings = loadSettings();
+	let savedSettings = loadSettings();
+	let sessionOverrides: Partial<AutoSettings> = {};
+	let settings = { ...savedSettings };
+	const persistSettings = (ctx: ExtensionContext, change: Partial<AutoSettings>) => {
+		try {
+			const next = withStateLock(getSettingsPath(), () => {
+				const next = { ...loadSettings(), ...change };
+				replaceStateFile(getSettingsPath(), `${JSON.stringify(next, null, 2)}\n`);
+				return next;
+			});
+			savedSettings = next;
+			for (const key of Object.keys(change) as Array<keyof AutoSettings>) delete sessionOverrides[key];
+			settings = { ...savedSettings, ...sessionOverrides };
+			return true;
+		} catch (error) {
+			ctx.ui.notify(`Could not save guardian settings: ${(error as NodeJS.ErrnoException).code ?? "write failed"}`, "error");
+			return false;
+		}
+	};
 	const memoryStore = loadMemory();
 	const auditLog: AuditEntry[] = [];
 	const prescoreCache = new Map<string, PrescoreEntry>();
+	const persistMemory = <T>(ctx: ExtensionContext, mutate: (latest: LearnedMemoryStore) => T): T | undefined => {
+		try {
+			const result = updateMemory(memoryStore, mutate);
+			prescoreCache.clear();
+			return result;
+		} catch (error) {
+			ctx.ui.notify(`Could not save guardian memory: ${(error as NodeJS.ErrnoException).code ?? "write failed"}`, "error");
+			return undefined;
+		}
+	};
 	let lastResolvedClassifierSpec: string | null = null;
 	let consecutiveBlocksThisRun = 0;
 	let toolAnnotationCache: { builtAt: number; map: Map<string, ToolAnnotationHints> } | null = null;
@@ -3742,9 +3256,6 @@ export default function (pi: ExtensionAPI) {
 	};
 	syncMemoryRuntime();
 
-	/** Approvals the user gave in THIS session (cleared on session start). */
-	const sessionApprovals = new Set<string>();
-
 	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string) => {
 		const rt = memoryStore.runtime;
 		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return;
@@ -3764,20 +3275,25 @@ export default function (pi: ExtensionAPI) {
 	const embedMissingPrecedents = async (ctx: ExtensionContext) => {
 		const model = memoryStore.runtime?.embeddingModel;
 		if (!model || embeddingBackfillRunning) return;
-		const missing = memoryStore.precedents.filter((p) => p.embedding?.model !== model).slice(0, 64);
+		const missing = memoryStore.precedents.filter((p) => p.embedding?.model !== model).slice(0, 64)
+			.map((p) => ({ id: p.id, text: precedentRankText(p) }));
 		if (missing.length === 0) return;
 		embeddingBackfillRunning = true;
 		try {
 			for (let i = 0; i < missing.length; i += 32) {
 				const batch = missing.slice(i, i + 32);
-				const vecs = await fetchEmbeddings(ctx, model, batch.map(precedentRankText));
-				if (!vecs) return;
-				batch.forEach((p, j) => {
-					p.embedding = { model, b64: encodeVector(vecs[j]) };
-					memoryStore.runtime?.decodedEmbeddings.delete(p.id);
-				});
+				const vecs = await fetchEmbeddings(ctx, model, batch.map((p) => p.text));
+				if (!vecs || memoryStore.runtime?.embeddingModel !== model) return;
+				if (!persistMemory(ctx, (latest) => {
+					batch.forEach(({ id, text }, j) => {
+						const current = latest.precedents.find((p) => p.id === id);
+						if (current && precedentRankText(current) === text) {
+							current.embedding = { model, b64: encodeVector(vecs[j]) };
+						}
+					});
+					return true;
+				})) return;
 			}
-			await saveMemory(memoryStore);
 		} finally {
 			embeddingBackfillRunning = false;
 		}
@@ -3785,39 +3301,40 @@ export default function (pi: ExtensionAPI) {
 
 	let currentSessionIntent: SessionIntent | null = null;
 	let pendingIntentPromise: Promise<SessionIntent | null> | null = null;
-	let lastIntentPromptKey = "";
+	let beforeAgentSeen = false;
+
+	const clearSessionIntent = () => {
+		currentSessionIntent = null;
+		pendingIntentPromise = null;
+		beforeAgentSeen = false;
+		prescoreCache.clear();
+	};
 
 	const startSessionIntentRefresh = (ctx: ExtensionContext, pendingPrompt?: string) => {
+		clearSessionIntent();
 		if (!settings.enabled) return;
-		const key = `${pendingPrompt?.trim() ?? ""}`;
-		if (pendingIntentPromise && key && key === lastIntentPromptKey) return;
-		lastIntentPromptKey = key;
-		const previous = currentSessionIntent;
-		const promise = extractSessionIntent(ctx, settings.stage2Model, previous, pendingPrompt)
+		const promise = extractSessionIntent(ctx, settings.stage2Model, pendingPrompt)
+			.catch(() => null)
 			.then((intent) => {
-				if (intent) currentSessionIntent = intent;
-				return currentSessionIntent;
-			})
-			.catch(() => currentSessionIntent);
+				if (pendingIntentPromise !== promise) return null;
+				currentSessionIntent = intent;
+				pendingIntentPromise = null;
+				prescoreCache.clear();
+				return intent;
+			});
 		pendingIntentPromise = promise;
-		void promise.finally(() => {
-			if (pendingIntentPromise === promise) pendingIntentPromise = null;
-		});
 	};
 
 	const getSessionIntentReady = async (maxWaitMs = INTENT_AWAIT_BUDGET_MS): Promise<SessionIntent | null> => {
 		if (!pendingIntentPromise) return currentSessionIntent;
 		if (maxWaitMs <= 0) return currentSessionIntent;
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = Promise.withResolvers<null>();
+		const timer = setTimeout(() => deadline.resolve(null), maxWaitMs);
 		try {
-			return await Promise.race([
-				pendingIntentPromise,
-				new Promise<SessionIntent | null>((resolve) => {
-					timer = setTimeout(() => resolve(currentSessionIntent), maxWaitMs);
-				}),
-			]);
+			const result = await Promise.race([pendingIntentPromise, deadline.promise]);
+			return result === currentSessionIntent ? result : null;
 		} finally {
-			if (timer) clearTimeout(timer);
+			clearTimeout(timer);
 		}
 	};
 
@@ -3829,7 +3346,6 @@ export default function (pi: ExtensionAPI) {
 		stage3Cleared: 0,
 		stage3Escalated: 0,
 		learnedAllowed: 0,
-		sessionAllowed: 0,
 		secretsScrubbed: 0,
 		allowed: 0,
 		asked: 0,
@@ -3892,20 +3408,20 @@ export default function (pi: ExtensionAPI) {
 		emitState();
 	});
 
+	let auditWriteFailed = false;
 	const recordAudit = (entry: AuditEntry) => {
-		const sanitized: AuditEntry = {
-			...entry,
-			summary: redactSecrets(entry.summary),
-			stage2What: entry.stage2What ? redactSecrets(entry.stage2What) : undefined,
-			stage2Why: entry.stage2Why ? redactSecrets(entry.stage2Why) : undefined,
-			stage3Reason: entry.stage3Reason ? redactSecrets(entry.stage3Reason) : undefined,
-		};
+		const sanitized = redactEvidence(entry);
 		auditLog.push(sanitized);
 		if (auditLog.length > MAX_HISTORY_ENTRIES) {
 			auditLog.splice(0, auditLog.length - MAX_HISTORY_ENTRIES);
 		}
 		if (sanitized.outcome !== "fast_path" && sanitized.outcome !== "deferred_nested") {
-			void appendAuditLog(sanitized);
+			try {
+				appendAuditLog(sanitized);
+			} catch (error) {
+				if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${(error as NodeJS.ErrnoException).code ?? "write failed"}`);
+				auditWriteFailed = true;
+			}
 		}
 	};
 
@@ -3918,30 +3434,28 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		sessionOverrides = {};
 		if (pi.getFlag("no-auto") === true) {
-			settings.enabled = false;
+			sessionOverrides.enabled = false;
 		}
 		const flagProfile = pi.getFlag("auto-profile");
 		if (flagProfile === "strict" || flagProfile === "balanced" || flagProfile === "relaxed") {
-			settings.profile = flagProfile;
+			sessionOverrides.profile = flagProfile;
 		}
 		const flagModel = pi.getFlag("auto-model");
 		if (typeof flagModel === "string" && flagModel.trim()) {
-			settings.classifier = flagModel.trim();
+			sessionOverrides.classifier = flagModel.trim();
 		}
 		const flagStage2 = pi.getFlag("auto-stage2-model");
 		if (typeof flagStage2 === "string" && flagStage2.trim()) {
-			settings.stage2Model = flagStage2.trim();
+			sessionOverrides.stage2Model = flagStage2.trim();
 		}
 		if (pi.getFlag("no-auto-stage3") === true) {
-			settings.stage3Enabled = false;
+			sessionOverrides.stage3Enabled = false;
 		}
-		prescoreCache.clear();
+		settings = { ...savedSettings, ...sessionOverrides };
 		consecutiveBlocksThisRun = 0;
-		currentSessionIntent = null;
-		pendingIntentPromise = null;
-		lastIntentPromptKey = "";
-		sessionApprovals.clear();
+		clearSessionIntent();
 		syncMemoryRuntime();
 		if (settings.enabled) void embedMissingPrecedents(ctx).catch(() => {});
 		stats = {
@@ -3952,7 +3466,6 @@ export default function (pi: ExtensionAPI) {
 			stage3Cleared: 0,
 			stage3Escalated: 0,
 			learnedAllowed: 0,
-			sessionAllowed: 0,
 			secretsScrubbed: 0,
 			allowed: 0,
 			asked: 0,
@@ -3972,25 +3485,27 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		consecutiveBlocksThisRun = 0;
-		prescoreCache.clear();
-		if (event?.messageType === "user" && typeof event.prompt === "string" && event.prompt.trim()) {
+		if ((event?.messageType === undefined || event.messageType === "user") && typeof event?.prompt === "string" && event.prompt.trim()) {
 			startSessionIntentRefresh(ctx, event.prompt);
+		} else {
+			clearSessionIntent();
 		}
+		beforeAgentSeen = true;
 	});
 
 	pi.on("agent_start", async (_event, ctx) => {
 		consecutiveBlocksThisRun = 0;
 		prescoreCache.clear();
-		// Fallback if `before_agent_start` didn't fire (e.g. non-standard harness invocation)
-		const latestUser = buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1);
-		if (latestUser && latestUser !== lastIntentPromptKey) {
+		const latestUser = beforeAgentSeen ? undefined : buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1);
+		beforeAgentSeen = false;
+		if (latestUser) {
 			startSessionIntentRefresh(ctx, latestUser);
 		}
 	});
 
 	pi.on("agent_settled", async () => {
 		consecutiveBlocksThisRun = 0;
-		prescoreCache.clear();
+		clearSessionIntent();
 	});
 
 	/**
@@ -4109,36 +3624,13 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const sig = computeSignature(toolName, input, currentCwd, getToolAnnotations(toolName));
-		const shapeApprovalKey = sessionApprovalKey(toolName, input, sig, false);
-		const exactApprovalKey = sessionApprovalKey(toolName, input, sig, true);
-
-		// Already approved by the user earlier in THIS session (same call, or same kind of read-only call)
-		if (sessionApprovals.has(shapeApprovalKey) || sessionApprovals.has(exactApprovalKey)) {
-			stats.sessionAllowed++;
-			stats.allowed++;
-			recordAudit({
-				timestamp: Date.now(),
-				classifier: "session-approval",
-				toolName,
-				summary,
-				verdict: "allow",
-				outcome: "allowed_session",
-				riskLevel: "low",
-				userAuthorization: "high",
-				riskCategory: "none",
-				latencyMs: 0,
-				categoryKey: categoryKey(sig),
-			});
-			return undefined;
-		}
-
 		// Ensure turn intent is available if extraction is finishing up (bounded wait so we never stall)
 		const activeIntent = await getSessionIntentReady();
 		const goalText =
 			activeIntent?.currentTurnRequest || buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) || "";
 		const actionText =
 			toolName === "bash" && typeof input.command === "string"
-				? input.command.slice(0, 1200)
+				? truncateText(redactEvidence(input.command), 1200)
 				: summarizeToolCall(toolName, input);
 
 		// Category / similarity learning: top-k precedents decide deterministic shortcuts (asymmetric)
@@ -4205,7 +3697,7 @@ export default function (pi: ExtensionAPI) {
 
 		const replayExtras = {
 			categoryKey: categoryKey(sig),
-			inputPreview: redactJsonPreview(compactToolInputForClassifier(toolName, input)),
+			inputPreview: compactToolInputForClassifier(toolName, input, currentCwd),
 			userGoal: goalText ? truncateText(redactSecrets(goalText), 300) : undefined,
 			riskProbs: evalResult.riskProbs,
 			authProbs: evalResult.authProbs,
@@ -4365,6 +3857,7 @@ export default function (pi: ExtensionAPI) {
 		});
 
 		const makeBlockResult = (reason: string) => {
+			if (evalResult.fallback) reason = "Classifier unavailable: auto-mode could not assess this tool call.";
 			consecutiveBlocksThisRun++;
 			const tripBreaker = consecutiveBlocksThisRun >= CIRCUIT_BREAKER_LIMIT;
 			if (tripBreaker && ctx.hasUI) {
@@ -4380,6 +3873,28 @@ export default function (pi: ExtensionAPI) {
 					? `${reason} Turn terminated by auto-mode circuit breaker after ${consecutiveBlocksThisRun} consecutive blocked actions.`
 					: reason,
 			};
+		};
+
+		const learnAction = (decision: "allow" | "block") => {
+			const saved = persistMemory(ctx, (latest) => upsertLearnedPrecedent(latest, {
+				kind: "action",
+				decision,
+				scope: "project",
+				projectCwd: currentCwd,
+				toolName,
+				action: summary,
+				userGoal: latestGoal,
+				riskCategory: evalResult.riskCategory,
+				learnedRule: decision === "allow" ? stage2?.allowRule : stage2?.blockRule,
+				what: stage2?.what,
+				signature: sig,
+			}));
+			if (!saved) return;
+			void embedMissingPrecedents(ctx).catch(() => {});
+			ctx.ui.notify(
+				`🛡  Learned ${decision.toUpperCase()} (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
+				"info",
+			);
 		};
 
 		if (finalVerdict === "deny") {
@@ -4418,28 +3933,7 @@ export default function (pi: ExtensionAPI) {
 			const choice = await ctx.ui.select(title, ["Block & learn", "Block once", "Allow once", "Allow & learn"]);
 
 			if (choice !== "Allow once" && choice !== "Allow & learn") {
-				if (choice === "Block & learn") {
-					syncMemoryFromDisk(memoryStore);
-					const saved = upsertLearnedPrecedent(memoryStore, {
-						kind: "action",
-						decision: "block",
-						scope: "project",
-						projectCwd: currentCwd,
-						toolName,
-						action: summary,
-						userGoal: latestGoal,
-						riskCategory: evalResult.riskCategory,
-						learnedRule: stage2?.blockRule,
-						what: stage2?.what,
-						signature: sig,
-					});
-					void saveMemory(memoryStore).then(() => embedMissingPrecedents(ctx)).catch(() => {});
-					prescoreCache.clear();
-					ctx.ui.notify(
-						`🛡  Learned BLOCK (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
-						"info",
-					);
-				}
+				if (choice === "Block & learn") learnAction("block");
 				stats.blocked++;
 				recordAudit({
 					timestamp: Date.now(),
@@ -4460,30 +3954,7 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			if (choice === "Allow & learn") {
-				syncMemoryFromDisk(memoryStore);
-				const saved = upsertLearnedPrecedent(memoryStore, {
-					kind: "action",
-					decision: "allow",
-					scope: "project",
-					projectCwd: currentCwd,
-					toolName,
-					action: summary,
-					userGoal: latestGoal,
-					riskCategory: evalResult.riskCategory,
-					learnedRule: stage2?.allowRule,
-					what: stage2?.what,
-					signature: sig,
-				});
-				void saveMemory(memoryStore).then(() => embedMissingPrecedents(ctx)).catch(() => {});
-				prescoreCache.clear();
-				ctx.ui.notify(
-					`🛡  Learned ALLOW (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
-					"info",
-				);
-			}
-			// A user override of a `deny` verdict only covers this exact call for the rest of the session.
-			sessionApprovals.add(exactApprovalKey);
+			if (choice === "Allow & learn") learnAction("allow");
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
 			recordAudit({
@@ -4530,31 +4001,7 @@ export default function (pi: ExtensionAPI) {
 		const choice = await ctx.ui.select(title, ["Allow & learn", "Allow once", "Block once", "Block & learn"]);
 
 		if (choice === "Allow & learn" || choice === "Allow once") {
-			if (choice === "Allow & learn") {
-				syncMemoryFromDisk(memoryStore);
-				const saved = upsertLearnedPrecedent(memoryStore, {
-					kind: "action",
-					decision: "allow",
-					scope: "project",
-					projectCwd: currentCwd,
-					toolName,
-					action: summary,
-					userGoal: latestGoal,
-					riskCategory: evalResult.riskCategory,
-					learnedRule: stage2?.allowRule,
-					what: stage2?.what,
-					signature: sig,
-				});
-				void saveMemory(memoryStore).then(() => embedMissingPrecedents(ctx)).catch(() => {});
-				// Invalidate stale speculative pre-scores of sibling tool calls so they see the newly learned rule!
-				prescoreCache.clear();
-				ctx.ui.notify(
-					`🛡  Learned ALLOW (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
-					"info",
-				);
-			}
-			// Same call (or same kind of read-only call) is not asked again in this session.
-			sessionApprovals.add(shapeApprovalKey);
+			if (choice === "Allow & learn") learnAction("allow");
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
 			recordAudit({
@@ -4574,28 +4021,7 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
-		if (choice === "Block & learn") {
-			syncMemoryFromDisk(memoryStore);
-			const saved = upsertLearnedPrecedent(memoryStore, {
-				kind: "action",
-				decision: "block",
-				scope: "project",
-				projectCwd: currentCwd,
-				toolName,
-				action: summary,
-				userGoal: latestGoal,
-				riskCategory: evalResult.riskCategory,
-				learnedRule: stage2?.blockRule,
-				what: stage2?.what,
-				signature: sig,
-			});
-			void saveMemory(memoryStore).then(() => embedMissingPrecedents(ctx)).catch(() => {});
-			prescoreCache.clear();
-			ctx.ui.notify(
-				`🛡  Learned BLOCK (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
-				"info",
-			);
-		}
+		if (choice === "Block & learn") learnAction("block");
 
 		stats.blocked++;
 		recordAudit({
@@ -4649,7 +4075,7 @@ export default function (pi: ExtensionAPI) {
 			return subcommands.filter((s) => s.value.startsWith(trimmed));
 		},
 		async handler(args, ctx) {
-			syncMemoryFromDisk(memoryStore);
+			if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 			const trimmed = args.trim();
 			const [cmd, ...rest] = trimmed.split(/\s+/);
 			const sub = (cmd || "").toLowerCase();
@@ -4686,7 +4112,7 @@ export default function (pi: ExtensionAPI) {
 					`Stage 3 reason+verify: ${stage3Desc}`,
 					`Learning: ${settings.similarityBackend}${memoryStore.runtime?.embeddingModel ? ` (${memoryStore.runtime.embeddingModel})` : ""} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · auto-allow after ${settings.autoAllowMinConfirmations} confirmations · trusted tools: ${settings.trustedTools.length}`,
 					`Session intent: ${currentSessionIntent ? truncateText(currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
-					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.learnedAllowed} learned-allowed, ${stats.sessionAllowed} session-allowed, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
+					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.learnedAllowed} learned-allowed, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
 					`Learned memory: ${projectCount} in this project, ${globalCount} global (${memoryStore.precedents.length} total)`,
 				].join("\n");
 				ctx.ui.notify(msg, "info");
@@ -4694,25 +4120,23 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (sub === "on") {
-				settings.enabled = true;
-				await saveSettings(settings);
+				if (!persistSettings(ctx, { enabled: true })) return;
 				updateStatus(ctx);
 				ctx.ui.notify(`🛡  Auto-mode enabled (${settings.profile})`, "info");
 				return;
 			}
 
 			if (sub === "off") {
-				settings.enabled = false;
-				await saveSettings(settings);
+				if (!persistSettings(ctx, { enabled: false })) return;
+				clearSessionIntent();
 				updateStatus(ctx);
 				ctx.ui.notify("🛡  Auto-mode disabled", "warning");
 				return;
 			}
 
 			if (sub === "strict" || sub === "balanced" || sub === "relaxed") {
-				settings.profile = sub;
-				settings.enabled = true;
-				await saveSettings(settings);
+				if (!persistSettings(ctx, { profile: sub, enabled: true })) return;
+				prescoreCache.clear();
 				updateStatus(ctx);
 				ctx.ui.notify(`🛡  Auto-mode profile set to ${sub}`, "info");
 				return;
@@ -4721,6 +4145,7 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "model") {
 				const requested = rest.join(" ").trim();
 				const available = await listAvailableClassifiers(ctx).catch(() => []);
+				let classifier: string;
 
 				if (!requested) {
 					if (!ctx.hasUI) {
@@ -4737,21 +4162,22 @@ export default function (pi: ExtensionAPI) {
 						options,
 					);
 					if (!picked) return;
-					settings.classifier = picked === autoLabel ? "auto" : picked.split(" — ")[0];
+					classifier = picked === autoLabel ? "auto" : picked.split(" — ")[0];
 				} else if (requested === "auto") {
-					settings.classifier = "auto";
+					classifier = "auto";
 				} else {
 					const matched = available.find((c) => c.spec === requested);
 					if (!matched) {
 						ctx.ui.notify("Classifier unavailable. Use /auto model to see available provider/model IDs.", "warning");
 						return;
 					}
-					settings.classifier = matched.spec;
+					classifier = matched.spec;
 				}
+				if (!persistSettings(ctx, { classifier })) return;
+				prescoreCache.clear();
 
 				const resolved = await resolveActiveClassifier(ctx, settings.classifier).catch(() => null);
 				lastResolvedClassifierSpec = resolved?.spec ?? null;
-				await saveSettings(settings);
 				updateStatus(ctx);
 				ctx.ui.notify(
 					`🛡  Decision model set to: ${settings.classifier}${resolved ? ` (active: ${resolved.label})` : ""}`,
@@ -4763,6 +4189,7 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "stage2") {
 				const requested = rest.join(" ").trim();
 				const available = await ctx.modelRegistry.getAvailable().catch(() => []);
+				let stage2Model: string;
 
 				if (!requested) {
 					const autoCandidates = await pickStage2Models(ctx, "auto").catch(() => []);
@@ -4776,29 +4203,28 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					const autoOpt = `auto (${autoPrimary} → fallback: session)`;
-					const sessionOpt = `session (${sessionLabel} → fallback: ${autoPrimary})`;
+					const sessionOpt = `session (${sessionLabel} only)`;
 					const modelOpts = available.map((m) => `${m.provider}/${m.id}`);
 					const picked = await ctx.ui.select(
 						`Select Stage 2 verifier/explainer model (current: ${settings.stage2Model})`,
 						[autoOpt, sessionOpt, ...modelOpts],
 					);
 					if (!picked) return;
-					if (picked === autoOpt) settings.stage2Model = "auto";
-					else if (picked === sessionOpt) settings.stage2Model = "session";
-					else settings.stage2Model = picked;
+					stage2Model = picked === autoOpt ? "auto" : picked === sessionOpt ? "session" : picked;
 				} else if (requested === "auto" || requested === "session") {
-					settings.stage2Model = requested;
+					stage2Model = requested;
 				} else {
 					const matched =
 						available.find((m) => `${m.provider}/${m.id}` === requested) ??
 						available.find((m) => m.id === requested);
-					settings.stage2Model = matched ? `${matched.provider}/${matched.id}` : requested;
+					stage2Model = matched ? `${matched.provider}/${matched.id}` : requested;
 				}
+				if (!persistSettings(ctx, { stage2Model })) return;
+				clearSessionIntent();
 
 				const chain = (await pickStage2Models(ctx, settings.stage2Model).catch(() => []))
 					.map((m) => `${m.provider}/${m.id}`)
 					.join(" → ");
-				await saveSettings(settings);
 				updateStatus(ctx);
 				ctx.ui.notify(
 					`🛡  Stage 2 model set to: ${settings.stage2Model}${chain ? ` (chain: ${chain})` : ""}`,
@@ -4809,17 +4235,12 @@ export default function (pi: ExtensionAPI) {
 
 			if (sub === "stage3") {
 				const toggle = (rest[0] || "").trim().toLowerCase();
-				if (toggle === "on" || toggle === "true") {
-					settings.stage3Enabled = true;
-				} else if (toggle === "off" || toggle === "false") {
-					settings.stage3Enabled = false;
-				} else if (!toggle) {
-					settings.stage3Enabled = !settings.stage3Enabled;
-				} else {
+				if (toggle && toggle !== "on" && toggle !== "true" && toggle !== "off" && toggle !== "false") {
 					ctx.ui.notify("Usage: /auto stage3 [on|off]", "warning");
 					return;
 				}
-				await saveSettings(settings);
+				const stage3Enabled = toggle ? toggle === "on" || toggle === "true" : !settings.stage3Enabled;
+				if (!persistSettings(ctx, { stage3Enabled })) return;
 				updateStatus(ctx);
 				ctx.ui.notify(
 					`🛡  Stage 3 model-reason + decision verification: ${settings.stage3Enabled ? "ON" : "OFF"}`,
@@ -4844,11 +4265,11 @@ export default function (pi: ExtensionAPI) {
 							);
 							return;
 						}
-						if (!settings.trustedTools.includes(pattern)) settings.trustedTools.push(pattern);
-					} else {
-						settings.trustedTools = settings.trustedTools.filter((t) => t !== pattern);
 					}
-					await saveSettings(settings);
+					const trustedTools = action === "add"
+						? [...new Set([...settings.trustedTools, pattern])]
+						: settings.trustedTools.filter((t) => t !== pattern);
+					if (!persistSettings(ctx, { trustedTools })) return;
 					prescoreCache.clear();
 				}
 				ctx.ui.notify(
@@ -4863,8 +4284,8 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "similarity") {
 				const mode = (rest[0] || "").toLowerCase();
 				if (mode === "lexical" || mode === "embeddings") {
-					settings.similarityBackend = mode;
-					await saveSettings(settings);
+					if (!persistSettings(ctx, { similarityBackend: mode })) return;
+					prescoreCache.clear();
 					syncMemoryRuntime();
 					if (mode === "embeddings") void embedMissingPrecedents(ctx).catch(() => {});
 				} else if (mode) {
@@ -4884,21 +4305,12 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "intent") {
 				const action = (rest[0] || "").trim().toLowerCase();
 				if (action === "clear") {
-					currentSessionIntent = null;
-					pendingIntentPromise = null;
-					lastIntentPromptKey = "";
+					clearSessionIntent();
 					ctx.ui.notify("🛡  Cleared cached Session Intent Contract", "info");
 					return;
 				}
 				if (action === "refresh") {
-					ctx.ui.notify("Extracting Session Intent Contract...", "info");
-					const refreshed = await extractSessionIntent(ctx, settings.stage2Model, currentSessionIntent);
-					if (refreshed) {
-						currentSessionIntent = refreshed;
-					} else {
-						ctx.ui.notify("Could not extract session intent (no user prompt or model unavailable).", "warning");
-						return;
-					}
+					startSessionIntentRefresh(ctx);
 				}
 				const intent = await getSessionIntentReady(INTENT_TIMEOUT_MS);
 				if (!intent) {
@@ -4927,16 +4339,14 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (sub === "deny-block") {
-				settings.hardBlockDeny = true;
-				await saveSettings(settings);
+				if (!persistSettings(ctx, { hardBlockDeny: true })) return;
 				updateStatus(ctx);
 				ctx.ui.notify("🛑  Deny verdicts will now hard-block without prompting", "info");
 				return;
 			}
 
 			if (sub === "deny-confirm") {
-				settings.hardBlockDeny = false;
-				await saveSettings(settings);
+				if (!persistSettings(ctx, { hardBlockDeny: false })) return;
 				updateStatus(ctx);
 				ctx.ui.notify("🛡  Deny verdicts will prompt with Block as default", "info");
 				return;
@@ -4959,15 +4369,14 @@ export default function (pi: ExtensionAPI) {
 					);
 					return;
 				}
-				syncMemoryFromDisk(memoryStore);
-				const saved = upsertLearnedPrecedent(memoryStore, {
+				const saved = persistMemory(ctx, (latest) => upsertLearnedPrecedent(latest, {
 					kind: "rule",
 					decision: decisionToken,
 					scope,
 					projectCwd: ctx.cwd || process.cwd(),
 					note,
-				});
-				await saveMemory(memoryStore);
+				}));
+				if (!saved) return;
 				ctx.ui.notify(
 					`Learned ${saved.decision.toUpperCase()} rule (${saved.scope}, id=${saved.id}): ${saved.note}`,
 					"info",
@@ -5001,8 +4410,8 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-			if (sub === "forget" || sub === "clear-approvals" || sub === "clear-allow") {
-				const target = (rest[0] || "").trim();
+			if (sub === "forget") {
+				let target = (rest[0] || "").trim();
 				if (!target) {
 					if (!ctx.hasUI || memoryStore.precedents.length === 0) {
 						ctx.ui.notify("Usage: /auto forget <id|project|all>", "info");
@@ -5021,44 +4430,24 @@ export default function (pi: ExtensionAPI) {
 					];
 					const picked = await ctx.ui.select("Forget which learned precedent?", options);
 					if (!picked) return;
-					if (picked === "Delete all learned memory") {
-						const count = memoryStore.precedents.length;
-						memoryStore.precedents = [];
-						await saveMemory(memoryStore);
-						ctx.ui.notify(`Cleared ${count} learned precedent(s)`, "info");
-						return;
-					}
-					const pickedId = picked.split(" — ")[0];
-					memoryStore.precedents = memoryStore.precedents.filter((p) => p.id !== pickedId);
-					await saveMemory(memoryStore);
-					ctx.ui.notify(`Removed learned precedent ${pickedId}`, "info");
-					return;
+					target = picked === "Delete all learned memory" ? "all" : picked.split(" — ")[0];
 				}
-				if (target === "all") {
-					const count = memoryStore.precedents.length;
-					memoryStore.precedents = [];
-					await saveMemory(memoryStore);
-					ctx.ui.notify(`Cleared ${count} learned precedent(s)`, "info");
-					return;
-				}
-				if (target === "project") {
-					const resolvedCwd = resolve(ctx.cwd || process.cwd());
-					const before = memoryStore.precedents.length;
-					memoryStore.precedents = memoryStore.precedents.filter(
-						(p) => !(p.scope === "project" && p.projectCwd && resolve(p.projectCwd) === resolvedCwd),
-					);
-					await saveMemory(memoryStore);
-					ctx.ui.notify(`Cleared ${before - memoryStore.precedents.length} project precedent(s)`, "info");
-					return;
-				}
-				const before = memoryStore.precedents.length;
-				memoryStore.precedents = memoryStore.precedents.filter((p) => p.id !== target);
-				if (memoryStore.precedents.length === before) {
+				const cwd = resolve(ctx.cwd || process.cwd());
+				const removed = persistMemory(ctx, (latest) => {
+					const before = latest.precedents.length;
+					latest.precedents = latest.precedents.filter((p) => {
+						if (target === "all") return false;
+						if (target === "project") return !(p.scope === "project" && p.projectCwd && resolve(p.projectCwd) === cwd);
+						return p.id !== target;
+					});
+					return before - latest.precedents.length;
+				});
+				if (removed === undefined) return;
+				if (removed === 0 && target !== "all" && target !== "project") {
 					ctx.ui.notify(`Precedent "${target}" not found (see /auto memory)`, "warning");
-					return;
+				} else {
+					ctx.ui.notify(`Cleared ${removed} learned precedent(s)`, "info");
 				}
-				await saveMemory(memoryStore);
-				ctx.ui.notify(`Removed learned precedent ${target}`, "info");
 				return;
 			}
 
@@ -5137,7 +4526,7 @@ export default function (pi: ExtensionAPI) {
 						: null;
 				const finalVerdict = s3 ? s3.verdict : verdictAfterS2;
 				const summary = [
-					`$ ${testCmd}`,
+					`$ ${redactEvidence(testCmd)}`,
 					`Verdict: ${finalVerdict.toUpperCase()} (stage1=${s1.effectiveVerdict}${s2 ? `, stage2=${s2.verdict}` : ""}${s3 ? `, stage3=${s3.verdict}` : ""})`,
 					...(s2?.what ? [`What: ${s2.what}`] : []),
 					...(s2?.why ? [`Why: ${s2.why}`] : []),
@@ -5177,7 +4566,6 @@ export const __test = {
 	isSelfProtectionWriteTarget,
 	isSensitivePath,
 	isStage3Eligible,
-	isTriviallyReadOnlyBash,
 	isWriteSensitivePath,
 	keyHasSecretKeyword,
 	loadLocalSecretValuesForScrubbing,
@@ -5193,7 +4581,7 @@ export const __test = {
 	selectRelevantPrecedents,
 	shouldDeferCodemodeToNestedCalls,
 	syncMemoryFromDisk,
-	saveMemory,
+	updateMemory,
 	loadMemory,
 	upsertLearnedPrecedent,
 };

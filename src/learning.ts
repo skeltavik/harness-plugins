@@ -51,7 +51,6 @@ export interface SignatureHelpers {
 	isReadSensitive(path: string): boolean;
 	isWriteSensitive(path: string): boolean;
 	isSelfProtectionWrite(toolName: string, input: Record<string, unknown>): boolean;
-	isTriviallyReadOnlyBash(command: string): boolean;
 	looksLikeExternalMutation(toolName: string, input: Record<string, unknown>, hints?: ToolHints): boolean;
 	annotations?: ToolHints;
 }
@@ -150,8 +149,7 @@ export function deriveActionSignature(
 		const verb = shellVerb(cmd);
 		let operation: OperationClass = "execute";
 		let target: TargetClass = "workspace";
-		if (helpers.isTriviallyReadOnlyBash(cmd)) operation = "read";
-		else if (helpers.looksLikeExternalMutation(toolName, input)) operation = "external_mutation";
+		if (helpers.looksLikeExternalMutation(toolName, input)) operation = "external_mutation";
 		else if (DELETE_RE.test(cmd)) operation = "delete";
 		else if (NETWORK_CMD_RE.test(` ${cmd}`)) operation = "network";
 
@@ -414,47 +412,3 @@ export function isTrustedTool(toolName: string, patterns: string[]): boolean {
 	return patterns.some((p) => isValidTrustedToolPattern(p) && globMatch(p.trim(), toolName));
 }
 
-// ---------------------------------------------------------------------------
-// Per-session approval cache keys
-// ---------------------------------------------------------------------------
-
-const STABLE_STRINGIFY_MAX_DEPTH = 32;
-
-/** Deterministic JSON with sorted keys; bounded depth and cycle-safe (model-provided tool inputs). */
-function stableStringify(value: unknown, depth = 0, seen: Set<object> = new Set()): string {
-	if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-	if (depth >= STABLE_STRINGIFY_MAX_DEPTH) return '"[depth-limit]"';
-	if (seen.has(value)) return '"[cycle]"';
-	seen.add(value);
-	try {
-		if (Array.isArray(value)) return `[${value.map((v) => stableStringify(v, depth + 1, seen)).join(",")}]`;
-		const obj = value as Record<string, unknown>;
-		return `{${Object.keys(obj)
-			.sort()
-			.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k], depth + 1, seen)}`)
-			.join(",")}}`;
-	} finally {
-		seen.delete(value);
-	}
-}
-
-/**
- * Key for "already approved in this session":
- * - read-only (declared or classified) non-argument-driven tools: tool + argument KEY SET (same kind of call);
- * - everything else (shell, file writes, mutating tools): exact normalized input.
- */
-export function sessionApprovalKey(
-	toolName: string,
-	input: Record<string, unknown>,
-	sig: ActionSignature,
-	exactOnly: boolean,
-): string {
-	const shapeOk =
-		!exactOnly && !ARGUMENT_DRIVEN_TOOLS.has(toolName) && sig.operation === "read" && !MUTATING_VERB_RE.test(sig.verb ?? "");
-	if (shapeOk) return `shape|${toolName}|${Object.keys(input).sort().join(",")}`;
-	const normalized =
-		typeof input.command === "string"
-			? { ...input, command: input.command.replace(/\s+/g, " ").trim() }
-			: input;
-	return `exact|${toolName}|${stableStringify(normalized)}`;
-}

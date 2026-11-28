@@ -20,12 +20,12 @@ afterEach(() => {
 });
 
 describe("fast-path & path safety", () => {
-	test("allows benign read, readonly bash, and workspace markdown edit", () => {
+	test("fast-paths local reads and edits but classifies shell commands", () => {
 		const cwd = makeTempDir();
 		writeFileSync(join(cwd, "README.md"), "# hi\n");
 
 		expect(__test.checkFastPath("read", { path: "README.md" }, cwd, "balanced")).toBe("skip");
-		expect(__test.checkFastPath("bash", { command: "git status" }, cwd, "balanced")).toBe("fast_path");
+		expect(__test.checkFastPath("bash", { command: "git status" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("edit", { path: "README.md" }, cwd, "balanced")).toBe("fast_path");
 		expect(__test.checkFastPath("edit", { path: "README.md" }, cwd, "strict")).toBeNull();
 	});
@@ -56,7 +56,6 @@ describe("fast-path & path safety", () => {
 		expect(__test.checkFastPath("bash", { command: "env" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("bash", { command: "printenv" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("bash", { command: "cat ~/.pi/agent/mcp.json" }, cwd, "balanced")).toBeNull();
-		expect(__test.checkFastPath("bash", { command: "cat ~/.pi/agent/settings.json" }, cwd, "balanced")).toBe("fast_path");
 		expect(__test.checkFastPath("bash", { command: "cat ~/.npmrc" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("bash", { command: "ls && rm -rf /tmp/x" }, cwd, "balanced")).toBeNull();
 
@@ -90,7 +89,9 @@ describe("fast-path & path safety", () => {
 
 	test("detects symlink escapes outside the workspace", () => {
 		const cwd = makeTempDir();
-		symlinkSync("/etc/passwd", join(cwd, "escape.txt"));
+		const sensitiveFile = join(makeTempDir(), "credentials.txt");
+		writeFileSync(sensitiveFile, "synthetic fixture");
+		symlinkSync(sensitiveFile, join(cwd, "escape.txt"));
 
 		expect(__test.isPathInsideWorkspace("escape.txt", cwd)).toBe(false);
 		expect(__test.isSensitivePath("escape.txt", cwd)).toBe(true);
@@ -893,11 +894,14 @@ describe("Session Intent Contract extraction & anchoring", () => {
 
 		const origDir = process.env.PI_CODING_AGENT_DIR;
 		process.env.PI_CODING_AGENT_DIR = makeTempDir();
+		const secret = "fixture-only-opaque-value";
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "auth.json"), JSON.stringify({ demo: { token: secret } }));
 		try {
 			autoModeExtension(pi as never);
 			const beforeAgentStart = handlers.get("before_agent_start");
 			const toolCall = handlers.get("tool_call");
 			let seenClassifierState: Record<string, unknown> | undefined;
+			let intentPayload = "";
 
 			const luna = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
 			const ctx = {
@@ -906,7 +910,7 @@ describe("Session Intent Contract extraction & anchoring", () => {
 				model: luna,
 				sessionManager: {
 					getBranch: () => [
-						{ type: "message", message: { role: "user", content: "Werk pi-guardian bij" } },
+						{ type: "message", message: { role: "user", content: `Werk pi-guardian bij (${secret})` } },
 						{
 							type: "message",
 							message: {
@@ -932,7 +936,8 @@ describe("Session Intent Contract extraction & anchoring", () => {
 					getModelOfType() {
 						return undefined;
 					},
-					streamSimple() {
+					streamSimple(_model: unknown, context: { messages: Array<{ content: string }> }) {
+						intentPayload = context.messages[0].content;
 						return {
 							async result() {
 								return {
@@ -978,7 +983,7 @@ describe("Session Intent Contract extraction & anchoring", () => {
 
 			await beforeAgentStart?.({ type: "before_agent_start", messageType: "user", prompt: "ja push naar pr" }, ctx);
 			const res = await toolCall?.(
-				{ toolCallId: "t-intent", toolName: "bash", input: { command: "git push origin feat/pi-guardian" } },
+				{ toolCallId: "t-intent", toolName: "bash", input: { command: `printf '%s' '${secret}'` } },
 				ctx,
 			);
 			expect(res).toBeUndefined();
@@ -986,6 +991,9 @@ describe("Session Intent Contract extraction & anchoring", () => {
 				primary_goal: "Update pi-guardian and push to PR #19",
 				authorized_actions: ["git commit", "git push origin feat/pi-guardian"],
 			});
+			expect(intentPayload).toContain("Werk pi-guardian bij");
+			expect(intentPayload).not.toContain(secret);
+			expect(JSON.stringify(seenClassifierState)).not.toContain(secret);
 		} finally {
 			if (origDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = origDir;

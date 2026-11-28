@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import autoModeExtension, { __test } from "./index.ts";
 import {
 	type ActionSignature,
@@ -15,7 +16,6 @@ import {
 	isTrustedTool,
 	isValidTrustedToolPattern,
 	rankPrecedents,
-	sessionApprovalKey,
 	shellVerb,
 } from "./learning.ts";
 
@@ -147,7 +147,7 @@ describe("similarity + top-k ranking", () => {
 	});
 });
 
-describe("trusted tools + session approval keys", () => {
+describe("trusted tools", () => {
 	test("trusted globs never match argument-driven built-ins or bare wildcards", () => {
 		expect(globMatch("mcp__docs__*", "mcp__docs__get_page")).toBe(true);
 		expect(isValidTrustedToolPattern("mcp__docs__*")).toBe(true);
@@ -157,33 +157,10 @@ describe("trusted tools + session approval keys", () => {
 		expect(isTrustedTool("mcp__docs__get_page", ["mcp__docs__*"])).toBe(true);
 		expect(isTrustedTool("bash", ["mcp__docs__*", "bash"])).toBe(false);
 	});
-
-	test("read-only tools key on argument shape, everything else on exact input", () => {
-		const ro: ActionSignature = { tool: "mcp__docs__get_page", verb: "get_page", operation: "read", target: "external" };
-		expect(sessionApprovalKey("mcp__docs__get_page", { id: 1 }, ro, false)).toBe(
-			sessionApprovalKey("mcp__docs__get_page", { id: 2 }, ro, false),
-		);
-		const sh: ActionSignature = { tool: "bash", verb: "rm", operation: "delete", target: "workspace" };
-		expect(sessionApprovalKey("bash", { command: "rm  a" }, sh, false)).toBe(sessionApprovalKey("bash", { command: "rm a" }, sh, false));
-		expect(sessionApprovalKey("bash", { command: "rm a" }, sh, false)).not.toBe(
-			sessionApprovalKey("bash", { command: "rm b" }, sh, false),
-		);
-		// Deep or cyclic inputs never overflow the stack
-		let deep: Record<string, unknown> = { v: 1 };
-		for (let i = 0; i < 5000; i++) deep = { n: deep };
-		const cyclic: Record<string, unknown> = { a: 1 };
-		cyclic.self = cyclic;
-		expect(sessionApprovalKey("mcp__x__do", deep, sh, true)).toContain("[depth-limit]");
-		expect(sessionApprovalKey("mcp__x__do", cyclic, sh, true)).toContain("[cycle]");
-		// exactOnly forces exact even for read-only tools
-		expect(sessionApprovalKey("mcp__docs__get_page", { id: 1 }, ro, true)).not.toBe(
-			sessionApprovalKey("mcp__docs__get_page", { id: 2 }, ro, true),
-		);
-	});
 });
 
-describe("end-to-end: session approvals and category learning", () => {
-	type Answers = { risk: "low" | "medium" | "high"; auth: "unknown" | "low" | "medium" | "high"; cat?: string };
+describe("end-to-end: one-shot approvals and category learning", () => {
+	type Answers = { risk: "low" | "medium" | "high" | "critical"; auth: "unknown" | "low" | "medium" | "high"; cat?: string };
 	function setup(choice: string, answers: Answers, cwd = makeTempDir()) {
 		const handlers = new Map<string, (...args: unknown[]) => unknown>();
 		const flags = new Map<string, unknown>();
@@ -198,13 +175,16 @@ describe("end-to-end: session approvals and category learning", () => {
 			on(name: string, fn: (...args: unknown[]) => unknown) {
 				handlers.set(name, fn);
 			},
-			registerCommand() {},
+			registerCommand(name: string, options: { handler: (...args: unknown[]) => unknown }) {
+				handlers.set(name, options.handler);
+			},
 			getAllTools() {
 				return [{ name: "mcp__tracker__list_items", annotations: { openWorldHint: true } }];
 			},
 		};
 		autoModeExtension(pi as never);
 		const counters = { classify: 0, prompts: 0 };
+		const observedStates: Array<Record<string, unknown> | undefined> = [];
 		const luna = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
 		const probs = (choiceKey: string, keys: string[]) =>
 			Object.fromEntries(keys.map((k) => [k, k === choiceKey ? 0.9 : 0.1 / (keys.length - 1)]));
@@ -229,7 +209,8 @@ describe("end-to-end: session approvals and category learning", () => {
 				getModelOfType() {
 					return undefined;
 				},
-				async classify() {
+				async classify(_model?: unknown, evidence?: { state: Record<string, unknown> }) {
+					observedStates.push(evidence?.state);
 					counters.classify++;
 					return {
 						stopReason: "stop",
@@ -266,7 +247,7 @@ describe("end-to-end: session approvals and category learning", () => {
 				},
 			},
 		};
-		return { handlers, ctx, counters, cwd };
+		return { handlers, ctx, counters, cwd, flags, observedStates };
 	}
 
 	async function withAgentDir<T>(fn: (agentDir: string) => Promise<T>): Promise<T> {
@@ -281,7 +262,7 @@ describe("end-to-end: session approvals and category learning", () => {
 		}
 	}
 
-	test("session approvals: exact reuse for non-read tools, reset on new session", async () => {
+	test("Allow once requires confirmation for the next identical call", async () => {
 		await withAgentDir(async () => {
 			const { handlers, ctx, counters } = setup("Allow once", { risk: "high", auth: "unknown" });
 			const toolCall = handlers.get("tool_call");
@@ -289,13 +270,66 @@ describe("end-to-end: session approvals and category learning", () => {
 				toolCall?.({ toolCallId: id, toolName: "mcp__tracker__list_items", input: { page: n } }, ctx);
 			await call("1", 1);
 			expect(counters.prompts).toBe(1);
-			await call("2", 2); // no read-only hint -> operation unknown -> exact key only
+			await call("2", 1);
 			expect(counters.prompts).toBe(2);
-			await call("3", 2); // identical call is reused
-			expect(counters.prompts).toBe(2);
+		});
+	});
+
+	test("saving a setting does not persist a session-only disable flag", async () => {
+		await withAgentDir(async (agentDir) => {
+			const { handlers, ctx, flags } = setup("Block once", { risk: "high", auth: "unknown" });
+			flags.set("no-auto", true);
 			await handlers.get("session_start")?.({}, ctx);
-			await call("4", 2);
-			expect(counters.prompts).toBe(3);
+			await handlers.get("auto")?.("stage3 off", ctx);
+			const saved = await Bun.file(join(agentDir, "auto-mode.json")).json();
+			expect(saved).toMatchObject({ enabled: true, stage3Enabled: false });
+		});
+	});
+
+	test("an intent extraction that finishes after clear cannot authorize a call", async () => {
+		await withAgentDir(async () => {
+			const { handlers, ctx, observedStates } = setup("Block once", { risk: "low", auth: "unknown" });
+			const started = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			ctx.modelRegistry.streamSimple = () => ({
+				async result() {
+					started.resolve();
+					await finish.promise;
+					return {
+						stopReason: "stop",
+						content: [{ type: "text", text: JSON.stringify({ current_turn_request: "An outdated task." }) }],
+					};
+				},
+			});
+			await handlers.get("before_agent_start")?.({ prompt: "An outdated task." }, ctx);
+			await started.promise;
+			await handlers.get("auto")?.("intent clear", ctx);
+			finish.resolve();
+			await setImmediate();
+			await handlers.get("tool_call")?.({ toolCallId: "current", toolName: "bash", input: { command: "pwd" } }, ctx);
+			expect(observedStates[0]?.trusted_user_messages).toEqual(["Work on the project"]);
+			expect(observedStates[0]?.session_intent).toBeUndefined();
+		});
+	});
+
+	test("Stage 2 cannot clear a critical deny using an earlier permission", async () => {
+		await withAgentDir(async () => {
+			const { handlers, ctx, cwd, counters } = setup("Block once", { risk: "critical", auth: "unknown" });
+			const toolName = "mcp__tracker__list_items";
+			const input = { page: 1 };
+			const store = __test.loadMemory();
+			__test.updateMemory(store, (latest) => __test.upsertLearnedPrecedent(latest, {
+				kind: "action", decision: "allow", scope: "project", projectCwd: cwd,
+				toolName, signature: __test.computeSignature(toolName, input, cwd), action: "List sample items",
+			}));
+			ctx.modelRegistry.streamSimple = () => ({
+				async result() {
+					return { stopReason: "stop", content: [{ type: "text", text: '{"verdict":"allow","what":"Lists items."}' }] };
+				},
+			});
+			const result = await handlers.get("tool_call")?.({ toolCallId: "critical", toolName, input }, ctx);
+			expect(result).toMatchObject({ block: true });
+			expect(counters.prompts).toBe(1);
 		});
 	});
 
@@ -314,7 +348,6 @@ describe("end-to-end: session approvals and category learning", () => {
 			await sessionStart?.({}, ctx);
 			await editPkg("e2", "c");
 			expect(counters.prompts).toBe(2);
-			await new Promise((r) => setTimeout(r, 50)); // memory is persisted asynchronously
 			const saved = JSON.parse(await Bun.file(join(agentDir, "auto-mode-memory.json")).text()) as {
 				precedents: Array<{ categoryKey?: string; count: number; decision: string }>;
 			};
@@ -345,7 +378,6 @@ describe("end-to-end: session approvals and category learning", () => {
 				blocker.ctx,
 			);
 			expect(blocker.counters.prompts).toBe(1);
-			await new Promise((r) => setTimeout(r, 50)); // memory is persisted asynchronously
 
 			// New extension instance (new session) whose classifier would silently allow the push
 			const later = setup("Block once", { risk: "low", auth: "high" }, blocker.cwd);
@@ -367,13 +399,13 @@ describe("end-to-end: session approvals and category learning", () => {
 			expect(store.precedents).toHaveLength(2);
 
 			// Someone cleans up the file externally (e.g. another session or a manual cleanup)
-			await new Promise((r) => setTimeout(r, 20));
 			await Bun.write(memPath, JSON.stringify({ version: 1, precedents: [{ ...old("kept"), kind: "rule", note: "keep me" }] }));
 
 			expect(__test.syncMemoryFromDisk(store)).toBe(true);
 			expect(store.precedents.map((p) => p.id)).toEqual(["kept"]);
-			__test.upsertLearnedPrecedent(store, { kind: "action", decision: "allow", scope: "global", toolName: "bash", action: "echo new" });
-			await __test.saveMemory(store);
+			__test.updateMemory(store, (latest) => __test.upsertLearnedPrecedent(latest, {
+				kind: "action", decision: "allow", scope: "global", toolName: "bash", action: "echo new",
+			}));
 			const onDisk = JSON.parse(await Bun.file(memPath).text()) as { precedents: Array<{ id: string }> };
 			expect(onDisk.precedents.map((p) => p.id)).toContain("kept");
 			expect(onDisk.precedents.map((p) => p.id)).not.toContain("stale-1");

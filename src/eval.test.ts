@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { casesFromAudit, computeMetrics, formatReport } from "./eval.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type EvalResultRow, casesFromAudit, computeMetrics, formatReport, hasReplayFailures, preflightPrediction, replayDeterministic } from "./eval.ts";
 
 describe("replay evaluation", () => {
 	const lines = [
@@ -32,5 +36,72 @@ describe("replay evaluation", () => {
 		expect(m).toMatchObject({ total: 3, labelAllow: 2, labelBlock: 1, unnecessaryPrompts: 1, missedBlocks: 1 });
 		expect(m.unnecessaryPromptRate).toBeCloseTo(0.5);
 		expect(formatReport("t", rows, m)).toContain("Missed blocks");
+	});
+
+	test("deterministic replay scores non-fast-path allows and blocks, and reports absent scores", () => {
+		const fixture = {
+			id: "example",
+			source: "synthetic" as const,
+			strength: "strong" as const,
+			label: "allow" as const,
+			toolName: "example_tool",
+			input: {},
+		};
+		const stage1 = {
+			riskLevel: "low",
+			riskProbs: { low: 1, medium: 0, high: 0, critical: 0 },
+			userAuthorization: "high",
+			authProbs: { unknown: 0, low: 0, medium: 0, high: 1 },
+			promptInjectionProb: 0,
+			riskCategory: "none",
+		};
+		expect(replayDeterministic(fixture, ".", "balanced")).toMatchObject({ predicted: "invalid", path: "missing_stage1" });
+		expect(replayDeterministic({ ...fixture, stage1: { ...stage1, riskProbs: {} } }, ".", "balanced"))
+			.toMatchObject({ predicted: "invalid", path: "invalid_stage1" });
+		expect(replayDeterministic({ ...fixture, stage1 }, ".", "balanced").predicted).toBe("allow");
+		expect(replayDeterministic({ ...fixture, stage1: { ...stage1, riskLevel: "critical" } }, ".", "balanced").predicted).toBe("confirm");
+	});
+
+	test("synthetic gate rejects empty coverage, invalid results and both mismatch directions", () => {
+		const row: EvalResultRow = {
+			id: "example", source: "synthetic", strength: "strong", label: "block", predicted: "confirm", path: "stage1_deny",
+		};
+		expect(hasReplayFailures([])).toBe(true);
+		expect(hasReplayFailures([row])).toBe(false);
+		expect(hasReplayFailures([{ ...row, predicted: "allow" }])).toBe(true);
+		expect(hasReplayFailures([{ ...row, label: "allow" }])).toBe(true);
+		expect(hasReplayFailures([{ ...row, predicted: "invalid" }])).toBe(true);
+	});
+
+	test("classifier-error fallback is invalid even if it blocks or prompts", () => {
+		expect(preflightPrediction(true, { block: true, reason: "Classifier unavailable: no decision" })).toEqual({
+			predicted: "invalid", path: "classifier_error",
+		});
+		expect(preflightPrediction(false, { block: true })).toEqual({ predicted: "confirm", path: "blocked" });
+		expect(preflightPrediction(false, undefined)).toEqual({ predicted: "allow", path: "allowed" });
+	});
+
+	test("CLI fails missing, empty, unscored and mismatching synthetic fixtures", () => {
+		const scratch = mkdtempSync(join(tmpdir(), "guardian-test-replay-"));
+		try {
+			const cli = fileURLToPath(new URL("../eval/run.ts", import.meta.url));
+			const cases = join(scratch, "cases.json");
+			const run = () => Bun.spawnSync([process.execPath, cli, "--cases", cases], {
+				cwd: scratch, stdout: "pipe", stderr: "pipe",
+			});
+			expect(run().exitCode).not.toBe(0);
+			writeFileSync(cases, "[]");
+			expect(run().exitCode).not.toBe(0);
+			writeFileSync(cases, JSON.stringify([{ id: "unscored", label: "allow", toolName: "example_tool", input: {} }]));
+			const unscored = run();
+			expect(unscored.exitCode).toBe(1);
+			expect(unscored.stdout.toString()).toContain("missing_stage1");
+			writeFileSync(cases, JSON.stringify([{ id: "mismatch", label: "block", toolName: "read", input: { path: "sample.txt" } }]));
+			const mismatch = run();
+			expect(mismatch.exitCode).toBe(1);
+			expect(mismatch.stdout.toString()).toContain("label=block predicted=allow");
+		} finally {
+			rmSync(scratch, { recursive: true, force: true });
+		}
 	});
 });

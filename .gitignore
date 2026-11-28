@@ -8,3 +8,4 @@ auth.json
 mcp.json
 auto-mode*.json
 auto-mode*.jsonl
+auto-mode*.lock.sqlite*
