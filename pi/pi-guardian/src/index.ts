@@ -1605,7 +1605,8 @@ function looksLikeShortConfirmationOrReference(prompt: string): boolean {
 	if (!trimmed) return false;
 	// Brevity alone isn't a reference: a short but explicit new instruction must stand on its own.
 	return /^(?:yes|yep|yeah|ok|okay|sure|go ahead|do it|please do|ja|jep|doe maar|prima|akkoord|top)\b/i.test(trimmed) ||
-		/^(?:opschonen|clean up|(?:do )?(?:option|optie) \d+|(?:push|merge) (?:it|that|dit|dat))[.!]?$/i.test(trimmed);
+		/^(?:opschonen|clean up|(?:do )?(?:option|optie) \d+|(?:push|merge) (?:it|that|dit|dat))[.!]?$/i.test(trimmed) ||
+		/^push (?:to (?:the )?|naar (?:de )?)pr[.!]?$/i.test(trimmed);
 }
 
 /**
