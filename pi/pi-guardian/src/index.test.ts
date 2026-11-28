@@ -836,6 +836,11 @@ describe("Session Intent Contract extraction & anchoring", () => {
 		expect(__test.looksLikeShortConfirmationOrReference("ja push naar pr")).toBe(true);
 		expect(__test.looksLikeShortConfirmationOrReference("yes!")).toBe(true);
 		expect(__test.looksLikeShortConfirmationOrReference("opschonen")).toBe(true);
+		for (const reply of ["push to PR", "push to the PR.", "push naar pr", "Push naar de PR!"]) {
+			expect(__test.looksLikeShortConfirmationOrReference(reply)).toBe(true);
+		}
+		expect(__test.looksLikeShortConfirmationOrReference("push to PR #19")).toBe(false);
+		expect(__test.looksLikeShortConfirmationOrReference("push naar pr en merge naar main")).toBe(false);
 		expect(__test.looksLikeShortConfirmationOrReference("wacht op Codex en merge daarna PR #2 naar main")).toBe(false);
 		expect(
 			__test.looksLikeShortConfirmationOrReference(
@@ -1009,6 +1014,18 @@ describe("Session Intent Contract extraction & anchoring", () => {
 			expect(intentPayload).not.toContain(secret);
 			expect(JSON.stringify(seenClassifierState)).not.toContain(secret);
 			expect(seenClassifierState?.latest_user_request).toBe("ja push naar pr");
+
+			for (const reply of ["push to PR", "push naar pr"]) {
+				await beforeAgentStart?.({ type: "before_agent_start", messageType: "user", prompt: reply }, ctx);
+				await toolCall?.({ toolCallId: `t-intent-${reply}`, toolName: "bash", input: {
+					command: "git push origin feat/pi-guardian",
+				} }, ctx);
+				expect(JSON.parse(intentPayload)).toMatchObject({
+					latest_user_request: reply,
+					preceding_assistant_proposal: "Mag ik dit pushen naar PR #19 op branch feat/pi-guardian?",
+				});
+				expect(seenClassifierState?.latest_user_request).toBe(reply);
+			}
 
 			// A delivered steering message can replace the intent without a new run.
 			// Pi emits message_start before the new message appears in the saved branch.
