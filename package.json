@@ -1,0 +1,29 @@
+{
+  "name": "pi-guardian",
+  "version": "1.0.0",
+  "description": "Three-stage intent-aware safety guardian (auto mode) for Pi with category/similarity learning, LLM-egress secret scrubbing, and replay evaluation",
+  "main": "src/index.ts",
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "eval": "bun run eval/run.ts",
+    "eval:live": "bun run eval/run.ts --live"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}
