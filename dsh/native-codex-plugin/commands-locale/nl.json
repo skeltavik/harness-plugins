@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Native compactioncommando’s",
+    "description": "Voert /compact en expliciet portable /compact-portable uit in de Native Codex-preset."
+  }
+}

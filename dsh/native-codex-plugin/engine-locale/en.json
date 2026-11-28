@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Native Codex compaction policy",
+    "description": "Uses existing compaction triggers, transactions and locks with explicit native fallback."
+  }
+}

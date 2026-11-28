@@ -16,6 +16,10 @@ omp plugin link "$HOME/src/harness-plugins/omp/codex-usage-bar"
 
 If upgrading from `omp-harness-plugins`, remove the previous link or plugin registration before linking the new path. Restart OMP.
 
+## DSH
+
+[`Native Codex`](dsh/native-codex-plugin/) adds native Codex compaction as a separate DeepSeek Harness preset. Follow its [local bundle setup](dsh/native-codex-plugin/#installatie-en-gebruik).
+
 ## Pi
 
 - [`nerd-footer`](pi/nerd-footer/): theme-aware editor and modular status line.

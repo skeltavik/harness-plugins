@@ -1,0 +1,30 @@
+{
+  "name": "@local/dsh-native-codex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Native Codex compaction for stock DSH through public plugin providers",
+  "engines": { "dsh": "0.2.2-rc.1 || 0.2.2-rc.5", "node": ">=24.9.0" },
+  "exports": {
+    ".": "./index.js",
+    "./runtime": "./runtime.js",
+    "./meter": "./meter.js",
+    "./engine": "./engine.js",
+    "./commands": "./commands.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./runtime/locale/*.json": "./runtime-locale/*.json",
+    "./runtime/icon": "./icon.svg",
+    "./meter/locale/*.json": "./meter-locale/*.json",
+    "./meter/icon": "./icon.svg",
+    "./engine/locale/*.json": "./engine-locale/*.json",
+    "./engine/icon": "./icon.svg",
+    "./commands/locale/*.json": "./commands-locale/*.json",
+    "./commands/icon": "./icon.svg"
+  },
+  "files": ["*.js", "cordis.patch.yml", "locale/*.json", "*-locale/*.json", "icon.svg", "README.md", "LICENSE"],
+  "scripts": { "test": "node --test tests/*.test.mjs" },
+  "dependencies": { "@earendil-works/pi-ai": "1.5.2", "openai": "7.19.0" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "license": "MIT"
+}
