@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "原生压缩命令",
+    "description": "在 Native Codex 预设中运行 /compact 和显式可移植的 /compact-portable。"
+  }
+}

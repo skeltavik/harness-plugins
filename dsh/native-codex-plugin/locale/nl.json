@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Native Codex-compaction",
+    "description": "Comprimeert Codex-context op de server en herstelt opaque context via onveranderlijke bijlagen."
+  }
+}

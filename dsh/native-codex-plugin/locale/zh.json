@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 原生压缩",
+    "description": "在服务端压缩 Codex 上下文，并通过不可变附件恢复不透明状态。"
+  }
+}

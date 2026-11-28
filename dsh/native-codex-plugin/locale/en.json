@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Native Codex compaction",
+    "description": "Compacts Codex context on the server and restores opaque context through immutable attachments."
+  }
+}

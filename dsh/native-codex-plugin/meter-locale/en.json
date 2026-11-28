@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Native context metering",
+    "description": "Estimates native request pressure while preserving the stock durable shadow-price protocol."
+  }
+}
