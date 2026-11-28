@@ -46,6 +46,17 @@ describe("context and output", () => {
 		}
 	});
 
+	test("redacts bare and prefixed PEM private-key blocks", () => {
+		for (const label of ["PRIVATE KEY", "RSA PRIVATE KEY", "ENCRYPTED PRIVATE KEY"]) {
+			const userMessage = { type: "message", message: {
+				role: "user",
+				content: `Before\n-----BEGIN ${label}-----\nSyntheticKeyMaterial\n-----END ${label}-----\nAfter`,
+			} };
+			const context = conversationExcerpt([userMessage, branch[2]])!;
+			expect(JSON.parse(context)[0].text).toBe("Before\n[redacted]\nAfter");
+		}
+	});
+
 	test("rejects commands, multiline suggestions, ANSI and obvious secrets", () => {
 		for (const bad of ["NONE", "!git status", "/reload", "1. step", "Hi\nthere", "Run \x1b]52;c;abc\x07it", "Use git\u202estatus", "Try token=secret", "Voorstel: nee"]) {
 			expect(parseSuggestion(bad)).toBeUndefined();

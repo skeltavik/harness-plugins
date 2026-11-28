@@ -37,7 +37,7 @@ export function conversationExcerpt(branch: readonly ConversationEntry[]): strin
 
 function redact(text: string): string {
 	return text
-		.replace(/-----BEGIN [\w ]+PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]+PRIVATE KEY-----|$)/g, "[redacted]")
+		.replace(/-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g, "[redacted]")
 		.replace(/\b(?:sk-[\w-]{16,}|gh[pousr]_[\w]{16,}|github_pat_[\w]{16,}|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+)\b/g, "[redacted]")
 		.replace(/\b(?:api[_ -]?key|password|secret|token|authorization)["']?\s*[:=]\s*(?:bearer\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/gi, "[redacted]");
 }
