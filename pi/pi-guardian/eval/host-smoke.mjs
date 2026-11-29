@@ -7,12 +7,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const webSearchOnly = process.argv.includes("--web-search");
+const argumentsForVersion = process.argv.filter((arg) => arg.startsWith("--pi-version="));
+assert(argumentsForVersion.length <= 1, "Pass only one expected Pi version");
+const expectedVersion = argumentsForVersion[0]?.slice("--pi-version=".length) ?? "1.6.1";
+assert.match(expectedVersion, /^\d+\.\d+\.\d+$/);
 
 // The SDK subprocess must not inherit developer/provider credentials or local Pi resources.
 if (process.argv[2] !== "--isolated") {
 	const scratch = mkdtempSync(join(tmpdir(), "pi-guardian-host-"));
 	try {
-		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...(webSearchOnly ? ["--web-search"] : [])], {
+		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...argumentsForVersion, ...(webSearchOnly ? ["--web-search"] : [])], {
 			cwd: scratch,
 			env: {
 				PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -37,7 +41,7 @@ if (process.argv[2] !== "--isolated") {
 	};
 	// Load the real SDK only in the isolated subprocess, after installing the fetch guard.
 	const { DefaultResourceLoader, SessionManager, SettingsManager, VERSION, createAgentSession } = await import("@earendil-works/pi-coding-agent");
-	assert.equal(VERSION, "1.6.1");
+	assert.equal(VERSION, expectedVersion, "Loaded an unexpected Pi SDK version");
 	const cwd = process.cwd();
 	const agentDir = process.env.PI_CODING_AGENT_DIR;
 	mkdirSync(agentDir);
@@ -68,7 +72,7 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(Check(parameters, { query: "x".repeat(1001) }), false);
 			assert.equal(runner.getRegisteredCommands().some(({ name }) => name === "auto"), false);
 			assert.equal(fetchAttempts, 0, "Registration attempted network access");
-			console.log("Pi 1.6.1 registered standalone Codex Web Search and validated its schema offline.");
+			console.log(`Pi ${VERSION} registered standalone Codex Web Search and validated its schema offline.`);
 		} else {
 			const commands = runner.getRegisteredCommands().map(({ name }) => name);
 			assert.equal(commands.filter((name) => name === "auto").length, 1, "Expected one Guardian /auto command");
@@ -96,6 +100,6 @@ if (process.argv[2] !== "--isolated") {
 	if (!webSearchOnly) {
 		const entry = JSON.parse(readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim());
 		assert.equal(entry.toolName, "bash", "Guardian did not drain its audit queue on shutdown");
-		console.log("Pi 1.6.1 loaded all three catalog extensions, dispatched Guardian preflight and drained its audit log offline.");
+		console.log(`Pi ${VERSION} loaded all three catalog extensions, dispatched Guardian preflight and drained its audit log offline.`);
 	}
 }

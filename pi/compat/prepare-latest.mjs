@@ -1,0 +1,30 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const agent = "@earendil-works/pi-coding-agent";
+const upstream = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const stable = /^\d+\.\d+\.\d+$/;
+if (upstream.name !== agent || !stable.test(upstream.version)) {
+	throw new Error("Expected stable Pi coding-agent metadata from npm");
+}
+const versions = new Map([[agent, upstream.version]]);
+for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
+	const version = upstream.dependencies?.[name];
+	if (typeof version !== "string" || !stable.test(version)) {
+		throw new Error(`Upstream Pi does not pin a stable ${name} version: review the test setup`);
+	}
+	versions.set(name, version);
+}
+
+for (const directory of ["pi-guardian", "nerd-footer", "next-prompt", "codex-web-search"]) {
+	const path = resolve("pi", directory, "package.json");
+	const pkg = JSON.parse(readFileSync(path, "utf8"));
+	pkg.devDependencies ??= {};
+	for (const [name, version] of versions) {
+		if (!Object.hasOwn(pkg.peerDependencies ?? {}, name) && !Object.hasOwn(pkg.devDependencies, name)) continue;
+		pkg.devDependencies[name] = version;
+	}
+	writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`);
+}
+// Only the selected stable version goes to stdout so callers can assert the loaded host.
+console.log(upstream.version);
