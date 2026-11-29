@@ -36,7 +36,7 @@ Alleen de provider kiezen is niet genoeg: de bestaande andere presets houden hun
 
 ## Echte native API, geen samenvattingsprompt
 
-De plugin gebruikt pi-ai **1.5.2** als standaardtransport en de publieke OpenAI SDK **7.19.0** voor:
+De plugin gebruikt pi-ai **1.7.0** als standaardtransport en de publieke OpenAI SDK **7.65.0** voor:
 
 ```text
 POST https://chatgpt.com/backend-api/codex/responses/compact
