@@ -134,6 +134,14 @@ assistant streams toolcall_end
 - **Scoped precedent learning**: `$HOME`-scoped precedents do not automatically bleed
   into nested project subdirectories. Learned rules are passed as bounded trusted context
   — never a blind wildcard bypass.
+- **Verified local action context**: before classifying a simple single-target
+  recursive shell removal or an explicit forced Git ref update, Guardian checks
+  bounded local filesystem/Git metadata. It does not run the proposed command,
+  contact the remote, read file contents, or send remote URLs as evidence.
+  A missing observation stays unknown; a local remote HEAD does not prove
+  live branch protection, privacy or recoverability. These facts inform the
+  existing classifiers without adding rules or granting permission.
+  Unsupported shell forms keep the existing classification path.
 - **Turn circuit breaker**: after 3 consecutive blocked calls in one agent run, the turn
   terminates (`terminate: true`) so a stuck model cannot loop confirmation popups.
 
