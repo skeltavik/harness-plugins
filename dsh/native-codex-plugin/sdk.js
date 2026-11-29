@@ -264,8 +264,12 @@ function withoutAssistantSignatures(context) {
 async function compact(ctx, config, model, context, options, operation, scope) {
   const compat = model.compat ?? {}
   const transcript = resolveTranscript(context, compat.supportsMidConvoSystemMessages)
-  const input = convertResponsesMessages(model, transcript, ALLOWED_TOOL_PROVIDERS, {
-    includeSystemPrompt: false,
+  const initialSystem = getInitialSystemMessage(transcript.messages)
+  // Compaction carries the leading text in instructions, not in input; preserve tool metadata.
+  const inputTranscript = initialSystem ? {
+    ...transcript, messages: [{ ...initialSystem, content: '', sections: undefined }, ...transcript.messages.slice(1)],
+  } : transcript
+  const input = convertResponsesMessages(model, inputTranscript, ALLOWED_TOOL_PROVIDERS, {
     supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages ?? false,
     supportsAdditionalTools: compat.supportsAdditionalTools ?? false,
     supportsToolSearch: compat.supportsToolSearch ?? false,
@@ -289,7 +293,6 @@ async function compact(ctx, config, model, context, options, operation, scope) {
   const client = new OpenAI({ baseURL: ENDPOINT, apiKey: options.apiKey, organization: null, project: null, maxRetries: 0,
     timeout: options.timeoutMs ?? config.timeoutMs, defaultHeaders: Object.fromEntries(headers),
     fetch: firstPartyFetch(config, `${ENDPOINT}/responses/compact`), logLevel: 'off' })
-  const initialSystem = getInitialSystemMessage(transcript.messages)
   const body = { model: model.id, input: await restoreInput(ctx, input, operation, model, options.apiKey, options.signal, config.maxStateBytes),
     instructions: initialSystem ? getSystemMessageText(initialSystem) : '', parallel_tool_calls: true }
   const response = await client.responses.compact(body, { signal: options.signal })
