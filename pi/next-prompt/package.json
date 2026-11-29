@@ -9,7 +9,7 @@
     "@earendil-works/pi-tui": ">=1.6.1"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@types/bun": "1.4.5",
     "typescript": "5.9.3"
