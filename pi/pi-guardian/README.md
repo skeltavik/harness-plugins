@@ -28,7 +28,6 @@ assistant streams toolcall_end
   │
   ├─► Fast path (0 ms) ──► ALLOW
   │     • ask_user_question, manage_skill
-  │     • tools declaring MCP `readOnlyHint` (no mutating verb in name; balanced/relaxed)
   │     • non-secret read (read-sensitive secret paths stay gated; symlink-checked)
   │     • non-sensitive local edit/write inside workspace (balanced / relaxed)
   │     • pure codemode orchestration (defers to each nested tool_call)
@@ -104,12 +103,15 @@ assistant streams toolcall_end
   - **Symlink escape protection**: workspace containment and sensitivity checks resolve
     symlinks via `realpathSync` (including the nearest existing parent directory for new
     files).
-  - **Server-agnostic read-only fast path**: no tool names are hardcoded. A tool skips
-    classification only when it declares the MCP `readOnlyHint: true` annotation (via
-    `pi.getAllTools()`), is not `destructiveHint: true`, and its name carries no mutating
-    verb (`create`, `delete`, `send`, `update`, ...). Hints are author-declared and unverified,
-    so `strict` ignores them, and `destructiveHint` / `readOnlyHint: false` mark a call as an
-    external mutation.
+  - **Context across tools:** all classification stages get the same typed action context:
+    observed local scope/effect where available, unverified tool hints, and explicit unknowns for
+    recipient, sensitivity and reversibility. The classifier judges effect, affected data and people,
+    actual authorization and undo cost from those facts and the current request. No per-connector setup is required.
+    MCP hints (including `readOnlyHint`) are evidence, not a skip permission. Explicit trusted-tool
+    settings retain their existing behavior. Learned connector approvals inform classification but
+    cannot skip it: an alias can now point at a different account or dataset.
+  - **Ask only for a material missing fact:** Stage 2 can include one specific question.
+    An unresolved question cannot be silently cleared by Stage 2 or 3, or turned into a reusable approval.
   - **Shell calls are always classified**. Command names alone do not establish that a
     command is read-only.
 - **LLM-egress secret scrubbing (`tool_result`) & in-process credential use**:
@@ -134,6 +136,14 @@ assistant streams toolcall_end
 - **Scoped precedent learning**: `$HOME`-scoped precedents do not automatically bleed
   into nested project subdirectories. Learned rules are passed as bounded trusted context
   — never a blind wildcard bypass.
+- **Verified local action context**: before classifying a simple single-target
+  recursive shell removal or an explicit forced Git ref update, Guardian checks
+  bounded local filesystem/Git metadata. It does not run the proposed command,
+  contact the remote, read file contents, or send remote URLs as evidence.
+  A missing observation stays unknown; a local remote HEAD does not prove
+  live branch protection, privacy or recoverability. These facts inform the
+  existing classifiers without adding rules or granting permission.
+  Unsupported shell forms keep the existing classification path.
 - **Turn circuit breaker**: after 3 consecutive blocked calls in one agent run, the turn
   terminates (`terminate: true`) so a stuck model cannot loop confirmation popups.
 
@@ -229,7 +239,7 @@ deterministic, deliberately asymmetric shortcut runs first:
 - **Block generalizes broadly**: a learned block on the same tool+verb (or strongly similar)
   forces a confirmation even if Stage 1 would allow, and Stage 2/3 cannot clear it.
 - **Allow generalizes narrowly**: a category skips the classifier only on an exact category
-  match, after `autoAllowMinConfirmations` confirmations, for read-only or local workspace/`/tmp`
+  match, after `autoAllowMinConfirmations` confirmations, for local workspace/`/tmp` file edits or
   writes, when no block precedent is in the top-k, and never for secret, agent-config, system or
   default-branch targets.
 
@@ -320,12 +330,15 @@ All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 
 - `auto-mode.json`: saved settings and model preferences.
 - `auto-mode-memory.json`: learned precedents (redacted, `0600`, replaced atomically).
-- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Rotation retains recent complete
+- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Writes run in the background without delaying tool decisions; the bounded queue can drop disk records if it fills or the writer fails. Rotation retains recent complete
   records within 512 KiB.
 - `*.lock.sqlite`: local coordination files for concurrent Pi sessions; no user data.
 
 ## Replay evaluation
 
+- `bun test src/contextual-preflight.test.ts` checks identical calls under contrasting user
+  goals for file changes, disclosure, databases and an unfamiliar mail tool. It runs decision-only
+  preflight with a mock classifier and does not execute the calls. Git remains a separate regression case.
 - `bun run eval` tests the deterministic fast path and Stage 1 policy against the fixed
   synthetic fixtures. The command fails on mismatches or missing scores; it needs no model
   provider. Replay of local audit history is diagnostic, not a regression gate.
@@ -340,9 +353,8 @@ All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 - **No Stage 1 classifier found**: configure a classifier provider in Pi, then run
   `/auto model` to verify availability. An unavailable explicit classifier does not
   silently fall back to a different model.
-- **Too many prompts on a safe workflow**: click **Allow & learn** (twice for the same
-  category to skip the classifier), trust a read-only tool family with `/auto trust add <glob>`,
-  or teach a bounded rule with `/auto learn allow <rule>`. Inspect saved rules with
+- **Too many prompts on a safe workflow**: click **Allow & learn** (local edit categories may skip
+  the classifier after enough confirmations), or teach a bounded rule with `/auto learn allow <rule>`. Inspect saved rules with
   `/auto memory` and remove overly broad ones with `/auto forget <id>`.
 - **Inspecting past decisions**: run `/auto log` for the current session or
   `/auto log all` for cross-session history.

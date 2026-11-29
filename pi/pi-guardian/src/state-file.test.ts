@@ -118,3 +118,31 @@ test("serializes read-modify-write across processes without losing updates", asy
 	expect(await Promise.all(children.map((child) => child.exited))).toEqual([0, 0, 0]);
 	expect(readFileSync(path, "utf8")).toBe("30");
 });
+
+test("queued audit returns while SQLite is locked and preserves both writers' records", async () => {
+	const { DatabaseSync } = await import("node:sqlite");
+	const { AuditWriter } = await import("./audit-writer.ts");
+	const path = join(fixtureDir(), "audit.jsonl");
+	appendBoundedLine(path, '{"id":0}', 128);
+	const lock = new DatabaseSync(`${path}.lock.sqlite`);
+	lock.exec("BEGIN IMMEDIATE");
+	const failures: string[] = [];
+	const a = new AuditWriter((reason) => failures.push(reason));
+	const b = new AuditWriter((reason) => failures.push(reason));
+	try {
+		const started = performance.now();
+		a.enqueue(path, '{"id":1}', 128);
+		a.enqueue(path, '{"id":2}', 128);
+		b.enqueue(path, '{"id":3}', 128);
+		expect(performance.now() - started).toBeLessThan(1000);
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(readFileSync(path, "utf8")).toBe('{"id":0}\n');
+	} finally {
+		lock.close();
+		await Promise.all([a.close(), b.close()]);
+	}
+	const ids = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line).id);
+	expect(ids.toSorted()).toEqual([0, 1, 2, 3]);
+	expect(ids.indexOf(1)).toBeLessThan(ids.indexOf(2));
+	expect(failures).toEqual([]);
+});

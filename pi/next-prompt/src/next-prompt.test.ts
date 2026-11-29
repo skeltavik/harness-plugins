@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, Editor, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import nextPrompt from "./index.ts";
@@ -10,6 +13,11 @@ const theme = { borderColor: (text: string) => text, selectList: {
 	selectedPrefix: (s: string) => s, selectedText: (s: string) => s,
 	description: (s: string) => s, scrollInfo: (s: string) => s, noMatch: (s: string) => s,
 } };
+const agentDirs: string[] = [];
+afterEach(() => {
+	for (const path of agentDirs.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
 const branch = [
 	{ type: "message", message: { role: "user", content: "Kun je dit nakijken? token=exampleSecret" } },
 	{ type: "message", message: { role: "toolResult", content: "Raw tool result" } },
@@ -140,12 +148,24 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 			theme: { fg: (_token: string, value: string) => value }, notify() {},
 		},
 	};
-	nextPrompt({ on: events.set.bind(events), registerCommand: commands.set.bind(commands) } as unknown as ExtensionAPI);
+	const api = { on: events.set.bind(events), registerCommand: commands.set.bind(commands) } as unknown as ExtensionAPI;
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-next-prompt-"));
+	const otherDir = mkdtempSync(join(tmpdir(), "pi-next-prompt-"));
+	agentDirs.push(agentDir, otherDir);
+	writeFileSync(join(otherDir, "next-prompt.json"), '{"enabled":"true"}');
+	nextPrompt(api, agentDir);
 	const settled = (aborted = false) => events.get("agent_settled")!({ aborted }, ctx);
 	settled();
 	ctx.mode = "tui";
 	settled(true);
 	expect(calls).toBe(0);
+	settled();
+	expect(calls).toBe(0);
+	await commands.get("next-prompt")!.handler("on", ctx);
+	ctx.mode = "print";
+	settled();
+	expect(calls).toBe(0);
+	ctx.mode = "tui";
 	settled();
 	expect(priorCreates).toBe(1);
 	events.get("agent_start")!({}, ctx);
@@ -158,8 +178,25 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	await Promise.resolve();
 	expect(editor.render(40)[1]).toContain("de tests");
 	expect(priorCreates).toBe(1);
-	await commands.get("next-prompt")!.handler("off", ctx);
+	const restart = (dir: string) => {
+		events.get("session_shutdown")!({}, ctx);
+		editor = createEditor();
+		factory = () => createEditor();
+		nextPrompt(api, dir);
+	};
+	restart(otherDir);
 	settled();
-	expect(calls).toBe(2);
+	expect(calls).toBe(2); // a malformed preference in another profile never opts in
+	restart(agentDir);
+	settled();
+	expect(calls).toBe(3); // opt-in survives an extension restart
+	const replyAfterDisable = resolve;
+	await commands.get("next-prompt")!.handler("off", ctx);
+	expect(signal?.aborted).toBe(true);
+	replyAfterDisable(reply);
+	await Promise.resolve();
+	restart(agentDir);
+	settled();
+	expect(calls).toBe(3);
 	expect(editor.render(40)[1]).not.toContain("de tests");
 });

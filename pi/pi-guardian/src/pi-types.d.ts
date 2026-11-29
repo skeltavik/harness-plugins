@@ -163,6 +163,10 @@ declare module "@earendil-works/pi-coding-agent" {
 				openWorldHint?: boolean;
 			};
 		}>;
+		on(
+			event: "session_shutdown",
+			handler: (event: { reason: "quit" | "reload" | "new" | "resume" | "fork" }, ctx: ExtensionContext) => Promise<void> | void,
+		): void;
 		on(event: "session_start", handler: (event: unknown, ctx: ExtensionContext) => Promise<void> | void): void;
 		on(
 			event: "before_agent_start",

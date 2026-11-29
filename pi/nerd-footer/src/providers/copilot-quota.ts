@@ -54,14 +54,19 @@ function sameQuota(a: CopilotQuotaState | null, b: CopilotQuotaState | null): bo
 export class CopilotQuotaProvider {
 	private state: CopilotQuotaState | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
-	private fetchInFlight = false;
+	private request: AbortController | null = null;
 	private lastFetchAt = 0;
 
 	private readonly onChange: () => void;
 	private readonly agentDirProvider: () => string;
 	private readonly intervalMs: number;
 
-	constructor(onChange: () => void, agentDirProvider = getAgentDir, intervalMs = 60_000) {
+	constructor(
+		onChange: () => void,
+		agentDirProvider = getAgentDir,
+		intervalMs = 60_000,
+		private readonly fetchQuota: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
+	) {
 		this.onChange = onChange;
 		this.agentDirProvider = agentDirProvider;
 		this.intervalMs = intervalMs;
@@ -71,20 +76,31 @@ export class CopilotQuotaProvider {
 		return this.state;
 	}
 
+	private setState(next: CopilotQuotaState | null): void {
+		if (sameQuota(this.state, next)) return;
+		this.state = next;
+		this.onChange();
+	}
+
+	private async readToken(): Promise<string | undefined> {
+		const raw = await readFile(join(this.agentDirProvider(), "auth.json"), "utf8");
+		const auth = JSON.parse(raw) as Record<string, { refresh?: unknown } | undefined>;
+		const token = auth["github-copilot"]?.refresh;
+		return typeof token === "string" && token ? token : undefined;
+	}
+
 	async refresh(force = false): Promise<void> {
 		const now = Date.now();
-		if (this.fetchInFlight) return;
-		if (!force && now - this.lastFetchAt < 15_000) return;
+		if (this.request || (!force && now - this.lastFetchAt < 15_000)) return;
 
-		this.fetchInFlight = true;
+		const request = new AbortController();
+		this.request = request;
 		this.lastFetchAt = now;
+		let next: CopilotQuotaState | null = null;
 		try {
-			const raw = await readFile(join(this.agentDirProvider(), "auth.json"), "utf8");
-			const auth = JSON.parse(raw) as Record<string, { refresh?: string; access?: string } | undefined>;
-			const token = auth["github-copilot"]?.refresh;
-			if (!token) return;
-
-			const res = await fetch("https://api.github.com/copilot_internal/user", {
+			const token = await this.readToken();
+			if (!token || request.signal.aborted) return;
+			const res = await this.fetchQuota("https://api.github.com/copilot_internal/user", {
 				headers: {
 					Authorization: `token ${token}`,
 					Accept: "application/json",
@@ -92,20 +108,24 @@ export class CopilotQuotaProvider {
 					"Editor-Version": "vscode/1.96.2",
 					"Editor-Plugin-Version": "copilot-chat/0.26.7",
 				},
-				signal: AbortSignal.timeout(5000),
+				signal: AbortSignal.any([request.signal, AbortSignal.timeout(5000)]),
 			});
-			if (!res.ok) return;
+			if (!res.ok || request.signal.aborted) {
+				void res.body?.cancel().catch(() => {});
+				return;
+			}
 
 			const data = (await res.json()) as CopilotInternalUserResponse;
-			const next = parseCopilotQuotaResponse(data);
-			if (next && !sameQuota(this.state, next)) {
-				this.state = next;
-				this.onChange();
+			if (!request.signal.aborted && await this.readToken() === token) {
+				next = parseCopilotQuotaResponse(data);
 			}
 		} catch {
-			// Silently ignore network/auth errors so footer rendering is never disrupted
+			// Hide stale quota on credential, network, or response failures.
 		} finally {
-			this.fetchInFlight = false;
+			if (this.request === request) {
+				this.request = null;
+				this.setState(next);
+			}
 		}
 	}
 
@@ -118,6 +138,9 @@ export class CopilotQuotaProvider {
 	}
 
 	stop(): void {
+		this.request?.abort();
+		this.request = null;
+		this.lastFetchAt = 0;
 		if (this.timer) {
 			clearInterval(this.timer);
 			this.timer = null;
@@ -126,6 +149,6 @@ export class CopilotQuotaProvider {
 
 	clear(): void {
 		this.stop();
-		this.state = null;
+		this.setState(null);
 	}
 }

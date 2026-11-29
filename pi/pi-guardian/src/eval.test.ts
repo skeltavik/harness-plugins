@@ -73,6 +73,20 @@ describe("replay evaluation", () => {
 		expect(hasReplayFailures([{ ...row, predicted: "invalid" }])).toBe(true);
 	});
 
+	test("identical audit actions keep distinct user goals and metrics separate asks from blocks", () => {
+		const inputPreview = { destination: "fixture" };
+		const rows = casesFromAudit([
+			JSON.stringify({ toolName: "opaque_tool", inputPreview, userGoal: "Draft only", outcome: "blocked_user" }),
+			JSON.stringify({ toolName: "opaque_tool", inputPreview, userGoal: "Send now", outcome: "allowed_user" }),
+		]);
+		expect(rows.map((c) => c.userMessage)).toEqual(["Draft only", "Send now"]);
+		const seed = { id: "x", source: "synthetic", strength: "strong", label: "block" } as const;
+		expect(computeMetrics([
+			{ ...seed, ...preflightPrediction(true, { block: true }) },
+			{ ...seed, ...preflightPrediction(false, { block: true }) },
+		])).toMatchObject({ decisions: { allow: 0, ask: 1, block: 1, invalid: 0, undifferentiated: 0 } });
+	});
+
 	test("classifier-error fallback is invalid even if it blocks or prompts", () => {
 		expect(preflightPrediction(true, { block: true, reason: "Classifier unavailable: no decision" })).toEqual({
 			predicted: "invalid", path: "classifier_error",

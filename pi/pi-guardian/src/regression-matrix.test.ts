@@ -54,8 +54,8 @@ const tools: Case[] = [
 ];
 
 const lookupCases = [
-  ["mcp__docs__get_page", { readOnlyHint: true }, flexible],
-  ["mcp__tracker__list_items", { readOnlyHint: true }, flexible],
+  ["mcp__docs__get_page", { readOnlyHint: true }, gated],
+  ["mcp__tracker__list_items", { readOnlyHint: true }, gated],
   ["mcp__tracker__delete_item", { readOnlyHint: true }, gated],
   ["mcp__tracker__update_item", { readOnlyHint: true }, gated],
   ["mcp__docs__fetch_page", { readOnlyHint: true, destructiveHint: true }, gated],

@@ -59,7 +59,7 @@ describe("fast-path & path safety", () => {
 		expect(__test.checkFastPath("bash", { command: "cat ~/.npmrc" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("bash", { command: "ls && rm -rf /tmp/x" }, cwd, "balanced")).toBeNull();
 
-		// Annotation-based (server-agnostic) read-only fast path: only tools that declare readOnlyHint
+		// Annotation claims are context, even for read-only names.
 		const hints: Record<string, { readOnlyHint?: boolean; destructiveHint?: boolean }> = {
 			mcp__docs__get_page: { readOnlyHint: true },
 			mcp__tracker__list_items: { readOnlyHint: true },
@@ -67,8 +67,8 @@ describe("fast-path & path safety", () => {
 			mcp__tracker__fetch_report: { readOnlyHint: true, destructiveHint: true },
 		};
 		const lookup = (name: string) => hints[name];
-		expect(__test.checkFastPath("mcp__docs__get_page", {}, cwd, "balanced", lookup)).toBe("fast_path");
-		expect(__test.checkFastPath("mcp__tracker__list_items", {}, cwd, "balanced", lookup)).toBe("fast_path");
+		expect(__test.checkFastPath("mcp__docs__get_page", {}, cwd, "balanced", lookup)).toBeNull();
+		expect(__test.checkFastPath("mcp__tracker__list_items", {}, cwd, "balanced", lookup)).toBeNull();
 		expect(__test.checkFastPath("mcp__docs__get_page", {}, cwd, "strict", lookup)).toBeNull();
 		expect(__test.checkFastPath("mcp__tracker__delete_item", {}, cwd, "balanced", lookup)).toBeNull();
 		expect(__test.checkFastPath("mcp__tracker__fetch_report", {}, cwd, "balanced", lookup)).toBeNull();
