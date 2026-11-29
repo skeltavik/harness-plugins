@@ -33,9 +33,10 @@ jobs:
           bun install --cwd pi/pi-guardian --frozen-lockfile --ignore-scripts
           bun install --cwd pi/nerd-footer --frozen-lockfile --ignore-scripts
           bun install --cwd pi/next-prompt --frozen-lockfile --ignore-scripts
+          bun install --cwd pi/codex-web-search --frozen-lockfile --ignore-scripts
       - name: Typecheck and test Pi extensions
         run: |
-          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt; do
+          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt pi/codex-web-search; do
             bun run --cwd "$dir" typecheck
             bun run --cwd "$dir" test
           done
@@ -43,6 +44,8 @@ jobs:
         run: bun run --cwd pi/pi-guardian eval
       - name: Pi 1.6.1 catalog load and preflight (offline)
         run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs
+      - name: Pi 1.6.1 standalone Codex Web Search registration (offline)
+        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs --web-search
       - name: Validate Pi package manifest
         run: |
           bun -e '

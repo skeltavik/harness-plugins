@@ -1,12 +1,35 @@
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { decorateEditor } from "./editor.ts";
 import { conversationExcerpt, INSTRUCTIONS, parseSuggestion } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 
-export default function nextPrompt(pi: ExtensionAPI) {
-	let enabled = true;
+function loadEnabled(path: string): boolean {
+	try {
+		return JSON.parse(readFileSync(path, "utf8"))?.enabled === true;
+	} catch {
+		return false;
+	}
+}
+
+function saveEnabled(dir: string, path: string, enabled: boolean): void {
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const scratch = join(dir, `.next-prompt-${randomUUID()}.tmp`);
+	try {
+		writeFileSync(scratch, `${JSON.stringify({ enabled })}\n`, { flag: "wx", mode: 0o600 });
+		renameSync(scratch, path);
+	} finally {
+		rmSync(scratch, { force: true });
+	}
+}
+
+export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
+	const settingsPath = join(agentDir, "next-prompt.json");
+	let enabled = loadEnabled(settingsPath);
 	let suggestion: string | undefined;
 	let request: AbortController | undefined;
 	let editorTui: TUI | undefined;
@@ -85,17 +108,29 @@ export default function nextPrompt(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("next-prompt", {
-		description: "Show, enable or disable automatic next-prompt suggestions for this session",
+		description: "Show, enable or disable automatic next-prompt suggestions for this Pi profile",
 		handler: async (args, ctx) => {
 			const mode = args.trim();
 			if (mode === "on" || mode === "off") {
-				enabled = mode === "on";
+				const next = mode === "on";
+				// Stop immediately even if the stored preference cannot be updated.
+				if (!next) enabled = false;
 				clearSuggestion();
+				try {
+					saveEnabled(agentDir, settingsPath, next);
+					enabled = next;
+				} catch {
+					ctx.ui.notify(next
+						? "Could not save the Next Prompt preference; no opt-in was recorded."
+						: "Next Prompt is off in this process, but the profile preference could not be updated.",
+					"error");
+					return;
+				}
 			} else if (mode !== "" && mode !== "status") {
 				ctx.ui.notify("Usage: /next-prompt [on|off|status]", "warning");
 				return;
 			}
-			ctx.ui.notify(`Next prompt: ${enabled ? "on" : "off"} for this session`, "info");
+			ctx.ui.notify(`Next prompt: ${enabled ? "on" : "off"} for this Pi profile`, "info");
 		},
 	});
 }

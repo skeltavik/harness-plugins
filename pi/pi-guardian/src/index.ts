@@ -101,7 +101,8 @@ import {
 	rankPrecedents,
 	signatureText,
 } from "./learning.ts";
-import { appendBoundedLine, replaceStateFile, withStateLock } from "./state-file.ts";
+import { AuditWriter } from "./audit-writer.ts";
+import { replaceStateFile, withStateLock } from "./state-file.ts";
 
 type ProfileName = "strict" | "balanced" | "relaxed";
 type Verdict = "allow" | "ask" | "deny";
@@ -1108,10 +1109,6 @@ function scrubToolResultEvent(
 		},
 		scrubbedCount: totalScrubbed,
 	};
-}
-
-function appendAuditLog(entry: AuditEntry): void {
-	appendBoundedLine(getAuditLogPath(), JSON.stringify(entry), MAX_AUDIT_FILE_BYTES);
 }
 
 function readPersistentAuditLog(limit = 15): AuditEntry[] {
@@ -3419,6 +3416,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	let auditWriteFailed = false;
+	const auditWriter = new AuditWriter((reason) => {
+		if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${reason}`);
+		auditWriteFailed = true;
+	});
 	const recordAudit = (entry: AuditEntry) => {
 		const sanitized = redactEvidence(entry);
 		auditLog.push(sanitized);
@@ -3426,12 +3427,7 @@ export default function (pi: ExtensionAPI) {
 			auditLog.splice(0, auditLog.length - MAX_HISTORY_ENTRIES);
 		}
 		if (sanitized.outcome !== "fast_path" && sanitized.outcome !== "deferred_nested") {
-			try {
-				appendAuditLog(sanitized);
-			} catch (error) {
-				if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${(error as NodeJS.ErrnoException).code ?? "write failed"}`);
-				auditWriteFailed = true;
-			}
+			auditWriter.enqueue(getAuditLogPath(), JSON.stringify(sanitized), MAX_AUDIT_FILE_BYTES);
 		}
 	};
 
@@ -3443,6 +3439,10 @@ export default function (pi: ExtensionAPI) {
 		for (const [k] of oldest) prescoreCache.delete(k);
 	};
 
+	pi.on("session_shutdown", async (event) => {
+		if (event.reason === "quit" || event.reason === "reload") await auditWriter.close();
+		else await auditWriter.flush();
+	});
 	pi.on("session_start", async (_event, ctx) => {
 		sessionOverrides = {};
 		if (pi.getFlag("no-auto") === true) {
@@ -4471,6 +4471,9 @@ export default function (pi: ExtensionAPI) {
 
 			if (sub === "log") {
 				const showAll = rest[0]?.toLowerCase() === "all";
+				if (showAll && !await auditWriter.flush()) {
+					ctx.ui.notify("Some Guardian audit entries are still being written.", "warning");
+				}
 				const source = showAll ? readPersistentAuditLog(20) : auditLog.slice(-12);
 				if (source.length === 0) {
 					ctx.ui.notify(

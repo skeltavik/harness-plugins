@@ -320,7 +320,7 @@ All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 
 - `auto-mode.json`: saved settings and model preferences.
 - `auto-mode-memory.json`: learned precedents (redacted, `0600`, replaced atomically).
-- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Rotation retains recent complete
+- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Writes run in the background without delaying tool decisions; the bounded queue can drop disk records if it fills or the writer fails. Rotation retains recent complete
   records within 512 KiB.
 - `*.lock.sqlite`: local coordination files for concurrent Pi sessions; no user data.
 
