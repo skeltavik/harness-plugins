@@ -38,5 +38,7 @@ tests all four plugins against the current stable Pi from the official npm
 registry. The upstream job runs on Pi-related pushes and PRs, on manual
 dispatch, and daily from the default branch. Only its disposable checkout is
 updated; it never commits new dependency versions or lockfiles. The host tests
-assert which SDK version they loaded and run without network or provider
-credentials.
+use the real `pi install` CLI with a clean profile outside the checkout, then
+assert which SDK version and extensions loaded. After dependency installation,
+both lanes run tests offline. Add each new Pi package to the shared CI list in
+`pi/compat/plugin-dirs.mjs`; CI reports any package missing from coverage.

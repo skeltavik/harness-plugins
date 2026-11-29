@@ -33,21 +33,22 @@ jobs:
           bun-version: '1.4.5'
       - name: Install locked dependencies
         run: |
-          bun install --cwd pi/pi-guardian --frozen-lockfile --ignore-scripts
-          bun install --cwd pi/nerd-footer --frozen-lockfile --ignore-scripts
-          bun install --cwd pi/next-prompt --frozen-lockfile --ignore-scripts
-          bun install --cwd pi/codex-web-search --frozen-lockfile --ignore-scripts
-      - name: Typecheck and test Pi extensions
-        run: |
-          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt pi/codex-web-search; do
-            bun run --cwd "$dir" typecheck
-            bun run --cwd "$dir" test
+          dirs="$(node pi/compat/plugin-dirs.mjs)"
+          for dir in $dirs; do
+            bun install --cwd "$dir" --frozen-lockfile --ignore-scripts
           done
-      - name: Deterministic synthetic replay
-        run: bun run --cwd pi/pi-guardian eval
-      - name: Pi 1.6.1 catalog load and preflight (offline)
+      - name: Typecheck and test Pi extensions (offline)
+        run: |
+          dirs="$(node pi/compat/plugin-dirs.mjs)"
+          for dir in $dirs; do
+            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" typecheck
+            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" test
+          done
+      - name: Deterministic synthetic replay (offline)
+        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd pi/pi-guardian eval
+      - name: Pi 1.6.1 clean catalog install and preflight (offline)
         run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs
-      - name: Pi 1.6.1 standalone Codex Web Search registration (offline)
+      - name: Pi 1.6.1 clean standalone Codex Web Search install (offline)
         run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs --web-search
       - name: Validate Pi package manifest
         run: |
@@ -93,19 +94,21 @@ jobs:
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Testing upstream Pi %s\n' "$version"
-          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt pi/codex-web-search; do
+          dirs="$(node pi/compat/plugin-dirs.mjs)"
+          for dir in $dirs; do
             bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
           done
       - name: Typecheck and test all four plugins (offline)
         shell: bash
         run: |
-          for dir in pi/pi-guardian pi/nerd-footer pi/next-prompt pi/codex-web-search; do
+          dirs="$(node pi/compat/plugin-dirs.mjs)"
+          for dir in $dirs; do
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" typecheck
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" test
           done
       - name: Deterministic synthetic replay (offline)
         run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd pi/pi-guardian eval
-      - name: Load catalog and standalone search in the latest Pi host (offline)
+      - name: Clean-install catalog and standalone search in the latest Pi host (offline)
         shell: bash
         run: |
           for mode in --catalog --web-search; do

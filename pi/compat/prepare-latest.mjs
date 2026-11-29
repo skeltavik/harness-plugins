@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { verifyPluginDirs } from "./plugin-dirs.mjs";
 
 const agent = "@earendil-works/pi-coding-agent";
 const upstream = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -16,8 +17,8 @@ for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
 	versions.set(name, version);
 }
 
-for (const directory of ["pi-guardian", "nerd-footer", "next-prompt", "codex-web-search"]) {
-	const path = resolve("pi", directory, "package.json");
+for (const directory of verifyPluginDirs()) {
+	const path = resolve(directory, "package.json");
 	const pkg = JSON.parse(readFileSync(path, "utf8"));
 	pkg.devDependencies ??= {};
 	for (const [name, version] of versions) {
