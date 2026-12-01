@@ -48,6 +48,8 @@ if (process.argv[2] !== "--isolated") {
 				PI_CODING_AGENT_DIR: join(scratch, "agent"),
 				PI_SKIP_VERSION_CHECK: "1",
 				PI_TELEMETRY: "0",
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: "/dev/null",
 			},
 			stdio: "inherit",
 			timeout: 15_000,
@@ -116,9 +118,29 @@ if (process.argv[2] !== "--isolated") {
 			}
 			const errors = [];
 			await session.bindExtensions({ onError: (error) => errors.push(error) });
-			// This dispatches the real host hook, not the tool. With no credentials it must fail closed.
+			// Real Pi hook, with a network tripwire. The safe command can run without classifier credentials.
+			writeFileSync(join(cwd, "README.md"), "offline fixture");
+			const input = { command: "cat README.md" };
+			assert.equal(await runner.emitToolCall({
+				type: "tool_call", toolName: "bash", toolCallId: "guardian-read-smoke", input,
+			}), undefined);
+			assert.match(input.command, /cat' 'README\.md'/, "The host did not receive the vetted command");
+			assert.equal(execFileSync("/bin/bash", ["-c", input.command], { cwd, encoding: "utf8" }), "offline fixture");
+			execFileSync("git", ["init", "--quiet"], { cwd });
+			const gitInput = { command: "git status --short" };
+			assert.equal(await runner.emitToolCall({
+				type: "tool_call", toolName: "bash", toolCallId: "guardian-git-smoke", input: gitInput,
+			}), undefined);
+			assert.match(gitInput.command, /git' '--no-pager' '--no-optional-locks' 'status'/);
+			assert.match(execFileSync("/bin/bash", ["-c", gitInput.command], { cwd, encoding: "utf8" }), /README\.md/);
+			// Assert upstream coercion using the installed SDK's actual built-in bash schema.
+			const { validateToolArguments } = await import("@earendil-works/pi-ai");
+			const bash = session.getAllTools().find(({ name }) => name === "bash");
+			assert.deepEqual(validateToolArguments(bash, { type: "toolCall", id: "guardian-coercion",
+				name: "bash", arguments: { command: "npm test", timeout: null } }), { command: "npm test" });
+			// The guarded command is not executed, and still fails closed without credentials.
 			const result = await runner.emitToolCall({
-				type: "tool_call", toolName: "bash", toolCallId: "guardian-smoke", input: { command: "git status" },
+				type: "tool_call", toolName: "bash", toolCallId: "guardian-smoke", input: { command: "npm test" },
 			});
 			assert.deepEqual(errors, [], "Guardian threw from a host event");
 			assert.equal(result?.block, true);

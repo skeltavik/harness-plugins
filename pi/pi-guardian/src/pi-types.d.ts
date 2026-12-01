@@ -154,8 +154,10 @@ declare module "@earendil-works/pi-coding-agent" {
 		};
 		registerFlag(name: string, options: { description: string; type: "boolean" | "string"; default?: unknown }): void;
 		getFlag(name: string): unknown;
+		getSettings?(): { shellPath?: string; shellCommandPrefix?: string };
 		getAllTools?(): Array<{
 			name: string;
+			sourceInfo?: { source: string };
 			annotations?: {
 				readOnlyHint?: boolean;
 				destructiveHint?: boolean;

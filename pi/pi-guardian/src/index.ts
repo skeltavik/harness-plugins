@@ -87,6 +87,7 @@ import type {
 	ToolCallEvent,
 	ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
+import { planReadOnlyBash } from "./bash-fast-path.ts";
 import {
 	type ActionSignature,
 	type RankablePrecedent,
@@ -401,7 +402,8 @@ interface AuditEntry {
 
 interface PrescoreEntry {
 	binding: string;
-	promise: Promise<DecisionEvaluation>;
+	promise: Promise<DecisionEvaluation | undefined>;
+	intentUsed?: SessionIntent | null;
 	createdAt: number;
 }
 
@@ -2030,9 +2032,20 @@ function checkFastPath(
 	cwd: string,
 	profile: ProfileName,
 	_getAnnotations?: ToolAnnotationLookup,
+	onSafeBash?: (command: string) => void,
 ): "skip" | "fast_path" | "deferred_nested" | null {
 	if (SKIP_TOOLS.has(toolName)) return "skip";
-	if (toolName === "bash" || toolName === "powershell" || isProtectedAction(toolName, input, cwd)) return null;
+	if (toolName === "powershell" || isProtectedAction(toolName, input, cwd)) return null;
+	if (toolName === "bash") {
+		if (profile === "strict" || typeof input.command !== "string" ||
+			Object.keys(input).some((key) => key !== "command" && key !== "timeout")) return null;
+		const command = planReadOnlyBash(input.command, cwd, {
+			sensitive: isReadSensitivePath, inside: isPathInsideWorkspace, temp: isSafeTempFilePath,
+		});
+		if (!command) return null;
+		onSafeBash?.(command);
+		return "fast_path";
+	}
 
 	if (toolName === "read") {
 		if (typeof input.path === "string" && isReadSensitivePath(input.path, cwd)) {
@@ -2161,7 +2174,16 @@ function describeActionContext(
 
 function prescoreBinding(toolName: string, input: Record<string, unknown>, cwd: string, profile: ProfileName, request: string, hints?: ToolAnnotationHints): string | undefined {
 	try {
-		return createHash("sha256").update(JSON.stringify([toolName, input, cwd, profile, request, hints])).digest("hex");
+		// Do not bind a redacted/truncated preview: a changed command or path must
+		// invalidate a verdict even if the classifier preview would be identical.
+		const normalized = { ...input };
+		if (toolName === "bash" && normalized.timeout == null) delete normalized.timeout;
+		const serialized = JSON.stringify([toolName, normalized, cwd, profile, request, hints], (_key, value: unknown) => {
+			if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+			const record = value as Record<string, unknown>;
+			return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+		});
+		return createHash("sha256").update(serialized).digest("hex");
 	} catch {
 		return undefined;
 	}
@@ -3388,7 +3410,12 @@ export default function (pi: ExtensionAPI) {
 				if (pendingIntentPromise !== promise) return null;
 				currentSessionIntent = intent;
 				pendingIntentPromise = null;
-				prescoreCache.clear();
+				if (intent) {
+					for (const [id, entry] of prescoreCache) {
+						// Undefined means the prescore is still awaiting the turn intent.
+						if (entry.intentUsed === null) prescoreCache.delete(id);
+					}
+				}
 				return intent;
 			});
 		pendingIntentPromise = promise;
@@ -3586,6 +3613,16 @@ export default function (pi: ExtensionAPI) {
 		clearSessionIntent();
 	});
 
+	const usesDefaultBash = (): boolean => {
+		try {
+			const host = pi.getSettings?.();
+			return !!host && !host.shellPath && !host.shellCommandPrefix &&
+				pi.getAllTools?.().some((tool) => tool.name === "bash" && tool.sourceInfo?.source === "builtin") === true;
+		} catch {
+			return false;
+		}
+	};
+
 	/**
 	 * Speculative background pre-scoring:
 	 * As soon as a tool call finishes streaming (`toolcall_end`), kick off Stage 1 in the background
@@ -3598,15 +3635,17 @@ export default function (pi: ExtensionAPI) {
 		if (ev.type !== "toolcall_end") return;
 
 		const toolCall = ev.toolCall;
-		if (!toolCall?.id || !toolCall?.name) return;
-		if (prescoreCache.has(toolCall.id)) return;
+		const id = toolCall?.id;
+		if (!id || !toolCall.name) return;
+		if (prescoreCache.has(id)) return;
 
 		const input =
 			toolCall.arguments && typeof toolCall.arguments === "object"
 				? (toolCall.arguments as Record<string, unknown>)
 				: {};
 		const cwd = ctx.cwd || process.cwd();
-		if (checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
+		if ((toolCall.name !== "bash" || settings.profile !== "strict" && usesDefaultBash()) &&
+			checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
 		if (isTrustedTool(toolCall.name, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
 		if (recognizesContextualAction(toolCall.name, input)) return;
@@ -3615,24 +3654,28 @@ export default function (pi: ExtensionAPI) {
 		const hints = getToolAnnotations(toolCall.name);
 		const binding = prescoreBinding(toolCall.name, input, cwd, settings.profile, request, hints);
 		if (!binding) return;
-		const promise = getSessionIntentReady(600).then((intent) =>
-			evaluateStage1(
+		const { classifier, profile } = settings;
+		const promise = getSessionIntentReady(600).then((intent) => {
+			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent) return;
+			entry.intentUsed = intent;
+			return evaluateStage1(
 				ctx,
-				settings.classifier,
+				classifier,
 				toolCall.name as string,
 				input,
-				settings.profile,
+				profile,
 				memoryStore,
 				undefined,
 				true,
 				intent,
 				hints,
 				request,
-			),
-		);
+			);
+		});
+		const entry: PrescoreEntry = { binding, promise, createdAt: Date.now() };
 		// Prevent unhandled rejection warnings if the turn is aborted before `tool_call` runs
 		void promise.catch(() => {});
-		prescoreCache.set(toolCall.id, { binding, promise, createdAt: Date.now() });
+		prescoreCache.set(id, entry);
 		prunePrescoreCache();
 	});
 
@@ -3671,7 +3714,11 @@ export default function (pi: ExtensionAPI) {
 		const currentCwd = ctx.cwd || process.cwd();
 		const summary = summarizeToolCall(toolName, input);
 
-		const fastPath = checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations);
+		const fastPath = toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash())
+			? null
+			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
+				input.command = command;
+			});
 		if (fastPath === "skip") return undefined;
 		if (fastPath === "fast_path" || fastPath === "deferred_nested") {
 			stats.fastPath++;
@@ -3711,11 +3758,13 @@ export default function (pi: ExtensionAPI) {
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		// Ensure turn intent is available if extraction is finishing up (bounded wait so we never stall)
-		const [activeIntent, localContext] = await Promise.all([
+		const [, localContext] = await Promise.all([
 			getSessionIntentReady(),
 			inspectActionContext(toolName, input, currentCwd, ctx.signal),
 		]);
-		const goalText = currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
+		let activeIntent = currentSessionIntent;
+		const getGoal = () => currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
+		let goalText = getGoal();
 		const actionText =
 			toolName === "bash" && typeof input.command === "string"
 				? truncateText(redactEvidence(input.command), 1200)
@@ -3758,24 +3807,28 @@ export default function (pi: ExtensionAPI) {
 		const candidate = localContext || event.parentToolCallId ? undefined : prescoreCache.get(event.toolCallId);
 		const cached = candidate?.binding === prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations)
 			? candidate : undefined;
+		const speculative = cached ? await cached.promise : undefined;
+		goalText = getGoal();
+		activeIntent = currentSessionIntent;
+		const usable = cached && prescoreCache.get(event.toolCallId) === cached && cached.intentUsed === activeIntent &&
+			cached.binding === prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, getToolAnnotations(toolName));
 		prescoreCache.delete(event.toolCallId);
-		if (cached) stats.prescoredHits++;
-		const evalResult = cached
-			? await cached.promise
-			: await evaluateStage1(
-					ctx,
-					settings.classifier,
-					toolName,
-					input,
-					settings.profile,
-					memoryStore,
-					event.parentToolCallId,
-					false,
-					activeIntent,
-					toolAnnotations,
-					goalText,
-					localContext,
-				);
+		const prescore = usable ? speculative : undefined;
+		if (prescore) stats.prescoredHits++;
+		const evalResult = prescore ?? await evaluateStage1(
+			ctx,
+			settings.classifier,
+			toolName,
+			input,
+			settings.profile,
+			memoryStore,
+			event.parentToolCallId,
+			false,
+			activeIntent,
+			toolAnnotations,
+			goalText,
+			localContext,
+		);
 
 		lastResolvedClassifierSpec = evalResult.classifierSpec;
 		stats.evaluated++;
@@ -4665,6 +4718,7 @@ export default function (pi: ExtensionAPI) {
 export const __test = {
 	buildReasoningBlindSnapshot,
 	checkFastPath,
+	prescoreBinding,
 	deriveGuardianVerdict,
 	deriveStage3Verdict,
 	getLastAssistantProposalBeforeLatestUser,

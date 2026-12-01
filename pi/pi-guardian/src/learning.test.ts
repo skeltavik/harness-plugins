@@ -306,7 +306,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 			await handlers.get("auto")?.("intent clear", ctx);
 			finish.resolve();
 			await setImmediate();
-			await handlers.get("tool_call")?.({ toolCallId: "current", toolName: "bash", input: { command: "pwd" } }, ctx);
+			await handlers.get("tool_call")?.({ toolCallId: "current", toolName: "bash", input: { command: "npm test" } }, ctx);
 			expect(observedStates[0]?.trusted_user_messages).toEqual(["Work on the project"]);
 			expect(observedStates[0]?.session_intent).toBeUndefined();
 		});

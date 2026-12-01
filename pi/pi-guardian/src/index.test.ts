@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("fast-path & path safety", () => {
-	test("fast-paths local reads and edits but classifies shell commands", () => {
+	test("fast-paths local reads and edits but gates Git outside a verified repository", () => {
 		const cwd = makeTempDir();
 		writeFileSync(join(cwd, "README.md"), "# hi\n");
 

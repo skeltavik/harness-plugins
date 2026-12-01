@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import autoModeExtension, { __test } from "./index.ts";
+
+async function withGuardian(run: (fixture: ReturnType<typeof setup>) => Promise<void>) {
+	const dir = mkdtempSync(join(tmpdir(), "guardian-prescore-"));
+	const original = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	writeFileSync(join(dir, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced", similarityBackend: "lexical" }));
+	const fixture = setup(dir);
+	try {
+		await run(fixture);
+	} finally {
+		await fixture.shutdown();
+		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = original;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+function setup(dir: string) {
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	const flags = new Map<string, unknown>();
+	const host: { shellCommandPrefix?: string } = {};
+	const model = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
+	const calls: Record<string, unknown>[] = [];
+	const intent = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	const firstClassification = Promise.withResolvers<void>();
+	const ctx = {
+		cwd: dir, hasUI: false, model,
+		sessionManager: { getBranch: () => [] },
+		ui: { notify() {}, setStatus() {} },
+		modelRegistry: {
+			async getAvailable() { return [model]; },
+			async getAvailableOfType() { return [{ provider: "mock", id: "mock-classifier", api: "mock-api" }]; },
+			async getProviderAuth() { return undefined; },
+			async getApiKeyForProvider() { return undefined; },
+			streamSimple() {
+				started.resolve();
+				return { async result() {
+					await intent.promise;
+					return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ primary_goal: "Run the existing tests", current_turn_request: "Run tests" }) }] };
+				} };
+			},
+			async classify(_model: unknown, context: { state: Record<string, unknown> }) {
+				calls.push(context.state);
+				firstClassification.resolve();
+				return { stopReason: "stop", answers: {
+					risk_level: { type: "choice", choice: "low", probabilities: { low: 1 } },
+					user_authorization: { type: "choice", choice: "high", probabilities: { high: 1 } },
+					prompt_injection: { type: "bool", probability: 0 },
+					risk_category: { type: "choice", choice: "none", probabilities: { none: 1 } },
+				}, usage: { input: 1 } };
+			},
+		},
+	};
+	autoModeExtension({
+		events: { emit() {}, on() {} },
+		registerFlag(name: string, opts: { default?: unknown }) { flags.set(name, opts.default); },
+		getFlag(name: string) { return flags.get(name); },
+		getSettings: () => host,
+		getAllTools: () => [{ name: "bash", sourceInfo: { source: "builtin" } }],
+		on(name: string, fn: (...args: unknown[]) => unknown) { handlers.set(name, fn); },
+		registerCommand() {},
+	} as never);
+	const emit = async (name: string, event: object) => handlers.get(name)!(event, ctx);
+	return {
+		calls, intent, started, firstClassification, host,
+		start: () => emit("before_agent_start", { messageType: "user", prompt: "Run tests" }),
+		pre: (args: object) => emit("message_update", { message: { role: "assistant" }, assistantMessageEvent: {
+			type: "toolcall_end", toolCall: { id: "call", name: "bash", arguments: args },
+		} }),
+		call: (args: object) => emit("tool_call", { toolCallId: "call", toolName: "bash", input: args }),
+		shutdown: () => emit("session_shutdown", { reason: "quit" }),
+		async audit() {
+			await emit("session_shutdown", { reason: "switch" });
+			return JSON.parse(readFileSync(join(dir, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").at(-1)!);
+		},
+	};
+}
+
+test("Pi's omitted optional timeout and property order do not repeat Stage 1", () => withGuardian(async (f) => {
+	await f.pre({ timeout: null, command: "npm test" });
+	await f.firstClassification.promise;
+	await f.call({ command: "npm test" });
+	expect(f.calls).toHaveLength(1);
+	expect(await f.audit()).toMatchObject({ prescored: true });
+}));
+
+test("a changed bash command does not reuse the prescore", () => withGuardian(async (f) => {
+	await f.pre({ command: "npm test", timeout: 1 });
+	await f.firstClassification.promise;
+	await f.call({ timeout: 1, command: "npm run check" });
+	expect(f.calls).toHaveLength(2);
+	expect(await f.audit()).toMatchObject({ prescored: false });
+}));
+
+test("the prescore waiting on this turn's intent consumes it once", () => withGuardian(async (f) => {
+	await f.start();
+	await f.started.promise;
+	await f.pre({ command: "npm test" });
+	f.intent.resolve();
+	await f.firstClassification.promise;
+	await f.call({ command: "npm test" });
+	expect(f.calls).toHaveLength(1);
+	expect(f.calls[0]?.session_intent).toMatchObject({ primary_goal: "Run the existing tests" });
+	expect(await f.audit()).toMatchObject({ prescored: true });
+}));
+
+test("a prescore that timed out cannot stand in for resolved turn intent", () => withGuardian(async (f) => {
+	await f.start();
+	await f.started.promise;
+	await f.pre({ command: "npm test" });
+	await f.firstClassification.promise;
+	f.intent.resolve();
+	await f.call({ command: "npm test" });
+	expect(f.calls).toHaveLength(2);
+	expect(f.calls[1]?.session_intent).toMatchObject({ primary_goal: "Run the existing tests" });
+}));
+
+test("safe local bash skips both speculative and final classification", () => withGuardian(async (f) => {
+	await f.pre({ command: "pwd", timeout: null });
+	const input = { command: "pwd" };
+	expect(await f.call(input)).toBeUndefined();
+	expect(input.command).toBe("'pwd'");
+	expect(f.calls).toHaveLength(0);
+}));
+
+test("custom shell commands retain mandatory classification", () => withGuardian(async (f) => {
+	f.host.shellCommandPrefix = "fixture-prefix";
+	await f.pre({ command: "pwd" });
+	expect(await f.call({ command: "pwd" })).toBeUndefined();
+	expect(f.calls).toHaveLength(1);
+	expect(await f.audit()).toMatchObject({ prescored: true });
+}));
+
+test("prescore binds full action and authority context, not a classifier preview", () => {
+	const command = "echo " + "x".repeat(4_001);
+	const base = { command, path: "README.md" };
+	const hints = { readOnlyHint: true, openWorldHint: false };
+	const binding = __test.prescoreBinding("bash", base, "/workspace", "balanced", "inspect", hints);
+	expect(binding).toBe(__test.prescoreBinding("bash", { path: "README.md", timeout: undefined, command }, "/workspace", "balanced", "inspect", { openWorldHint: false, readOnlyHint: true }));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", { ...base, command: command + " other" }, "/workspace", "balanced", "inspect", hints));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", { ...base, path: "OTHER.md" }, "/workspace", "balanced", "inspect", hints));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", base, "/another", "balanced", "inspect", hints));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", base, "/workspace", "relaxed", "inspect", hints));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", base, "/workspace", "balanced", "verify", hints));
+	expect(binding).not.toBe(__test.prescoreBinding("bash", base, "/workspace", "balanced", "inspect", { ...hints, openWorldHint: true }));
+});
