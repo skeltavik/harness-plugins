@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { planReadOnlyBash } from "./bash-fast-path.ts";
@@ -85,6 +85,31 @@ test("recognizes read-only ripgrep with an approved executable; missing ripgrep 
   expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src'");
   expect(planReadOnlyBash('rg --no-ignore foo src', cwd, checks, lookup)).toBeNull();
   expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, () => null)).toBeNull();
+});
+
+test("recursive search inspects hidden and sensitive workspace entries without executing the command", () => {
+  const d = join(root, "search");
+  mkdirSync(d);
+  const checks = { sensitive: __test.isReadSensitivePath, inside: __test.isPathInsideWorkspace, temp: () => false };
+  const lookup = (name: string) => name === "rg" ? "/usr/bin/rg" : null;
+  writeFileSync(join(d, ".ordinary.md"), "fixture");
+  expect(planReadOnlyBash("rg sample .", d, checks, lookup)).not.toBeNull();
+  mkdirSync(join(d, ".ordinary"));
+  writeFileSync(join(d, ".ordinary", ".env"), "SYNTHETIC=fixture");
+  expect(planReadOnlyBash("rg sample .", d, checks, lookup)).toBeNull();
+  expect(planReadOnlyBash("rg --files .", d, checks, lookup)).toBeNull();
+});
+
+test("sensitive directories and ambiguous file links are not fast-pathed", () => {
+  const d = join(root, "sensitivity");
+  mkdirSync(d);
+  mkdirSync(join(d, ".ssh"));
+  writeFileSync(join(d, ".env"), "SYNTHETIC=fixture");
+  linkSync(join(d, ".env"), join(d, "plain.txt"));
+  for (const profile of profiles) {
+    expect(__test.checkFastPath("bash", { command: "ls -la .ssh" }, d, profile)).toBeNull();
+    expect(__test.checkFastPath("bash", { command: "cat plain.txt" }, d, profile)).toBeNull();
+  }
 });
 
 test("Git safety settings are checked without invoking a configured helper", () => {

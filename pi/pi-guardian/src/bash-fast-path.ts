@@ -47,21 +47,27 @@ function beneath(path: string, root: string): boolean {
 	return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
 }
 
+function readSensitive(path: string, cwd: string, checks: PathChecks): boolean {
+	// Some directory patterns are intentionally anchored at the next slash.
+	return checks.sensitive(path, cwd) || checks.sensitive(path + sep, cwd);
+}
+
 function safeRoot(path: string, checks: PathChecks): boolean {
 	return path !== realpathSync(homedir()) && path !== "/" && !["/etc", "/private/etc", "/dev", "/proc", "/sys"]
-		.some((root) => beneath(path, root)) && !checks.sensitive(path, path);
+		.some((root) => beneath(path, root)) && !readSensitive(path, path, checks);
 }
 
 function operand(arg: string, cwd: string, checks: PathChecks, kind: OperandKind): string | null {
 	if (!arg || arg === "-" || arg.split("/").some((part) => part === ".." || part === ".git") || /[\x00-\x1f]/.test(arg)) return null;
 	const physical = realpathSync(resolve(cwd, arg));
 	const loc = resolve(cwd, arg);
-	if (physical.split(sep).includes(".git") || !safeRoot(physical, checks) || checks.sensitive(arg, cwd)) return null;
+	if (physical.split(sep).includes(".git") || !safeRoot(physical, checks) || readSensitive(arg, cwd, checks)) return null;
 	// Never let an escaping workspace symlink become eligible via the temp exception.
 	const inWorkspace = checks.inside(arg, cwd);
 	const temp = isAbsolute(arg) && !beneath(loc, cwd) && checks.temp(arg, cwd);
 	if (!inWorkspace && !temp) return null;
 	const st = statSync(physical);
+	if (st.isFile() && st.nlink !== 1) return null;
 	if (kind === "file" ? !st.isFile() : kind === "directory" ? !st.isDirectory() : !st.isFile() && !st.isDirectory()) return null;
 	return physical;
 }
@@ -70,18 +76,22 @@ function shortFlags(arg: string, allowed: string): boolean {
 	return arg.length >= 2 && arg[0] === "-" && [...arg.slice(1)].every((c) => allowed.includes(c));
 }
 
-// Only ripgrep reads directory contents recursively. Its default traversal skips hidden
-// entries and does not follow links. Bound our additional inspection and defer on doubt.
+// Inspect a conservative superset of ripgrep's candidates, not its default
+// hidden/ignore selection. Search filters do not narrow the safety check.
 function safeSearchTree(path: string, checks: PathChecks, budget: { remaining: number }): boolean {
 	if (statSync(path).isFile()) return true;
 	const dir = opendirSync(path);
 	try {
 		for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
 			if (--budget.remaining < 0) return false;
-			if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
 			const child = join(path, entry.name);
-			if (checks.sensitive(child, path) || !entry.isFile() && !entry.isDirectory()) return false;
-			if (entry.isDirectory() && !safeSearchTree(child, checks, budget)) return false;
+			if (entry.name === ".git" || readSensitive(child, path, checks)) return false;
+			if (entry.isDirectory()) {
+				if (!safeSearchTree(child, checks, budget)) return false;
+			} else if (!entry.isFile() || lstatSync(child).nlink !== 1) {
+				// Unknown types and links inside a recursive search stay gated.
+				return false;
+			}
 		}
 		return true;
 	} finally {
@@ -153,7 +163,7 @@ function search(args: string[], cwd: string, checks: PathChecks): boolean {
 	const budget = { remaining: 1024 };
 	return roots.every((path) => {
 		const physical = operand(path, cwd, checks, "either");
-		return physical !== null && (files || safeSearchTree(physical, checks, budget));
+		return physical !== null && safeSearchTree(physical, checks, budget);
 	});
 }
 

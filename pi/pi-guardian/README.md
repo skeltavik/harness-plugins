@@ -119,7 +119,9 @@ assistant streams toolcall_end
     paths (or a validated absolute temp path), and symlinks may not escape the workspace.
     Implicit scans of home, filesystem root or system-sensitive directories are gated.
     The parser rejects unsupported flags, shell composition, custom shells, and
-    directory searches it cannot safely inspect. Git is limited to accepted local
+    directory searches it cannot safely inspect. For ripgrep, that inspection includes
+    hidden entries regardless of ignore rules and defers on sensitive entries, links,
+    or trees beyond its inspection budget. Git is limited to accepted local
     summaries/metadata with recognized configuration; paging and optional index writes
     are disabled. Worktree pointers and unknown Git configuration stay gated.
     Anything outside these rules falls back to classification. The fast path does not
