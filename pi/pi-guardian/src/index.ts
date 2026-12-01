@@ -87,7 +87,7 @@ import type {
 	ToolCallEvent,
 	ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
-import { planReadOnlyBash } from "./bash-fast-path.ts";
+import { mayUseReadOnlyBash, planReadOnlyBash } from "./bash-fast-path.ts";
 import {
 	type ActionSignature,
 	type RankablePrecedent,
@@ -3623,6 +3623,25 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	// Pi preflights siblings before running them concurrently. Do not waive
+	// classification on a snapshot another tool in that batch could invalidate.
+	const isLoneAssistantTool = (ctx: ExtensionContext, id: string): boolean => {
+		try {
+			const entries = ctx.sessionManager.getBranch();
+			for (let i = entries.length - 1; i >= 0; i--) {
+				const entry = entries[i];
+				if (entry?.type !== "message") continue;
+				const message = entry.message;
+				if (message?.role === "user") return false;
+				if (message?.role !== "assistant") continue;
+				if (!Array.isArray(message.content)) return false;
+				const calls = message.content.filter((part) => part?.type === "toolCall");
+				return calls.length === 1 && calls[0]?.id === id && calls[0]?.name === "bash";
+			}
+		} catch { /* No authoritative batch context: stay gated. */ }
+		return false;
+	};
+
 	/**
 	 * Speculative background pre-scoring:
 	 * As soon as a tool call finishes streaming (`toolcall_end`), kick off Stage 1 in the background
@@ -3644,8 +3663,9 @@ export default function (pi: ExtensionAPI) {
 				? (toolCall.arguments as Record<string, unknown>)
 				: {};
 		const cwd = ctx.cwd || process.cwd();
-		if ((toolCall.name !== "bash" || settings.profile !== "strict" && usesDefaultBash()) &&
-			checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
+		if (toolCall.name === "bash") {
+			if (settings.profile !== "strict" && usesDefaultBash() && mayUseReadOnlyBash(input.command)) return;
+		} else if (checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
 		if (isTrustedTool(toolCall.name, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
 		if (recognizesContextualAction(toolCall.name, input)) return;
@@ -3714,7 +3734,9 @@ export default function (pi: ExtensionAPI) {
 		const currentCwd = ctx.cwd || process.cwd();
 		const summary = summarizeToolCall(toolName, input);
 
-		const fastPath = toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash())
+		const fastPathStarted = performance.now();
+		const fastPath = toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
+			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId))
 			? null
 			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
 				input.command = command;
@@ -3732,7 +3754,7 @@ export default function (pi: ExtensionAPI) {
 				riskLevel: "low",
 				userAuthorization: "high",
 				riskCategory: "none",
-				latencyMs: 0,
+				latencyMs: toolName === "bash" ? performance.now() - fastPathStarted : 0,
 			});
 			return undefined;
 		}

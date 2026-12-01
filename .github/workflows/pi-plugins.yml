@@ -115,3 +115,38 @@ jobs:
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" \
               pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION" "$mode"
           done
+
+  guardian-macos:
+    name: Guardian dispatch / macOS / ${{ matrix.pi }}
+    runs-on: macos-latest
+    if: github.event_name != 'schedule'
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: [pinned, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install pinned Pi
+        if: matrix.pi == 'pinned'
+        run: bun install --cwd pi/pi-guardian --frozen-lockfile --ignore-scripts
+      - name: Install latest stable Pi
+        if: matrix.pi == 'latest'
+        run: |
+          metadata="$(mktemp)"
+          trap 'rm -f "$metadata"' EXIT
+          curl --fail --silent --show-error --retry 3 --max-time 20 --output "$metadata" \
+            'https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest'
+          version="$(node pi/compat/prepare-latest.mjs "$metadata")"
+          printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          bun install --cwd pi/pi-guardian --registry https://registry.npmjs.org --ignore-scripts
+      - name: Exercise the built-in Bash dispatch with a synthetic provider
+        run: node pi/pi-guardian/eval/host-smoke.mjs "--pi-version=${PI_COMPAT_VERSION:-1.6.1}"

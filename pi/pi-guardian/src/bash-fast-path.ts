@@ -9,6 +9,8 @@ type PathChecks = {
 	temp(path: string, cwd: string): boolean;
 };
 type OperandKind = "file" | "directory" | "either";
+const READ_ONLY_COMMANDS = new Set(["pwd", "ls", "stat", "wc", "head", "tail", "cat", "rg", "find", "git"]);
+const SCAN_LIMIT = 1024;
 const META = new Set("|;&<>$`(){}!\\*?[]#~");
 const number = /^[0-9]{1,9}$/;
 const literal = /^[A-Za-z0-9_.\/-]+$/;
@@ -40,6 +42,13 @@ function tokenize(command: string): string[] | null {
 	if (quote) return null;
 	if (started) words.push(value);
 	return words.length ? words : null;
+}
+
+// A streaming hint only. It must not touch disk or authorize execution.
+export function mayUseReadOnlyBash(command: unknown): boolean {
+	if (typeof command !== "string") return false;
+	const words = tokenize(command);
+	return !!words && READ_ONLY_COMMANDS.has(words[0]!);
 }
 
 function beneath(path: string, root: string): boolean {
@@ -78,16 +87,17 @@ function shortFlags(arg: string, allowed: string): boolean {
 
 // Inspect a conservative superset of ripgrep's candidates, not its default
 // hidden/ignore selection. Search filters do not narrow the safety check.
-function safeSearchTree(path: string, checks: PathChecks, budget: { remaining: number }): boolean {
-	if (statSync(path).isFile()) return true;
+function safeScan(path: string, checks: PathChecks, budget: { remaining: number }, depth: number, includeHidden = true): boolean {
+	if (depth === 0 || statSync(path).isFile()) return true;
 	const dir = opendirSync(path);
 	try {
 		for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
 			if (--budget.remaining < 0) return false;
+			if (!includeHidden && entry.name.startsWith(".")) continue;
 			const child = join(path, entry.name);
 			if (entry.name === ".git" || readSensitive(child, path, checks)) return false;
 			if (entry.isDirectory()) {
-				if (!safeSearchTree(child, checks, budget)) return false;
+				if (!safeScan(child, checks, budget, depth - 1, includeHidden)) return false;
 			} else if (!entry.isFile() || lstatSync(child).nlink !== 1) {
 				// Unknown types and links inside a recursive search stay gated.
 				return false;
@@ -104,12 +114,16 @@ function displayArgs(cmd: string, args: string[], cwd: string, checks: PathCheck
 	const paths: string[] = [];
 	let ended = false;
 	let recursive = false;
+	let includeHidden = false;
+	let directoryOnly = false;
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (!ended && arg === "--") { ended = true; continue; }
 		if (!ended && arg.startsWith("-")) {
-			if (cmd === "ls" && (arg === "-R" || shortFlags(arg, flags.ls! + "R") && arg.includes("R"))) {
-				recursive = true;
+			if (cmd === "ls" && shortFlags(arg, flags.ls! + "R")) {
+				recursive ||= arg.includes("R");
+				includeHidden ||= arg.includes("a") || arg.includes("A");
+				directoryOnly ||= arg.includes("d");
 				continue;
 			}
 			if (shortFlags(arg, flags[cmd]!)) continue;
@@ -123,11 +137,13 @@ function displayArgs(cmd: string, args: string[], cwd: string, checks: PathCheck
 		}
 		paths.push(arg);
 	}
-	if (!paths.length) return cmd === "ls" && !recursive && safeRoot(cwd, checks);
+	const budget = { remaining: SCAN_LIMIT };
+	if (!paths.length) return cmd === "ls" && !recursive && safeRoot(cwd, checks) && safeScan(cwd, checks, budget, directoryOnly ? 0 : 1, includeHidden);
 	const kind = cmd === "ls" || cmd === "stat" ? "either" : "file";
 	return paths.every((path) => {
 		const physical = operand(path, cwd, checks, recursive ? "directory" : kind);
-		return physical !== null && (!recursive || physical !== cwd && checks.inside(path, cwd));
+		return physical !== null && (!recursive || physical !== cwd && checks.inside(path, cwd)) &&
+			(cmd !== "ls" || safeScan(physical, checks, budget, directoryOnly ? 0 : recursive ? Infinity : 1, includeHidden));
 	});
 }
 
@@ -160,33 +176,47 @@ function search(args: string[], cwd: string, checks: PathChecks): boolean {
 	}
 	if (!files && (!positional.length || !positional.shift())) return false;
 	const roots = positional.length ? positional : ["."];
-	const budget = { remaining: 1024 };
+	const budget = { remaining: SCAN_LIMIT };
 	return roots.every((path) => {
 		const physical = operand(path, cwd, checks, "either");
-		return physical !== null && safeSearchTree(physical, checks, budget);
+		return physical !== null && safeScan(physical, checks, budget, Infinity);
 	});
 }
 
 function find(args: string[], cwd: string, checks: PathChecks): boolean {
 	let i = 0;
+	const roots: string[] = [];
 	while (i < args.length && !args[i]!.startsWith("-")) {
-		if (!operand(args[i++]!, cwd, checks, "either")) return false;
+		const path = operand(args[i++]!, cwd, checks, "either");
+		if (!path) return false;
+		roots.push(path);
 	}
-	if (i === 0 && !safeRoot(cwd, checks)) return false;
+	if (!roots.length) {
+		if (!safeRoot(cwd, checks)) return false;
+		roots.push(cwd);
+	}
 	let negate = false;
+	let maxDepth = Infinity;
 	for (; i < args.length; i++) {
 		const op = args[i]!;
 		if (op === "-not") { if (negate) return false; negate = true; continue; }
 		if (op === "-print" || op === "-empty") { negate = false; continue; }
 		const arg = args[++i] ?? "";
-		if (op === "-maxdepth" || op === "-mindepth") { if (negate || !number.test(arg)) return false; }
+		if (op === "-maxdepth" || op === "-mindepth") {
+			if (negate || !number.test(arg)) return false;
+			if (op === "-maxdepth") {
+				if (maxDepth !== Infinity) return false;
+				maxDepth = Number(arg);
+			}
+		}
 		else if (op === "-type") { if (!["f", "d", "l"].includes(arg)) return false; }
 		else if (op === "-size") { if (!/^[+-]?[0-9]{1,9}[bcwkMG]?$/.test(arg)) return false; }
 		else if (op === "-name" || op === "-iname" || op === "-path") { if (!arg || arg.startsWith("-")) return false; }
 		else return false;
 		negate = false;
 	}
-	return !negate;
+	const budget = { remaining: SCAN_LIMIT };
+	return !negate && roots.every((path) => safeScan(path, checks, budget, maxDepth));
 }
 
 const GIT_FLAGS: Record<string, ReadonlySet<string>> = Object.fromEntries(Object.entries({
@@ -304,7 +334,7 @@ export function planReadOnlyBash(
 		const root = realpathSync(cwd);
 		if (cmd === "pwd") return args.length === 0 || args.length === 1 && ["-L", "-P"].includes(args[0]!)
 			? words.map(quoteArg).join(" ") : null;
-		if (!cmd || !["ls", "stat", "wc", "head", "tail", "cat", "rg", "find", "git"].includes(cmd)) return null;
+		if (!cmd || !READ_ONLY_COMMANDS.has(cmd)) return null;
 		const binary = getBinary(cmd, root);
 		if (!binary) return null;
 		const accepted = cmd === "rg" ? search(args, root, checks)

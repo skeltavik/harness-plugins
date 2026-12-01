@@ -112,6 +112,20 @@ test("sensitive directories and ambiguous file links are not fast-pathed", () =>
   }
 });
 
+test("directory listings inspect only their bounded scope and gate protected names", () => {
+  const d = join(root, "listing");
+  mkdirSync(join(d, "src", "sub"), { recursive: true });
+  writeFileSync(join(d, "src", "sub", ".env"), "synthetic fixture");
+  for (const profile of ["balanced", "relaxed"] as const) {
+    expect(__test.checkFastPath("bash", { command: "ls src" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "find src -maxdepth 1 -type f" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "find src -maxdepth 2 -type f" }, d, profile)).toBeNull();
+    expect(__test.checkFastPath("bash", { command: "ls -R src" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "ls -aR src" }, d, profile)).toBeNull();
+    expect(__test.checkFastPath("bash", { command: "ls -a src/sub" }, d, profile)).toBeNull();
+  }
+});
+
 test("Git safety settings are checked without invoking a configured helper", () => {
   const d = join(root, "configured");
   mkdirSync(d);

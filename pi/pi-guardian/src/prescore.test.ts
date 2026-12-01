@@ -26,12 +26,13 @@ function setup(dir: string) {
 	const host: { shellCommandPrefix?: string } = {};
 	const model = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
 	const calls: Record<string, unknown>[] = [];
+	const batch = [{ type: "toolCall", id: "call", name: "bash" }];
 	const intent = Promise.withResolvers<void>();
 	const started = Promise.withResolvers<void>();
 	const firstClassification = Promise.withResolvers<void>();
 	const ctx = {
 		cwd: dir, hasUI: false, model,
-		sessionManager: { getBranch: () => [] },
+		sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", content: batch } }] },
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
 			async getAvailable() { return [model]; },
@@ -68,7 +69,7 @@ function setup(dir: string) {
 	} as never);
 	const emit = async (name: string, event: object) => handlers.get(name)!(event, ctx);
 	return {
-		calls, intent, started, firstClassification, host,
+		calls, intent, started, firstClassification, host, batch,
 		start: () => emit("before_agent_start", { messageType: "user", prompt: "Run tests" }),
 		pre: (args: object) => emit("message_update", { message: { role: "assistant" }, assistantMessageEvent: {
 			type: "toolcall_end", toolCall: { id: "call", name: "bash", arguments: args },
@@ -126,6 +127,26 @@ test("safe local bash skips both speculative and final classification", () => wi
 	const input = { command: "pwd" };
 	expect(await f.call(input)).toBeUndefined();
 	expect(input.command).toBe("'pwd'");
+	expect(f.calls).toHaveLength(0);
+}));
+
+test("a Bash call in a sibling batch goes through classification", () => withGuardian(async (f) => {
+	f.batch.push({ type: "toolCall", id: "other", name: "read" });
+	const input = { command: "pwd" };
+	await f.pre(input);
+	await f.call(input);
+	expect(input.command).toBe("pwd");
+	expect(f.calls).toHaveLength(1);
+}));
+
+test("the final check accepts an eligible file first created after streaming", () => withGuardian(async (f) => {
+	const input = { command: "cat README.md" };
+	await f.pre(input);
+	// Let any speculative scoring start before the fixture becomes available.
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "README.md"), "fixture");
+	await f.call(input);
+	expect(input.command).toMatch(/cat' 'README\.md'/);
 	expect(f.calls).toHaveLength(0);
 }));
 
