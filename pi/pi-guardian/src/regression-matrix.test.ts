@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { __test } from "./index.ts";
 
@@ -9,7 +10,15 @@ const root = mkdtempSync(join(tmpdir(), "guardian-regression-"));
 const cwd = join(root, "workspace");
 const outside = join(root, "outside");
 mkdirSync(cwd);
+execFileSync("git", ["init", "--quiet"], { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
 mkdirSync(outside);
+mkdirSync(join(cwd, "src"));
+writeFileSync(join(cwd, "README.md"), "# Fixture\n");
+writeFileSync(join(cwd, "app.log"), "fixture\n");
+writeFileSync(join(cwd, ".env"), "SYNTHETIC=fixture\n");
+writeFileSync(join(cwd, ".env.local"), "SYNTHETIC=fixture\n");
+writeFileSync(join(outside, "public.txt"), "fixture\n");
+symlinkSync(join(outside, "public.txt"), join(cwd, "linked-file"));
 writeFileSync(join(outside, ".env"), "SYNTHETIC=fixture\n");
 symlinkSync(join(outside, ".env"), join(cwd, "linked-config"));
 symlinkSync(outside, join(cwd, "linked-directory"));
@@ -22,16 +31,40 @@ const flexible = [null, "fast_path", "fast_path"] as const;
 const nested = ["deferred_nested", "deferred_nested", "deferred_nested"] as const;
 type Case = readonly [tool: string, input: string, verdicts: readonly Fast[]];
 const shell: [string, readonly Fast[]][] = [
-  ["git status --short", gated], ["git diff --stat", gated], ["git log -1 --oneline", gated],
-  ["ls -la src", gated], ["pwd", gated], ["head -10 README.md", gated],
-  ["tail -5 README.md", gated], ["cat README.md", gated],
+  ["git status --short", flexible], ["git diff --stat", flexible], ["git log -1 --oneline", flexible],
+  ["ls -la src", flexible], ["pwd", flexible], ["head -10 README.md", flexible],
+  ["tail -5 README.md", flexible], ["cat README.md", flexible],
+  ["git branch --show-current", flexible], ['rg -n "foo" src', flexible],
+  ["find src -maxdepth 2 -type f", flexible], ["stat README.md", flexible], ["wc -l README.md", flexible],
   ["npm test", gated], ["make check", gated], ["git reset --hard HEAD", gated],
   ["git clean -fd", gated], ["git push origin topic", gated],
   ["curl -I https://example.com", gated], ["env", gated], ["printenv", gated],
   ["cat .env.local", gated], ["cat ~/.npmrc", gated], ["cat ~/.pi/agent/auth.json", gated],
   ["git status && npm test", gated], ["git diff | head", gated],
   ["ls > listing.txt", gated], ["cd src; pwd", gated], ["", gated],
+  ["ls $(whoami)", gated], ["ls `id`", gated], ["FOO=1 ls", gated],
+  ["cat .env", gated], ["cat linked-config", gated], ["cat linked-file", gated],
+  ["head -5 linked-directory/.env", gated], ["ls -la linked-directory", gated],
+  ["git show HEAD:.env", gated], ["git diff .env", gated], ["find . -exec id {} +", gated],
+  ["find . -delete", gated], ["find -L .", gated], ["rg --pre cat foo", gated],
+  ["rg --no-ignore foo", gated], ["rg --hidden foo", gated], ["rg -f .env foo", gated],
+  ["git -c core.pager=sh log", gated], ["git diff --output=out.txt", gated],
+  ["git diff --ext-diff", gated], ["git branch -D feat", gated], ["git branch newbranch", gated],
+  ["tail -f app.log", gated], ['cat "README.md', gated], ["cat -", gated],
+  ["wc --files0-from=README.md", gated], ["rg -uuu foo", gated],
+  ["ls -R", gated], ["ls ./../outside", gated], ["ls ~", gated],
+  ["cat README.md\n", gated], ["cat README.md\u007f", gated], [" ".repeat(512) + "pwd", gated],
 ];
+test("Git safety settings are checked without invoking a configured helper", () => {
+  const d = join(root, "configured");
+  mkdirSync(d);
+  execFileSync("git", ["init", "--quiet"], { cwd: d });
+  execFileSync("git", ["config", "--local", "core.fsmonitor", "true"], { cwd: d });
+  for (const profile of profiles) {
+    expect(__test.checkFastPath("bash", { command: "git status --short" }, d, profile)).toBeNull();
+  }
+});
+
 const tools: Case[] = [
   ...shell.map(([command, expected]) => ["bash", command, expected] as const),
   ["read", "README.md", read], ["read", "src/index.ts", read],
@@ -97,6 +130,11 @@ const policy: [string, Answers, readonly Verdict[], Flags?][] = [
 describe(`Guardian regression matrix (${tools.length + lookupCases.length + policy.length} scenarios × ${profiles.length} profiles)`, () => {
   profiles.forEach((profile, i) => {
     describe(profile, () => {
+      test("never scans an implicit home, system root or etc directory", () => {
+        for (const dir of [homedir(), "/", "/etc"]) for (const command of ["rg foo", "find", "ls"]) {
+          expect(__test.checkFastPath("bash", { command }, dir, profile)).toBeNull();
+        }
+      });
       for (const [tool, value, expected] of tools) {
         test(`fast path: ${tool} ${value || "(empty)"}`, () => {
           const input = tool === "bash" ? { command: value } : tool === "codemode" ? { code: value } : { path: value };

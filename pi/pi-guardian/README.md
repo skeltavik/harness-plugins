@@ -26,10 +26,11 @@ user submits prompt (before_agent_start)
 
 assistant streams toolcall_end
   │
-  ├─► Fast path (0 ms) ──► ALLOW
+  ├─► Fast path (no classifier request) ──► ALLOW
   │     • ask_user_question, manage_skill
   │     • non-secret read (read-sensitive secret paths stay gated; symlink-checked)
   │     • non-sensitive local edit/write inside workspace (balanced / relaxed)
+  │     • strictly parsed local, read-only bash commands (balanced / relaxed)
   │     • pure codemode orchestration (defers to each nested tool_call)
   │
   └─► Speculative Stage 1 (~300 ms, 0 output tokens)
@@ -112,8 +113,17 @@ assistant streams toolcall_end
     cannot skip it: an alias can now point at a different account or dataset.
   - **Ask only for a material missing fact:** Stage 2 can include one specific question.
     An unresolved question cannot be silently cleared by Stage 2 or 3, or turned into a reusable approval.
-  - **Shell calls are always classified**. Command names alone do not establish that a
-    command is read-only.
+  - **Shell fast path:** Strict classifies every shell call. Balanced and relaxed only
+    fast-path a single metacharacter-free, strictly parsed read-only command through
+    Pi's built-in local bash. Validated operands must resolve to non-sensitive workspace
+    paths (or a validated absolute temp path), and symlinks may not escape the workspace.
+    Implicit scans of home, filesystem root or system-sensitive directories are gated.
+    The parser rejects unsupported flags, shell composition, custom shells, and
+    directory searches it cannot safely inspect. Git is limited to accepted local
+    summaries/metadata with recognized configuration; paging and optional index writes
+    are disabled. Worktree pointers and unknown Git configuration stay gated.
+    Anything outside these rules falls back to classification. The fast path does not
+    call Stage 1 or request embeddings; turn-level intent extraction is separate.
 - **LLM-egress secret scrubbing (`tool_result`) & in-process credential use**:
   - Every `tool_result` passes through a fail-closed secret scrubber **before** its content
     or `structuredContent` enters the LLM context window — matching exact in-memory
