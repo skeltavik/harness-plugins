@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { planReadOnlyBash } from "./bash-fast-path.ts";
 import { __test } from "./index.ts";
 
 const profiles = ["strict", "balanced", "relaxed"] as const;
@@ -55,7 +56,7 @@ const shell: [string, readonly Fast[]][] = [
   ["git status --short", flexible], ["git diff --stat", flexible], ["git log -1 --oneline", flexible],
   ["ls -la src", flexible], ["pwd", flexible], ["head -10 README.md", flexible],
   ["tail -5 README.md", flexible], ["cat README.md", flexible],
-  ["git branch --show-current", flexible], ['rg -n "foo" src', flexible],
+  ["git branch --show-current", flexible],
   ["find src -maxdepth 2 -type f", flexible], ["stat README.md", flexible], ["wc -l README.md", flexible],
   ["npm test", gated], ["make check", gated], ["git reset --hard HEAD", gated],
   ["git clean -fd", gated], ["git push origin topic", gated],
@@ -76,6 +77,16 @@ const shell: [string, readonly Fast[]][] = [
   ["ls -R", gated], ["ls ./../outside", gated], ["ls ~", gated],
   ["cat README.md\n", gated], ["cat README.md\u007f", gated], [" ".repeat(512) + "pwd", gated],
 ];
+test("recognizes read-only ripgrep with an approved executable; missing ripgrep falls back", () => {
+  // The runner image need not ship ripgrep. Probe the grammar with an injected
+  // resolution only; never execute this dummy binary.
+  const checks = { sensitive: __test.isReadSensitivePath, inside: __test.isPathInsideWorkspace, temp: () => false };
+  const lookup = (name: string) => name === "rg" ? "/usr/bin/rg" : null;
+  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src'");
+  expect(planReadOnlyBash('rg --no-ignore foo src', cwd, checks, lookup)).toBeNull();
+  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, () => null)).toBeNull();
+});
+
 test("Git safety settings are checked without invoking a configured helper", () => {
   const d = join(root, "configured");
   mkdirSync(d);

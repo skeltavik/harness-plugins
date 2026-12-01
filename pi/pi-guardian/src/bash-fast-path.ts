@@ -254,7 +254,7 @@ function git(binary: string, args: string[], cwd: string, checks: PathChecks): b
 }
 
 const SYSTEM_BIN_DIRS = new Set(["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin"]);
-const SYSTEM_REAL_ROOTS = ["/bin", "/usr/bin", "/usr/local/bin", "/usr/local/Cellar", "/opt"];
+const SYSTEM_REAL_ROOTS = ["/bin", "/usr/bin", "/usr/local/bin", "/usr/local/Cellar", "/usr/lib/cargo/bin", "/opt"];
 
 // Use exactly the inspected executable for both policy and execution. If PATH
 // chooses a workspace shim or other unrecognized binary, use ordinary scoring.
@@ -267,8 +267,10 @@ function installedBinary(name: string, cwd: string): string | null {
 			return null;
 		}
 		const physical = realpathSync(candidate);
+		// Validate the referent, but preserve argv[0]: Ubuntu's uutils /usr/bin
+		// links can resolve to a single multicall binary such as "coreutils".
 		return SYSTEM_BIN_DIRS.has(entry) && SYSTEM_REAL_ROOTS.some((root) => beneath(physical, root)) &&
-			statSync(physical).isFile() ? physical : null;
+			statSync(physical).isFile() ? candidate : null;
 	}
 	return null;
 }
@@ -277,7 +279,12 @@ function quoteArg(arg: string): string {
 	return "'" + arg.replaceAll("'", "'\\''") + "'";
 }
 
-export function planReadOnlyBash(command: string, cwd: string, checks: PathChecks): string | null {
+export function planReadOnlyBash(
+	command: string,
+	cwd: string,
+	checks: PathChecks,
+	getBinary: (name: string, cwd: string) => string | null = installedBinary,
+): string | null {
 	try {
 		if (process.platform === "win32" || process.env.BASH_ENV || process.env.ENV ||
 			Object.keys(process.env).some((key) => key.startsWith("BASH_FUNC_") || /^(?:LD_|DYLD_)/.test(key))) return null;
@@ -288,7 +295,7 @@ export function planReadOnlyBash(command: string, cwd: string, checks: PathCheck
 		if (cmd === "pwd") return args.length === 0 || args.length === 1 && ["-L", "-P"].includes(args[0]!)
 			? words.map(quoteArg).join(" ") : null;
 		if (!cmd || !["ls", "stat", "wc", "head", "tail", "cat", "rg", "find", "git"].includes(cmd)) return null;
-		const binary = installedBinary(cmd, root);
+		const binary = getBinary(cmd, root);
 		if (!binary) return null;
 		const accepted = cmd === "rg" ? search(args, root, checks)
 			: cmd === "find" ? find(args, root, checks)
