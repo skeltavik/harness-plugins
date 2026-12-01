@@ -196,7 +196,9 @@ const GIT_CONFIG = /^(?:user\.(?:name|email|signingkey)|core\.(?:repositoryforma
 
 const INERT_GIT_ENV = new Set(["GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_TERMINAL_PROMPT"]);
 function safeGitConfig(binary: string, cwd: string): boolean {
-	if (Object.keys(process.env).some((key) => key.startsWith("GIT_") && !INERT_GIT_ENV.has(key))) return false;
+	if (Object.keys(process.env).some((key) => key.startsWith("GIT_") && !INERT_GIT_ENV.has(key) &&
+		!(key === "GIT_CONFIG_NOSYSTEM" && process.env[key] === "1") &&
+		!(key === "GIT_CONFIG_GLOBAL" && process.env[key] === "/dev/null"))) return false;
 	// Avoid .git pointers, chained worktrees, alternates and lazy object fetch
 	// when their execution context cannot be proven from this workspace.
 	const dotGit = join(cwd, ".git");
@@ -261,7 +263,7 @@ function installedBinary(name: string, cwd: string): string | null {
 		const candidate = resolve(cwd, entry, name);
 		try { accessSync(candidate, constants.X_OK); }
 		catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
 			return null;
 		}
 		const physical = realpathSync(candidate);

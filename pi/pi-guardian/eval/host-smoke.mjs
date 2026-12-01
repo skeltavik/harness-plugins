@@ -48,6 +48,8 @@ if (process.argv[2] !== "--isolated") {
 				PI_CODING_AGENT_DIR: join(scratch, "agent"),
 				PI_SKIP_VERSION_CHECK: "1",
 				PI_TELEMETRY: "0",
+			GIT_CONFIG_NOSYSTEM: "1",
+			GIT_CONFIG_GLOBAL: "/dev/null",
 			},
 			stdio: "inherit",
 			timeout: 15_000,

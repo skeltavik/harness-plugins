@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -22,7 +22,28 @@ symlinkSync(join(outside, "public.txt"), join(cwd, "linked-file"));
 writeFileSync(join(outside, ".env"), "SYNTHETIC=fixture\n");
 symlinkSync(join(outside, ".env"), join(cwd, "linked-config"));
 symlinkSync(outside, join(cwd, "linked-directory"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+// These grammar and containment cases must not depend on runner-specific
+// PATH shims or system Git configuration. Restore the process env afterwards.
+const fixtureEnv = {
+  HOME: root,
+  PATH: "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin:/opt/local/bin",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+};
+const savedEnv = new Map<string, string | undefined>();
+beforeAll(() => {
+  for (const [key, value] of Object.entries(fixtureEnv)) {
+    savedEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+});
+afterAll(() => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(root, { recursive: true, force: true });
+});
 
 type Fast = ReturnType<typeof __test.checkFastPath>;
 const gated = [null, null, null] as const;
