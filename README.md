@@ -1,44 +1,84 @@
 # Harness plugins
 
-Private collection of personal harness extensions. Clone it **outside** the harnesses' extension directories:
+**Small extensions for the coding agents I use every day.**
+
+Review tool calls in context, see model and quota information in your terminal, or pick up the conversation with an editable follow-up. This private collection covers [Pi](#pi), [Oh My Pi](#omp), and [DeepSeek Harness](#dsh).
+
+## Pick a plugin
+
+| If you want to… | Plugin | Harness |
+| --- | --- | --- |
+| Review tool calls against what you actually asked the agent to do | [Pi Guardian](pi/pi-guardian/README.md) | Pi |
+| See the active model, Git status, context usage, and more in a theme-aware footer | [Nerd Footer](pi/nerd-footer/README.md) | Pi |
+| Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) | Pi |
+| Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) | Pi |
+| See remaining Codex quota in the status line | [Codex Usage Bar](omp/codex-usage-bar/) | OMP |
+| Use native Codex compaction in a dedicated preset | [Native Codex](dsh/native-codex-plugin/README.md) | DSH |
+
+## Pi
+
+**Install the catalog** to get Guardian, Nerd Footer, and Next Prompt. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
+
+```sh
+pi install git:github.com/skeltavik/harness-plugins
+```
+
+**Prefer a local checkout or a single plugin?** Clone the repository outside your harnesses' extension directories. Then install the catalog or only the plugin you want:
 
 ```sh
 gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins"
+
+# Install the local catalog:
+pi install "$HOME/src/harness-plugins"
+
+# Or install just one plugin:
+pi install "$HOME/src/harness-plugins/pi/next-prompt"
 ```
+
+Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md#prerequisites).
+
+### Codex Web Search
+
+From the repository checkout, install the search extension and sign in inside Pi with `/login openai-codex`:
+
+```sh
+pi install ./pi/codex-web-search
+```
+
+The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint. Searches may count toward your Codex quota.
+
+On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` in your Pi user settings so the bundled search extension does not register a second `web_search` tool.
 
 ## OMP
 
-[`codex-usage-bar`](omp/codex-usage-bar/) displays remaining quota in the status line on OMP 19.2. Link only its directory:
+Codex Usage Bar shows remaining quota in the **OMP 19.2** status line. Use the local checkout above and link only the plugin directory:
 
 ```sh
 omp plugin link "$HOME/src/harness-plugins/omp/codex-usage-bar"
 ```
 
-If upgrading from `omp-harness-plugins`, remove the previous link or plugin registration before linking the new path. Restart OMP.
+If you are migrating from `omp-harness-plugins`, remove the old link or plugin registration first. Restart OMP after linking.
 
 ## DSH
 
-[`Native Codex`](dsh/native-codex-plugin/) adds native Codex compaction as a separate DeepSeek Harness preset. Follow its [local bundle setup](dsh/native-codex-plugin/#installatie-en-gebruik).
+Native Codex adds a **separate preset** for native Codex compaction on unmodified DSH `0.2.2-rc.1` and `0.2.2-rc.5`. Follow the [local bundle setup](dsh/native-codex-plugin/README.md#installatie-en-gebruik), then start a new session with the **Native Codex** preset. Existing presets keep their compaction behavior.
 
-## Pi
+## Repository layout
 
-- [`nerd-footer`](pi/nerd-footer/): theme-aware editor and modular status line.
-- [`pi-guardian`](pi/pi-guardian/): intent-aware tool approval.
-- [`next-prompt`](pi/next-prompt/): OMP-style follow-up suggestions in the Pi input box.
-- [`codex-web-search`](pi/codex-web-search/): Pi's `web_search` tool backed by Codex's standalone alpha search. Install separately with `pi install ./pi/codex-web-search` and sign in with `/login openai-codex`. On Omarchy, disable the stock search tool in Pi's user settings by adding `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` to avoid a duplicate tool. Only the public query goes to OpenAI, even when chatting with a local model. The tool uses a personal Codex OAuth login and the official endpoint only; search may count toward your Codex quota.
+```text
+pi/        Pi packages, plus shared compatibility checks in pi/compat/
+omp/       Oh My Pi plugins
+dsh/       DeepSeek Harness plugins
+```
 
-Install the catalog with `pi install "$HOME/src/harness-plugins"` or `pi install git:github.com/skeltavik/harness-plugins`. Use `pi config` to select which extensions load, or install a single subdirectory such as `"$HOME/src/harness-plugins/pi/next-prompt"` as a local package.
+The root `package.json` is the Pi install catalog. Individual plugin directories carry their own setup and compatibility requirements.
 
-Before enabling a migrated extension, disable its old package or local copy to prevent duplicate handlers. Keep credentials, personal settings, sessions and caches outside Git.
+## Updating and testing
+
+Disable an old package or local copy before enabling its replacement to prevent duplicate handlers. Keep credentials, personal settings, sessions, and caches outside Git.
 
 ### Pi compatibility checks
 
-CI keeps the checked-in dependency locks and the Pi 1.6.1 host smoke, and also
-tests all four plugins against the current stable Pi from the official npm
-registry. The upstream job runs on Pi-related pushes and PRs, on manual
-dispatch, and daily from the default branch. Only its disposable checkout is
-updated; it never commits new dependency versions or lockfiles. The host tests
-use the real `pi install` CLI with a clean profile outside the checkout, then
-assert which SDK version and extensions loaded. After dependency installation,
-both lanes run tests offline. Add each new Pi package to the shared CI list in
-`pi/compat/plugin-dirs.mjs`; CI reports any package missing from coverage.
+CI tests all four Pi extensions in two lanes: a locked install with the Pi 1.6.1 host smoke test, and the current stable Pi from the official npm registry. The stable lane runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Tests run offline after dependency installation. Host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
+
+The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a Pi package, include it in the [CI plugin inventory](pi/compat/plugin-dirs.mjs).
