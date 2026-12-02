@@ -57,7 +57,7 @@ export interface AuditLike {
 
 const STRONG_ALLOW = new Set(["allowed_user"]);
 const STRONG_BLOCK = new Set(["blocked_user"]);
-const WEAK_ALLOW = new Set(["allowed", "allowed_stage2", "allowed_stage3", "allowed_learned", "allowed_session"]);
+const WEAK_ALLOW = new Set(["allowed", "allowed_stage2", "allowed_stage3", "allowed_learned", "allowed_session", "allowed_turn_grant"]);
 
 /** Reconstruct a replayable input: prefer the recorded redacted preview, fall back to the summary. */
 function inputFromAudit(entry: AuditLike): Record<string, unknown> | undefined {

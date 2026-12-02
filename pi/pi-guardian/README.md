@@ -402,3 +402,9 @@ For a local, provider-free comparison of preflight work, run
 over synthetic, warm-cache fixtures; it does not measure shell execution,
 classifier latency, or production command mix. Git config or a missing ripgrep
 binary can make a fixture ineligible; such fixtures are reported as skipped.
+
+### Allow local edits for this turn
+
+When Guardian asks about a low-impact built-in `write` or `edit`, **Allow in … this turn** can cover the rest of the same extension folder, or files directly in the selected workspace subfolder. It does not cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, or linked targets. A batch that also contains shell or extension tools does not qualify. Nothing is learned or saved. The next user message (including steering), settled run, or new session clears the approval.
+
+Guardian still classifies each covered edit. A grant can resolve redundant scope approval, but cannot override a high-impact or suspicious result, an existing matching block, or an unresolved verifier question. Reuse appears in the audit as `allowed_turn_grant`.
