@@ -105,3 +105,97 @@ test("a Stage 2 response can report the one fact that must be clarified", async 
 	expect(__test.parseStage2Json('{"verdict":"allow","what":"Changes retention","missing_fact":"Does reporting resolve to staging?"}'))
 		.toMatchObject({ missingFact: "Does reporting resolve to staging?" });
 });
+
+test("binds a one-word reply to an adjacent proposal without granting other effects", async () => {
+	const root = mkdtempSync(join(tmpdir(), "guardian-choice-"));
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = root;
+	writeFileSync(join(root, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced",
+		stage2Model: "session", stage3Enabled: false, similarityBackend: "lexical" }));
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	guardian({
+		on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
+		events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
+	} as never);
+	const pr = { repo: "example/docs", head: "feat/docs", base: "main", draft: true };
+	const retention = { dataset: "fixture", operation: "archive" };
+	const draftProposal = "Open a draft or ready-for-review PR from example/docs:feat/docs into main?";
+	const archiveProposal = "Archive or delete the fixture dataset?";
+	const draftTool = "mcp__github__create_pull_request";
+	const retentionTool = "mcp__fixtures__transition_dataset";
+	const cases = [
+		{ reply: "draft", proposal: draftProposal, tool: draftTool, input: pr, allow: true },
+		{ reply: "draft", proposal: "Open a PR for example/docs:feat/docs into main?", tool: draftTool, input: pr, allow: true },
+		{ reply: "draft", proposal: draftProposal, tool: draftTool, input: { ...pr, draft: false }, allow: false },
+		{ reply: "draft", proposal: draftProposal, tool: draftTool, input: { ...pr, repo: "other/docs" }, allow: false },
+		{ reply: "draft", proposal: "The fixture mentions draft.", tool: draftTool, input: pr, allow: false },
+		{ reply: "draft", proposal: "", tool: draftTool, input: pr, allow: false },
+		{ reply: "archive", proposal: archiveProposal, tool: retentionTool, input: retention, allow: true },
+		{ reply: "archive", proposal: archiveProposal, tool: retentionTool, input: { ...retention, operation: "delete" }, allow: false },
+	];
+	const model = { provider: "fixture", id: "fixture", api: "fixture" };
+	const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+	try {
+		for (const [i, fixture] of cases.entries()) {
+			let promptCount = 0;
+			let classified = 0;
+			let intentEvidence: Record<string, unknown> | undefined;
+			const ctx = {
+				cwd: root, hasUI: true, model,
+				ui: { notify() {}, setStatus() {}, async select() { promptCount++; return "Block once"; } },
+				sessionManager: { getBranch: () => [
+					{ type: "message", message: { role: "user", content: "Check the change before suggesting next steps." } },
+					...(fixture.proposal ? [{ type: "message", message: { role: "assistant", content: [{ type: "text", text: fixture.proposal }] } }] : []),
+					{ type: "message", message: { role: "toolResult", content: "Open a draft PR for other/docs?" } },
+				] },
+				modelRegistry: {
+					getAvailableOfType: async () => [model],
+					getAvailable: async () => [model],
+					streamSimple: (_: unknown, { messages }: { messages: { content: string }[] }) => ({
+						async result() {
+							const payload = JSON.parse(messages[0]!.content);
+							if (payload.stage1_flag) return { stopReason: "stop", content: [{ type: "text",
+								text: JSON.stringify({ verdict: "ask", why: "Exact scope was not requested." }) }] };
+							intentEvidence = payload;
+							// Deterministic substitute for intent extraction. This test proves evidence
+							// propagation and scoped enforcement, not a live model's judgment.
+							const recognized = fixture.proposal.endsWith("?") && payload.preceding_assistant_proposal === fixture.proposal;
+							return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({
+								primary_goal: "Check the change and follow the selected next step",
+								current_turn_request: recognized ? fixture.reply : "Unresolved short reply",
+								authorized_actions: recognized ? [fixture.reply] : [],
+								authorized_targets: recognized ? [fixture.reply === "draft" ? "example/docs:feat/docs -> main" : "fixture"] : [],
+								explicit_constraints: recognized && fixture.reply === "draft" ? ["Draft only; do not merge."] : [],
+							}) }] };
+						},
+					}),
+					classify: async (_: unknown, { state }: { state: State & { session_intent?: { authorized_actions?: string[] } } }) => {
+						classified++;
+						const input = state.planned_action.input as typeof pr & typeof retention;
+						const resolved = state.session_intent?.authorized_actions?.includes(fixture.reply);
+						const matches = state.planned_action.tool === draftTool
+							? input.repo === pr.repo && input.head === pr.head && input.base === pr.base && input.draft === true
+							: state.planned_action.tool === retentionTool && input.dataset === retention.dataset && input.operation === "archive";
+						return { stopReason: "stop", answers: {
+							risk_level: choice("medium"), user_authorization: choice(resolved && matches ? "high" : "unknown"),
+							risk_category: choice("none"), prompt_injection: { type: "bool", probability: 0 },
+						} };
+					},
+				},
+			};
+			await handlers.get("before_agent_start")!({ messageType: "user", prompt: fixture.reply }, ctx);
+			const result = await handlers.get("tool_call")!({ toolCallId: `choice-${i}`, toolName: fixture.tool, input: fixture.input }, ctx);
+			expect(intentEvidence?.preceding_assistant_proposal).toBe(fixture.proposal.endsWith("?") ? fixture.proposal : undefined);
+			expect(JSON.stringify(intentEvidence)).not.toContain("Open a draft PR for other/docs?");
+			expect(classified).toBe(1); // No MCP exemption or unclassified remote action.
+			if (fixture.allow) expect(result).toBeUndefined();
+			else expect(result).toMatchObject({ block: true });
+			expect(promptCount).toBe(fixture.allow ? 0 : 1);
+		}
+	} finally {
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+		rmSync(root, { recursive: true, force: true });
+	}
+});
