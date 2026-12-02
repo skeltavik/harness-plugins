@@ -119,13 +119,27 @@ assistant streams toolcall_end
     paths (or a validated absolute temp path), and symlinks may not escape the workspace.
     Implicit scans of home, filesystem root or system-sensitive directories are gated.
     The parser rejects unsupported flags, shell composition, custom shells, and
-    directory searches it cannot safely inspect. For ripgrep, that inspection includes
-    hidden entries regardless of ignore rules and defers on sensitive entries, links,
-    or trees beyond its inspection budget. Git is limited to accepted local
-    summaries/metadata with recognized configuration; paging and optional index writes
-    are disabled. Worktree pointers and unknown Git configuration stay gated.
-    Anything outside these rules falls back to classification. The fast path does not
-    call Stage 1 or request embeddings; turn-level intent extraction is separate.
+    directory searches it cannot safely inspect. For ripgrep and find, inspection
+    includes hidden entries. Ripgrep alone skips `.git` metadata at every depth,
+    both in preflight and in the executed search; explicit `.git` operands
+    still require review. Pi-managed ripgrep is eligible when its regular executable
+    is outside the workspace and its installation is not shared-writable.
+    For ls, hidden names are checked when the flags expose them. An inspected
+    sensitive entry, link or over-budget tree stays gated.
+    Git is limited to local summaries and metadata with recognized configuration
+    (Git can still print tracked filenames or commit subjects); paging and optional
+    index writes are disabled. An editor's `GIT_ASKPASS` and recognized inert
+    settings in global or system Git config are supported. Repository config
+    remains subject to the tighter allowlist; worktree pointers, helpers that
+    can run on a read, and unknown configuration still require review.
+    Only a lone top-level Bash call from the current assistant message can use the
+    fast path. Nested or sibling calls fall back to ordinary review, even when the
+    host might execute them serially. Filesystem checks at dispatch are snapshots,
+    not an OS sandbox against concurrent changes by other processes.
+    The streaming hook does only a syntax check for Bash candidates; the authoritative
+    disk/configuration check runs once at dispatch. A rejected candidate can lose the
+    speculative head start, but it never skips review. The fast path uses no Stage 1
+    or embeddings; turn-level intent extraction is separate.
 - **LLM-egress secret scrubbing (`tool_result`) & in-process credential use**:
   - Every `tool_result` passes through a fail-closed secret scrubber **before** its content
     or `structuredContent` enters the LLM context window — matching exact in-memory
@@ -382,3 +396,9 @@ bun run test
 bun run eval
 node eval/host-smoke.mjs
 ```
+
+For a local, provider-free comparison of preflight work, run
+`bun eval/bash-preflight-bench.ts` from the plugin directory. It reports p95
+over synthetic, warm-cache fixtures; it does not measure shell execution,
+classifier latency, or production command mix. Git config or a missing ripgrep
+binary can make a fixture ineligible; such fixtures are reported as skipped.

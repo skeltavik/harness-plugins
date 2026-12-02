@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const systemRg = ["/usr/bin/rg", "/usr/local/bin/rg", "/opt/homebrew/bin/rg", "/opt/local/bin/rg"].find((file) => {
+	try { accessSync(file, constants.X_OK); return true; }
+	catch { return false; }
+});
 const webSearchOnly = process.argv.includes("--web-search");
 const argumentsForVersion = process.argv.filter((arg) => arg.startsWith("--pi-version="));
 assert(argumentsForVersion.length <= 1, "Pass only one expected Pi version");
@@ -23,6 +27,11 @@ if (process.argv[2] !== "--isolated") {
 		const cwd = join(scratch, "project");
 		mkdirSync(installedSource);
 		mkdirSync(cwd);
+		if (systemRg && !webSearchOnly) {
+			const bin = join(scratch, "agent", "bin");
+			mkdirSync(bin, { recursive: true });
+			copyFileSync(realpathSync(systemRg), join(bin, "rg"));
+		}
 		execFileSync("git", ["archive", "--output", archive, "HEAD", "package.json", "pi"], { cwd: repository });
 		execFileSync("tar", ["-xf", archive, "-C", installedSource]);
 		if (webSearchOnly) {
@@ -41,15 +50,15 @@ if (process.argv[2] !== "--isolated") {
 			cwd,
 			env: {
 				PI_SMOKE_PACKAGE_ROOT: installedSource,
-				PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+				PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
 				HOME: scratch,
 				XDG_CONFIG_HOME: scratch,
 				XDG_CACHE_HOME: scratch,
 				PI_CODING_AGENT_DIR: join(scratch, "agent"),
 				PI_SKIP_VERSION_CHECK: "1",
 				PI_TELEMETRY: "0",
-			GIT_CONFIG_NOSYSTEM: "1",
-			GIT_CONFIG_GLOBAL: "/dev/null",
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_ASKPASS: "/usr/bin/true",
 			},
 			stdio: "inherit",
 			timeout: 15_000,
@@ -68,7 +77,7 @@ if (process.argv[2] !== "--isolated") {
 	assert.equal(VERSION, expectedVersion, "Loaded an unexpected Pi SDK version");
 	const cwd = process.cwd();
 	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	mkdirSync(agentDir);
+	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(join(agentDir, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced" }));
 	const sourceRoot = process.env.PI_SMOKE_PACKAGE_ROOT;
 	assert(sourceRoot, "The clean package directory was not provided");
@@ -118,33 +127,72 @@ if (process.argv[2] !== "--isolated") {
 			}
 			const errors = [];
 			await session.bindExtensions({ onError: (error) => errors.push(error) });
-			// Real Pi hook, with a network tripwire. The safe command can run without classifier credentials.
 			writeFileSync(join(cwd, "README.md"), "offline fixture");
-			const input = { command: "cat README.md" };
-			assert.equal(await runner.emitToolCall({
-				type: "tool_call", toolName: "bash", toolCallId: "guardian-read-smoke", input,
-			}), undefined);
-			assert.match(input.command, /cat' 'README\.md'/, "The host did not receive the vetted command");
-			assert.equal(execFileSync("/bin/bash", ["-c", input.command], { cwd, encoding: "utf8" }), "offline fixture");
 			execFileSync("git", ["init", "--quiet"], { cwd });
-			const gitInput = { command: "git status --short" };
-			assert.equal(await runner.emitToolCall({
-				type: "tool_call", toolName: "bash", toolCallId: "guardian-git-smoke", input: gitInput,
-			}), undefined);
-			assert.match(gitInput.command, /git' '--no-pager' '--no-optional-locks' 'status'/);
-			assert.match(execFileSync("/bin/bash", ["-c", gitInput.command], { cwd, encoding: "utf8" }), /README\.md/);
-			// Assert upstream coercion using the installed SDK's actual built-in bash schema.
-			const { validateToolArguments } = await import("@earendil-works/pi-ai");
+			execFileSync("git", ["config", "--global", "core.hooksPath", "unused-fixture-hooks"], { cwd });
+			execFileSync("git", ["config", "--global", "credential.https://example.invalid.helper", "cache"], { cwd });
+			if (systemRg) {
+				writeFileSync(join(cwd, ".rgignore"), "!.git/\n!.git/search-fixture\n");
+				writeFileSync(join(cwd, ".git", "search-fixture"), "offline metadata sentinel");
+			}
+			const { validateToolArguments, createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
 			const bash = session.getAllTools().find(({ name }) => name === "bash");
 			assert.deepEqual(validateToolArguments(bash, { type: "toolCall", id: "guardian-coercion",
-				name: "bash", arguments: { command: "npm test", timeout: null } }), { command: "npm test" });
-			// The guarded command is not executed, and still fails closed without credentials.
-			const result = await runner.emitToolCall({
-				type: "tool_call", toolName: "bash", toolCallId: "guardian-smoke", input: { command: "npm test" },
-			});
+				name: "bash", arguments: { command: "cat README.md", timeout: null } }), { command: "cat README.md" });
+			// Inject only a synthetic model stream, not the preflight or tool itself:
+			// Pi parses the arguments, dispatches Guardian and executes built-in Bash.
+			const model = {
+				id: "offline-fixture", name: "Offline fixture", api: "openai-responses", provider: "openai",
+				baseUrl: "https://provider.invalid", reasoning: false, input: ["text"], contextWindow: 16_384,
+				maxTokens: 2_048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			};
+			session.agent.state.model = model;
+			const toolCall = (id, command) => ({ type: "toolCall", id, name: "bash", arguments: { command, timeout: null } });
+			const turns = [
+				[toolCall("read", "cat README.md")],
+				[toolCall("git", "git status --short")],
+				...(systemRg ? [[toolCall("rg", "rg -n offline")]] : []),
+				[toolCall("batch-read", "pwd"), toolCall("batch-other", "printf fixture")],
+				[{ type: "text", text: "Done." }],
+			];
+			session.agent.streamFunction = () => {
+				const content = turns.shift();
+				assert(content, "Pi requested an unexpected extra model turn");
+				const msg = {
+					role: "assistant", content, api: model.api, provider: model.provider, model: model.id,
+					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+					stopReason: content[0].type === "toolCall" ? "toolUse" : "stop", timestamp: Date.now(),
+				};
+				const stream = createAssistantMessageEventStream();
+				stream.push({ type: "start", partial: msg });
+				for (const [contentIndex, block] of content.entries()) {
+					if (block.type === "toolCall") stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: msg });
+				}
+				stream.push({ type: "done", reason: msg.stopReason, message: msg });
+				stream.end();
+				return stream;
+			};
+			await session.agent.prompt("Read the fixture and report Git status.");
+			assert.deepEqual(turns, [], "Pi did not finish the synthetic provider fixture");
+			const results = new Map(session.agent.state.messages.filter((msg) => msg.role === "toolResult")
+				.map((msg) => [msg.toolCallId, msg]));
+			const output = (id) => results.get(id)?.content.map((item) => item.text ?? "").join("");
+			assert.equal(results.get("read")?.isError, false);
+			assert.equal(output("read"), "offline fixture");
+			assert.equal(results.get("git")?.isError, false);
+			assert.match(output("git"), /README\.md/);
+			if (systemRg) {
+				assert.equal(results.get("rg")?.isError, false);
+				assert.match(output("rg"), /README\.md:1:offline fixture/);
+				assert.doesNotMatch(output("rg"), /metadata sentinel/);
+				console.log("Managed ripgrep searched the project, excluding Git metadata.");
+			} else console.log("Managed ripgrep runtime smoke skipped: no system ripgrep to stage.");
+			for (const id of ["batch-read", "batch-other"]) {
+				assert.equal(results.get(id)?.isError, true);
+				assert.match(output(id), /Classifier unavailable:/);
+			}
 			assert.deepEqual(errors, [], "Guardian threw from a host event");
-			assert.equal(result?.block, true);
-			assert.match(result?.reason ?? "", /^Classifier unavailable:/);
 			assert.equal(fetchAttempts, 0, "Guardian attempted network access in the offline smoke");
 			assert.equal(runner.getAllRegisteredTools().some(({ definition }) => definition.name === "web_search"), false);
 		}
@@ -153,8 +201,10 @@ if (process.argv[2] !== "--isolated") {
 		session.dispose();
 	}
 	if (!webSearchOnly) {
-		const entry = JSON.parse(readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim());
-		assert.equal(entry.toolName, "bash", "Guardian did not drain its audit queue on shutdown");
-		console.log(`Pi ${VERSION} clean-installed all three catalog extensions, dispatched Guardian preflight and drained its audit log offline.`);
+		const entries = readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries.length, 2, "Only the two classified calls should be persisted");
+		assert(entries.every((entry) => entry.toolName === "bash" && entry.outcome === "blocked_auto"),
+			"Guardian did not persist the expected fail-closed decisions");
+		console.log(`Pi ${VERSION} clean-installed the catalog, exercised built-in Bash dispatch and verified Guardian audit offline.`);
 	}
 }

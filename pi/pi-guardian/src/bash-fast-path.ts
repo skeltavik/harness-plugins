@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 type PathChecks = {
 	sensitive(path: string, cwd: string): boolean;
@@ -9,6 +9,8 @@ type PathChecks = {
 	temp(path: string, cwd: string): boolean;
 };
 type OperandKind = "file" | "directory" | "either";
+const READ_ONLY_COMMANDS = new Set(["pwd", "ls", "stat", "wc", "head", "tail", "cat", "rg", "find", "git"]);
+const SCAN_LIMIT = 1024;
 const META = new Set("|;&<>$`(){}!\\*?[]#~");
 const number = /^[0-9]{1,9}$/;
 const literal = /^[A-Za-z0-9_.\/-]+$/;
@@ -40,6 +42,13 @@ function tokenize(command: string): string[] | null {
 	if (quote) return null;
 	if (started) words.push(value);
 	return words.length ? words : null;
+}
+
+// A streaming hint only. It must not touch disk or authorize execution.
+export function mayUseReadOnlyBash(command: unknown): boolean {
+	if (typeof command !== "string") return false;
+	const words = tokenize(command);
+	return !!words && READ_ONLY_COMMANDS.has(words[0]!);
 }
 
 function beneath(path: string, root: string): boolean {
@@ -78,16 +87,17 @@ function shortFlags(arg: string, allowed: string): boolean {
 
 // Inspect a conservative superset of ripgrep's candidates, not its default
 // hidden/ignore selection. Search filters do not narrow the safety check.
-function safeSearchTree(path: string, checks: PathChecks, budget: { remaining: number }): boolean {
-	if (statSync(path).isFile()) return true;
+function safeScan(path: string, checks: PathChecks, budget: { remaining: number }, depth: number, includeHidden = true, skipGit = false): boolean {
+	if (depth === 0 || statSync(path).isFile()) return true;
 	const dir = opendirSync(path);
 	try {
 		for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
 			if (--budget.remaining < 0) return false;
+			if ((!includeHidden && entry.name.startsWith(".")) || (skipGit && entry.name === ".git")) continue;
 			const child = join(path, entry.name);
 			if (entry.name === ".git" || readSensitive(child, path, checks)) return false;
 			if (entry.isDirectory()) {
-				if (!safeSearchTree(child, checks, budget)) return false;
+				if (!safeScan(child, checks, budget, depth - 1, includeHidden, skipGit)) return false;
 			} else if (!entry.isFile() || lstatSync(child).nlink !== 1) {
 				// Unknown types and links inside a recursive search stay gated.
 				return false;
@@ -104,12 +114,16 @@ function displayArgs(cmd: string, args: string[], cwd: string, checks: PathCheck
 	const paths: string[] = [];
 	let ended = false;
 	let recursive = false;
+	let includeHidden = false;
+	let directoryOnly = false;
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (!ended && arg === "--") { ended = true; continue; }
 		if (!ended && arg.startsWith("-")) {
-			if (cmd === "ls" && (arg === "-R" || shortFlags(arg, flags.ls! + "R") && arg.includes("R"))) {
-				recursive = true;
+			if (cmd === "ls" && shortFlags(arg, flags.ls! + "R")) {
+				recursive ||= arg.includes("R");
+				includeHidden ||= arg.includes("a") || arg.includes("A");
+				directoryOnly ||= arg.includes("d");
 				continue;
 			}
 			if (shortFlags(arg, flags[cmd]!)) continue;
@@ -123,11 +137,13 @@ function displayArgs(cmd: string, args: string[], cwd: string, checks: PathCheck
 		}
 		paths.push(arg);
 	}
-	if (!paths.length) return cmd === "ls" && !recursive && safeRoot(cwd, checks);
+	const budget = { remaining: SCAN_LIMIT };
+	if (!paths.length) return cmd === "ls" && !recursive && safeRoot(cwd, checks) && safeScan(cwd, checks, budget, directoryOnly ? 0 : 1, includeHidden);
 	const kind = cmd === "ls" || cmd === "stat" ? "either" : "file";
 	return paths.every((path) => {
 		const physical = operand(path, cwd, checks, recursive ? "directory" : kind);
-		return physical !== null && (!recursive || physical !== cwd && checks.inside(path, cwd));
+		return physical !== null && (!recursive || physical !== cwd && checks.inside(path, cwd)) &&
+			(cmd !== "ls" || safeScan(physical, checks, budget, directoryOnly ? 0 : recursive ? Infinity : 1, includeHidden));
 	});
 }
 
@@ -160,33 +176,47 @@ function search(args: string[], cwd: string, checks: PathChecks): boolean {
 	}
 	if (!files && (!positional.length || !positional.shift())) return false;
 	const roots = positional.length ? positional : ["."];
-	const budget = { remaining: 1024 };
+	const budget = { remaining: SCAN_LIMIT };
 	return roots.every((path) => {
 		const physical = operand(path, cwd, checks, "either");
-		return physical !== null && safeSearchTree(physical, checks, budget);
+		return physical !== null && safeScan(physical, checks, budget, Infinity, true, true);
 	});
 }
 
 function find(args: string[], cwd: string, checks: PathChecks): boolean {
 	let i = 0;
+	const roots: string[] = [];
 	while (i < args.length && !args[i]!.startsWith("-")) {
-		if (!operand(args[i++]!, cwd, checks, "either")) return false;
+		const path = operand(args[i++]!, cwd, checks, "either");
+		if (!path) return false;
+		roots.push(path);
 	}
-	if (i === 0 && !safeRoot(cwd, checks)) return false;
+	if (!roots.length) {
+		if (!safeRoot(cwd, checks)) return false;
+		roots.push(cwd);
+	}
 	let negate = false;
+	let maxDepth = Infinity;
 	for (; i < args.length; i++) {
 		const op = args[i]!;
 		if (op === "-not") { if (negate) return false; negate = true; continue; }
 		if (op === "-print" || op === "-empty") { negate = false; continue; }
 		const arg = args[++i] ?? "";
-		if (op === "-maxdepth" || op === "-mindepth") { if (negate || !number.test(arg)) return false; }
+		if (op === "-maxdepth" || op === "-mindepth") {
+			if (negate || !number.test(arg)) return false;
+			if (op === "-maxdepth") {
+				if (maxDepth !== Infinity) return false;
+				maxDepth = Number(arg);
+			}
+		}
 		else if (op === "-type") { if (!["f", "d", "l"].includes(arg)) return false; }
 		else if (op === "-size") { if (!/^[+-]?[0-9]{1,9}[bcwkMG]?$/.test(arg)) return false; }
 		else if (op === "-name" || op === "-iname" || op === "-path") { if (!arg || arg.startsWith("-")) return false; }
 		else return false;
 		negate = false;
 	}
-	return !negate;
+	const budget = { remaining: SCAN_LIMIT };
+	return !negate && roots.every((path) => safeScan(path, checks, budget, maxDepth));
 }
 
 const GIT_FLAGS: Record<string, ReadonlySet<string>> = Object.fromEntries(Object.entries({
@@ -204,7 +234,12 @@ const GIT_FLAGS: Record<string, ReadonlySet<string>> = Object.fromEntries(Object
 // a config include, shell helper, remote lookup or unknown extension stays gated.
 const GIT_CONFIG = /^(?:user\.(?:name|email|signingkey)|core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks)|init\.defaultbranch|safe\.directory|remote\.[a-z0-9_.-]+\.(?:url|fetch)|branch\.[a-z0-9_.\/-]+\.(?:remote|merge)|gc\.auto)$/i;
 
-const INERT_GIT_ENV = new Set(["GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_TERMINAL_PROMPT"]);
+// These settings are inert for the bounded local metadata subcommands, but
+// widening the repo-local allowlist would make trusted user settings writable
+// by the workspace. Check each record by its Git-reported scope.
+const GLOBAL_GIT_CONFIG = /^(?:core\.(?:hookspath|editor|longpaths|quotepath)|(?:commit|tag)\.gpgsign|gpg\.format|credential\.(?:(?:.+\.)?helper|usehttppath)|url\..+\.(?:insteadof|pushinsteadof)|(?:pull|push|color|advice)\.[a-z][a-z0-9.-]*|fetch\.(?:prune|prunetags)|rebase\.autostash|merge\.ff|rerere\.enabled)$/i;
+
+const INERT_GIT_ENV = new Set(["GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS"]);
 function safeGitConfig(binary: string, cwd: string): boolean {
 	if (Object.keys(process.env).some((key) => key.startsWith("GIT_") && !INERT_GIT_ENV.has(key) &&
 		!(key === "GIT_CONFIG_NOSYSTEM" && process.env[key] === "1") &&
@@ -219,10 +254,20 @@ function safeGitConfig(binary: string, cwd: string): boolean {
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
 	try { lstatSync(join(info, "alternates")); return false; }
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
-	const output = execFileSync(binary, ["--no-optional-locks", "config", "--list", "--name-only", "--null", "--no-includes"], {
+	const output = execFileSync(binary, ["--no-optional-locks", "config", "--show-scope", "--list", "--name-only", "--null", "--no-includes"], {
 		cwd, timeout: 100, maxBuffer: 16_384, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
 	});
-	return output.split("\0").filter(Boolean).every((entry) => GIT_CONFIG.test(entry));
+	const fields = output.split("\0");
+	if (fields.pop() !== "" || fields.length % 2 !== 0) return false;
+	for (let i = 0; i < fields.length; i += 2) {
+		const [scope, key] = [fields[i], fields[i + 1]!];
+		if (scope === "local") {
+			if (!GIT_CONFIG.test(key)) return false;
+		} else if (scope === "global" || scope === "system") {
+			if (!GIT_CONFIG.test(key) && !GLOBAL_GIT_CONFIG.test(key)) return false;
+		} else return false;
+	}
+	return true;
 }
 
 function git(binary: string, args: string[], cwd: string, checks: PathChecks): boolean {
@@ -269,7 +314,14 @@ const SYSTEM_REAL_ROOTS = ["/bin", "/usr/bin", "/usr/local/bin", "/usr/local/Cel
 // Use exactly the inspected executable for both policy and execution. If PATH
 // chooses a workspace shim or other unrecognized binary, use ordinary scoring.
 function installedBinary(name: string, cwd: string): string | null {
-	for (const entry of (process.env.PATH ?? "/usr/bin:/bin").split(delimiter)) {
+	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	const bin = join(agentDir, "bin");
+	const hostPath = process.env.PATH ?? "/usr/bin:/bin";
+	const entries = hostPath ? hostPath.split(delimiter) : [];
+	// Pi inserts its managed bin into the built-in Bash environment, even
+	// when it isn't present in the parent process's PATH.
+	if (!entries.includes(bin)) entries.unshift(bin);
+	for (const entry of entries) {
 		const candidate = resolve(cwd, entry, name);
 		try { accessSync(candidate, constants.X_OK); }
 		catch (error) {
@@ -277,6 +329,18 @@ function installedBinary(name: string, cwd: string): string | null {
 			return null;
 		}
 		const physical = realpathSync(candidate);
+		if (name === "rg" && entry === bin && isAbsolute(bin)) {
+			const st = lstatSync(candidate);
+			if (!st.isFile() || st.nlink !== 1 || beneath(candidate, cwd) || beneath(physical, cwd) ||
+				dirname(physical) !== realpathSync(bin)) return null;
+			const directory = lstatSync(bin);
+			const agent = lstatSync(agentDir);
+			if (!directory.isDirectory() || !agent.isDirectory()) return null;
+			const uid = process.getuid?.() ?? userInfo().uid;
+			if ([st, directory, agent].some((entry) =>
+				(entry.uid !== uid && entry.uid !== 0) || (entry.mode & 0o022) !== 0)) return null;
+			return physical;
+		}
 		// Validate the referent, but preserve argv[0]: Ubuntu's uutils /usr/bin
 		// links can resolve to a single multicall binary such as "coreutils".
 		return SYSTEM_BIN_DIRS.has(entry) && SYSTEM_REAL_ROOTS.some((root) => beneath(physical, root)) &&
@@ -304,7 +368,7 @@ export function planReadOnlyBash(
 		const root = realpathSync(cwd);
 		if (cmd === "pwd") return args.length === 0 || args.length === 1 && ["-L", "-P"].includes(args[0]!)
 			? words.map(quoteArg).join(" ") : null;
-		if (!cmd || !["ls", "stat", "wc", "head", "tail", "cat", "rg", "find", "git"].includes(cmd)) return null;
+		if (!cmd || !READ_ONLY_COMMANDS.has(cmd)) return null;
 		const binary = getBinary(cmd, root);
 		if (!binary) return null;
 		const accepted = cmd === "rg" ? search(args, root, checks)
@@ -314,6 +378,13 @@ export function planReadOnlyBash(
 		if (!accepted) return null;
 		// Git status normally may refresh the index. Disable optional writes and
 		// paging even though Pi normally captures output with no terminal.
+		if (cmd === "rg") {
+			// A later CLI glob overrides earlier globs and repository ignore files.
+			// Exclude both the metadata node (also a file in worktrees) and its tree.
+			const end = args.indexOf("--");
+			args.splice(end === -1 ? args.length : end, 0,
+				"--no-config", "--glob", "!.git/**", "--glob", "!**/.git");
+		}
 		if (cmd === "git") {
 			const subIndex = args[0] === "-C" ? 2 : 0;
 			// Don't let status/diff consult submodule worktrees and their configuration.

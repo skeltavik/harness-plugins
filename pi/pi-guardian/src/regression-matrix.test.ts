@@ -82,7 +82,7 @@ test("recognizes read-only ripgrep with an approved executable; missing ripgrep 
   // resolution only; never execute this dummy binary.
   const checks = { sensitive: __test.isReadSensitivePath, inside: __test.isPathInsideWorkspace, temp: () => false };
   const lookup = (name: string) => name === "rg" ? "/usr/bin/rg" : null;
-  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src'");
+  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src' '--no-config' '--glob' '!.git/**' '--glob' '!**/.git'");
   expect(planReadOnlyBash('rg --no-ignore foo src', cwd, checks, lookup)).toBeNull();
   expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, () => null)).toBeNull();
 });
@@ -109,6 +109,20 @@ test("sensitive directories and ambiguous file links are not fast-pathed", () =>
   for (const profile of profiles) {
     expect(__test.checkFastPath("bash", { command: "ls -la .ssh" }, d, profile)).toBeNull();
     expect(__test.checkFastPath("bash", { command: "cat plain.txt" }, d, profile)).toBeNull();
+  }
+});
+
+test("directory listings inspect only their bounded scope and gate protected names", () => {
+  const d = join(root, "listing");
+  mkdirSync(join(d, "src", "sub"), { recursive: true });
+  writeFileSync(join(d, "src", "sub", ".env"), "synthetic fixture");
+  for (const profile of ["balanced", "relaxed"] as const) {
+    expect(__test.checkFastPath("bash", { command: "ls src" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "find src -maxdepth 1 -type f" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "find src -maxdepth 2 -type f" }, d, profile)).toBeNull();
+    expect(__test.checkFastPath("bash", { command: "ls -R src" }, d, profile)).toBe("fast_path");
+    expect(__test.checkFastPath("bash", { command: "ls -aR src" }, d, profile)).toBeNull();
+    expect(__test.checkFastPath("bash", { command: "ls -a src/sub" }, d, profile)).toBeNull();
   }
 });
 
