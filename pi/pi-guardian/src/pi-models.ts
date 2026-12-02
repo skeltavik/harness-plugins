@@ -16,6 +16,24 @@ function responseModelId(
 	return `${provider}/${model}`.replace(/[\p{C}\s]/gu, " ").slice(0, 160);
 }
 
+async function awaitProvider<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+	signal.throwIfAborted();
+	const cancelled = Promise.withResolvers<never>();
+	const onAbort = () => cancelled.reject(signal.reason);
+	signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		// Providers receive the signal, but a stalled adapter can ignore it.
+		const result = await Promise.race([cancelled.promise, Promise.resolve().then(() => {
+			signal.throwIfAborted();
+			return run();
+		})]);
+		signal.throwIfAborted();
+		return result;
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
 export interface ResolvedClassifier {
 	kind: "registry";
 	spec: string;
@@ -36,8 +54,9 @@ export async function listAvailableClassifiers(ctx: ExtensionContext): Promise<R
 export async function resolveActiveClassifier(
 	ctx: ExtensionContext,
 	configuredSpec: string,
+	signal?: AbortSignal,
 ): Promise<ResolvedClassifier> {
-	const available = await listAvailableClassifiers(ctx);
+	const available = await (signal ? awaitProvider(signal, () => listAvailableClassifiers(ctx)) : listAvailableClassifiers(ctx));
 	if (available.length === 0) {
 		throw new Error("No classifier model available. Configure a classifier provider in Pi.");
 	}
@@ -58,7 +77,7 @@ export async function requestClassification(
 	context: ClassifierContext,
 	signal: AbortSignal,
 ) {
-	const result = await ctx.modelRegistry.classify(model, context, { signal });
+	const result = await awaitProvider(signal, () => ctx.modelRegistry.classify(model, context, { signal }));
 	if (result.stopReason !== "stop") {
 		throw new Error(result.errorMessage || `Classifier stopped with ${result.stopReason}`);
 	}
@@ -118,11 +137,12 @@ export async function requestChatText(
 	request: ChatRequest,
 ): Promise<{ text: string; modelId: string; complete: boolean } | null> {
 	if (ctx.signal?.aborted || request.signal?.aborted) return null;
-	const timeout = AbortSignal.timeout(request.timeoutMs);
+	const deadline = new AbortController();
 	const parents = [ctx.signal, request.signal].filter((parent) => parent !== undefined);
-	const signal = parents.length ? AbortSignal.any([...parents, timeout]) : timeout;
+	const signal = parents.length ? AbortSignal.any([...parents, deadline.signal]) : deadline.signal;
+	const timer = setTimeout(() => deadline.abort(), request.timeoutMs);
 	try {
-		const stream = ctx.modelRegistry.streamSimple(model, {
+		const result = await awaitProvider(signal, () => ctx.modelRegistry.streamSimple(model, {
 			systemPrompt: request.systemPrompt,
 			messages: [{ role: "user", content: request.userText, timestamp: Date.now() }],
 		}, {
@@ -136,8 +156,7 @@ export async function requestChatText(
 					? { ...payload, reasoning: { effort: "none" } }
 					: payload
 				: undefined,
-		});
-		const result = await stream.result();
+		}).result());
 		if (signal.aborted || result.stopReason === "error" || result.stopReason === "aborted") return null;
 		const text = result.content
 			.filter((block) => block.type === "text")
@@ -147,5 +166,7 @@ export async function requestChatText(
 		return { text, modelId: responseModelId(model, result), complete: result.stopReason === "stop" };
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }

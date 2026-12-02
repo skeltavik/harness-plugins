@@ -13,7 +13,9 @@ Fixture tool calls are never dispatched.
 - Use the most recent completed intent for the first Stage 2 review. If the verdict is still
   `ask` and intent for that turn arrives during a review, run Stage 2 once with the new
   intent and the specific fact previously found missing. Keep the same action and target.
-  The retry uses the configured Stage 2 route and its usual provider timeouts.
+  The retry uses the configured Stage 2 route and its usual provider timeouts. A chat
+  attempt that reaches its deadline yields to the next configured model. A classifier
+  deadline, including model discovery, follows the existing confirmation policy.
 - If the retry returns an unusable answer, retain the earlier decision and clarification.
   If a fact is still missing, show one specific question and offer only one-time choices.
   In headless mode, an unresolved decision blocks the action.
@@ -49,6 +51,9 @@ cover prescore binding, learned precedents, fast paths, and distinct tool domain
 See [prescoring](../src/prescore.test.ts), [learning](../src/learning.test.ts), and
 [contextual preflight](../src/contextual-preflight.test.ts). For the actual Pi lifecycle
 and dispatch of local fixture tools, see the [host smoke](host-smoke.mjs).
+
+Model request coverage includes stalled providers and late results after cancellation.
+[Model request tests](../src/index.test.ts)
 
 ## Provider evaluation
 

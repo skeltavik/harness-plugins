@@ -2,8 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import autoModeExtension, { __test } from "./index.ts";
+import { requestChatText, requestClassification, resolveActiveClassifier } from "./pi-models.ts";
 
 const tempDirs: string[] = [];
 
@@ -843,6 +845,59 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 		expect(resolved(["missing/model", "gateway/vendor/verifier", "session", "local/session-model"])).toEqual(["gateway/vendor/verifier", "local/session-model"]);
 		expect(resolved(["gateway/vendor/verifier"])).toEqual(["gateway/vendor/verifier"]);
 		expect(resolved(["missing/model"])).toEqual([]);
+	});
+});
+
+describe("model request deadlines", () => {
+	test("returns a timed-out chat attempt so the next model can answer", async () => {
+		const attempted: AbortSignal[] = [];
+		const reply = Promise.withResolvers<unknown>();
+		const ctx = {
+			sessionManager: {},
+			modelRegistry: {
+				streamSimple(model: { id: string }, _: unknown, { signal }: { signal: AbortSignal }) {
+					attempted.push(signal);
+					return { result: () => model.id === "stalled" ? reply.promise : Promise.resolve({
+						stopReason: "stop", content: [{ type: "text", text: "Review complete." }],
+					}) };
+				},
+			},
+		} as never;
+		const request = { systemPrompt: "Review", userText: "Local fixture", maxTokens: 10, timeoutMs: 10 };
+		expect(await Promise.race([
+			requestChatText(ctx, { provider: "fixture", id: "stalled" } as never, request),
+			delay(200, "Chat request still pending"),
+		])).toBeNull();
+		expect(attempted[0]?.aborted).toBe(true);
+		expect(await requestChatText(ctx, { provider: "fixture", id: "fallback" } as never, { ...request, timeoutMs: 200 })).toEqual({
+			text: "Review complete.", modelId: "fixture/fallback", complete: true,
+		});
+		reply.reject(new Error("Provider reported the original cancellation late"));
+	});
+
+	test("releases a stalled classifier availability lookup on abort", async () => {
+		const started = Promise.withResolvers<void>();
+		const ctx = { modelRegistry: { getAvailableOfType: () => {
+			started.resolve();
+			return new Promise<never>(() => {});
+		} } } as never;
+		const controller = new AbortController();
+		const result = resolveActiveClassifier(ctx, "auto", controller.signal);
+		await started.promise;
+		controller.abort(new Error("Availability deadline"));
+		await expect(Promise.race([result, setImmediate("Availability lookup still pending")])).rejects.toThrow("Availability deadline");
+	});
+
+	test("discards a classifier response after the request was cancelled", async () => {
+		const started = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<unknown>();
+		const ctx = { modelRegistry: { classify: () => { started.resolve(); return reply.promise; } } } as never;
+		const controller = new AbortController();
+		const result = requestClassification(ctx, { provider: "fixture", id: "judge" } as never, {} as never, controller.signal);
+		await started.promise;
+		controller.abort(new Error("Classification deadline"));
+		await expect(Promise.race([result, setImmediate("Classification still pending")])).rejects.toThrow("Classification deadline");
+		reply.resolve({ stopReason: "stop", answers: {} });
 	});
 });
 

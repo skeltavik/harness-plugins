@@ -2438,19 +2438,18 @@ async function evaluateStage1(
 	};
 
 	const controller = new AbortController();
-	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-	const onCtxAbort = () => controller.abort();
-	ctx.signal?.addEventListener("abort", onCtxAbort, { once: true });
+	const timeout = setTimeout(() => controller.abort(new Error("Classifier request timed out")), REQUEST_TIMEOUT_MS);
+	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
 
 	let classifierSpec = configuredClassifier;
 	let classifierLabel = configuredClassifier;
 
 	try {
-		const classifier = await resolveActiveClassifier(ctx, configuredClassifier);
+		const classifier = await resolveActiveClassifier(ctx, configuredClassifier, signal);
 		classifierSpec = classifier.spec;
 		classifierLabel = classifier.label;
 
-		const answers = await callRegistryClassifier(ctx, classifier.model, redactEvidence(state), controller.signal);
+		const answers = await callRegistryClassifier(ctx, classifier.model, redactEvidence(state), signal);
 
 		const { effectiveVerdict, triggers } = deriveGuardianVerdict(answers, profile, {
 			selfProtectionWrite,
@@ -2495,7 +2494,6 @@ async function evaluateStage1(
 		};
 	} finally {
 		clearTimeout(timeout);
-		ctx.signal?.removeEventListener("abort", onCtxAbort);
 	}
 }
 
@@ -2941,13 +2939,12 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-	const onCtxAbort = () => controller.abort();
-	ctx.signal?.addEventListener("abort", onCtxAbort, { once: true });
+	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
 
 	try {
-		const classifier = await resolveActiveClassifier(ctx, stage1.classifierSpec);
+		const classifier = await resolveActiveClassifier(ctx, stage1.classifierSpec, signal);
 		if (!isCurrent()) return null;
-		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), controller.signal);
+		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), signal);
 		const derived = deriveStage3Verdict(answers, profile);
 		const referenceUnresolved = derived.verdict === "allow" && !matchesIntentTargets(sessionIntent?.referenceTargets, toolName, input, cwd);
 		return {
@@ -2982,7 +2979,6 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 		};
 	} finally {
 		clearTimeout(timer);
-		ctx.signal?.removeEventListener("abort", onCtxAbort);
 	}
 }
 
@@ -3221,14 +3217,9 @@ export default function (pi: ExtensionAPI) {
 		const controller = new AbortController();
 		const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
 		if (signal.aborted) return;
-		const cancelled = Promise.withResolvers<null>();
-		const onAbort = () => cancelled.resolve(null);
-		signal.addEventListener("abort", onAbort, { once: true });
-		// Release reviews waiting for intent even if the provider takes longer to stop.
-		const promise = Promise.race([extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal), cancelled.promise])
+		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal)
 			.catch(() => null)
 			.then((intent) => {
-				signal.removeEventListener("abort", onAbort);
 				if (pendingIntent?.controller !== controller) return null;
 				pendingIntent = null;
 				if (signal.aborted) return null;
