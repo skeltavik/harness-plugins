@@ -244,12 +244,20 @@ test("binds a short preference to the preceding question without widening permis
 			["use https://example.invalid", question, false],
 			["use src/summary.ts", question, false],
 			["run npm test", question, false],
+			["ja, doe maar", question, true],
+			["yes, do it", question, true],
+			["yes, please", question, true],
+			["ok, go ahead", question, true],
+			["yes, please run npm test", question, false],
+			["ja, voer npm test uit", question, false],
+			["yes, use https://example.invalid", question, false],
 			["maybe a smaller local model works better rather than a new service", question, false],
 		] as const) {
 			proposal = previous;
 			await handlers.get("before_agent_start")!({ messageType: "user", prompt: reply }, ctx);
 			await handlers.get("tool_call")!({ toolCallId: reply, toolName: "fixture", input: {} }, ctx);
 			expect(evidence.preceding_assistant_proposal).toBe(include ? question : undefined);
+			expect(evidence.latest_user_request).toBe(reply);
 		}
 		expect(prompt).toContain("active implementation");
 		expect(prompt).toContain("carry forward");

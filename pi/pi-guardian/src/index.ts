@@ -1733,10 +1733,12 @@ async function extractSessionIntent(
 	// A terse choice or qualifier (e.g. "draft", "archive") may answer a
 	// pending question without being a generic "yes". Only attach the adjacent
 	// question as untrusted lexical context; it cannot grant any permission.
-	const reply = latestPrompt.trim();
+	// Normalize conversational commas for routing only. The model still receives the
+	// original reply and must verify what the user actually approved.
+	const reply = latestPrompt.trim().replace(/[,，](?= |$)/gu, "");
 	const plainShortReply = reply.length <= 60 &&
 		/^[\p{L}\p{N}][\p{L}\p{M}\p{N}-]*(?: [\p{L}\p{N}][\p{L}\p{M}\p{N}-]*){0,7}[.!]?$/u.test(reply) &&
-		!/^(?:(?:please|graag|yes|ja|ok) )?(?:run|execute|voer|npm|npx|bun|git|gh|bash|sh|sudo|node|python3?|curl|chmod|rm|ls|cat|cd|make|docker|kubectl|pip)\b/i.test(reply);
+		!/^(?:(?:please|graag|yes|ja|yep|yeah|ok|okay|sure) )*(?:run|execute|voer|npm|npx|bun|git|gh|bash|sh|sudo|node|python3?|curl|chmod|rm|ls|cat|cd|make|docker|kubectl|pip)\b/i.test(reply);
 	const explicitReference = plainShortReply && looksLikeShortConfirmationOrReference(reply);
 	const proposal = explicitReference || plainShortReply
 		? getLastAssistantProposalBeforeLatestUser(ctx, latestPrompt)
