@@ -38,11 +38,11 @@ describe("fast-path & path safety", () => {
 		expect(__test.checkFastPath("read", { path: "/home/user/.pi/agent/mcp.json" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("read", { path: ".env.production" }, cwd, "balanced")).toBeNull();
 
-		// Read vs Write split: non-secret Pi config & extension source files can be READ without false credential alerts,
-		// while MODIFYING them remains strictly gated.
-		expect(__test.checkFastPath("read", { path: "/home/user/.pi/agent/settings.json" }, cwd, "balanced")).toBe("skip");
-		expect(__test.checkFastPath("read", { path: "/home/user/.pi/agent/auto-mode.json" }, cwd, "balanced")).toBe("skip");
-		expect(__test.checkFastPath("read", { path: "/home/user/.pi/agent/extensions/nerd-footer.ts" }, cwd, "balanced")).toBe("skip");
+		// Non-secret Pi settings are not credentials, but reads outside this workspace need review.
+		for (const path of ["/home/user/.pi/agent/settings.json", "/home/user/.pi/agent/auto-mode.json",
+			"/home/user/.pi/agent/extensions/nerd-footer.ts"]) {
+			expect(__test.checkFastPath("read", { path }, cwd, "balanced")).toBeNull();
+		}
 		expect(__test.isReadSensitivePath("/home/user/.pi/agent/settings.json", cwd)).toBe(false);
 		expect(__test.isWriteSensitivePath("/home/user/.pi/agent/settings.json", cwd)).toBe(true);
 		expect(__test.isSelfProtectionWriteTarget("edit", { path: "/home/user/.pi/agent/extensions/auto-mode.ts" }, cwd)).toBe(true);
@@ -85,6 +85,22 @@ describe("fast-path & path safety", () => {
 		expect(__test.checkFastPath("edit", { path: "/tmp/pi-cache-test.mjs" }, cwd, "balanced")).toBe("fast_path");
 		expect(__test.checkFastPath("edit", { path: "/tmp/pi-cache-test.mjs" }, cwd, "strict")).toBeNull();
 		expect(__test.checkFastPath("write", { path: "/tmp/.env" }, cwd, "balanced")).toBeNull();
+	});
+
+	test("keeps ordinary external reads on the reviewed path", () => {
+		const cwd = makeTempDir();
+		const elsewhere = makeTempDir();
+		const local = join(cwd, "project.md");
+		const external = join(elsewhere, "notes.md");
+		writeFileSync(local, "Local sample");
+		writeFileSync(external, "External sample");
+		symlinkSync(external, join(cwd, "outside.md"));
+		for (const profile of ["strict", "balanced", "relaxed"] as const) {
+			expect(__test.checkFastPath("read", { path: local }, cwd, profile)).toBe("skip");
+			for (const path of [external, "outside.md", "unresolved.md"]) {
+				expect(__test.checkFastPath("read", { path }, cwd, profile)).toBeNull();
+			}
+		}
 	});
 
 	test("detects symlink escapes outside the workspace", () => {
@@ -1293,11 +1309,37 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 	});
 });
 
+test("redacts structured credential fields before forwarding without altering ordinary data", () => {
+	const input = { count: 2, records: [{ status: "ok", accessToken: "fixture-value" }, { password: "example" }] };
+	const content = [{ type: "text" as const, text: JSON.stringify(input) }];
+	const out = __test.scrubToolResultEvent({ type: "tool_result", toolCallId: "structured",
+		toolName: "fixture_lookup", content, structuredContent: input }, []);
+	expect(out.result?.content?.[0]?.type).toBe("text");
+	expect(JSON.stringify(out.result?.content)).not.toContain("fixture-value");
+	expect(JSON.stringify(out.result?.content)).not.toContain("example");
+	expect(out.result?.structuredContent).toEqual({ count: 2, records: [
+		{ status: "ok", accessToken: "<redacted>" }, { password: "<redacted>" },
+	] });
+	expect(input.records[0]?.accessToken).toBe("fixture-value");
+});
+
+test("exact redaction does not scan text it just inserted", () => {
+	const out = __test.scrubToolResultEvent({
+		type: "tool_result", toolCallId: "structured-markers", toolName: "fixture_lookup",
+		content: [{ type: "text", text: "Sample A" }],
+		structuredContent: { password: ["A", "structured-result"], state: "ok" },
+	}, []);
+	const block = out.result?.content?.[0];
+	expect(block?.type).toBe("text");
+	if (block?.type === "text") expect(block.text).toBe("Sample <redacted:structured-result>");
+	expect(out.result?.structuredContent).toEqual({ password: "<redacted>", state: "ok" });
+});
+
 describe("bounded in-turn write approvals", () => {
 	async function fixture(run: (f: {
 		root: string; agent: string; workspace: string; extension: string;
 		fire: (name: string, event: unknown) => Promise<unknown>;
-		call: (path: string, toolName?: string) => Promise<unknown>;
+		call: (path: string, toolName?: string, payload?: Record<string, unknown>) => Promise<unknown>;
 		classifyWrite: (path: string) => Promise<{ verdict: string | undefined; first: string }>;
 		options: string[][]; stage1: any[]; stage2: any[]; questions: any[];
 		mode: { choice: "scope" | "block" | "once"; risk: string; category: string; injection: number;
@@ -1360,9 +1402,11 @@ describe("bounded in-turn write approvals", () => {
 		};
 		let i = 0;
 		const fire = async (name: string, event: unknown) => handlers.get(name)!(event, ctx);
-		const call = async (path: string, toolName = "write") => {
+		const call = async (path: string, toolName = "write", payload?: Record<string, unknown>) => {
 			currentTool = { id: String(++i), name: toolName, type: "toolCall" };
-			return fire("tool_call", { toolName, toolCallId: currentTool.id, input: { path, content: 'const prompt = "Summarize this document.";'} });
+			const sample = 'const prompt = "Summarize this document.";';
+			const fields = payload ?? (toolName === "edit" ? { edits: [{ oldText: "old", newText: sample }] } : { content: sample });
+			return fire("tool_call", { toolName, toolCallId: currentTool.id, input: { path, ...fields } });
 		};
 		try {
 			await fire("before_agent_start", { messageType: "user", prompt: "Update the sample extension." });
@@ -1470,6 +1514,35 @@ describe("bounded in-turn write approvals", () => {
 					await fire("before_agent_start", { messageType: "user", prompt: "Resume work on the fixture" });
 				await acquire();
 			}
+		});
+	});
+
+	test("requires individual review when the complete change does not fit the classifier input", async () => {
+		await fixture(async ({ extension, call, options, mode, stage1 }) => {
+			const file = join(extension, "index.ts");
+			const change = { oldText: "old", newText: "new" };
+			mode.choice = "scope";
+			expect(await call(file)).toBeUndefined();
+			mode.choice = "block";
+			mode.authorization = "high";
+			for (const [tool, payload] of [
+				["write", { content: "a".repeat(1501) }],
+				["edit", { edits: Array.from({ length: 5 }, () => change) }],
+				["edit", { edits: [{ ...change, newText: "b".repeat(401) }] }],
+			] as const) {
+				expect(await call(file, tool, payload)).toMatchObject({ block: true });
+				expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");
+				expect(options.at(-1)?.some(s => s.endsWith(" this turn"))).toBe(false);
+			}
+			expect(await call(file, "write", { content: "c".repeat(1500) })).toBeUndefined();
+		});
+	});
+
+	test("does not offer a directory grant for a partially inspected write", async () => {
+		await fixture(async ({ extension, call, options, mode }) => {
+			mode.choice = "scope";
+			expect(await call(join(extension, "index.ts"), "write", { content: "a".repeat(1501) })).toMatchObject({ block: true });
+			expect(options.at(-1)?.some(s => s.endsWith(" this turn"))).toBe(false);
 		});
 	});
 

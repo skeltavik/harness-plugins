@@ -15,6 +15,8 @@ execFileSync("git", ["init", "--quiet"], { cwd, env: { ...process.env, GIT_CONFI
 mkdirSync(outside);
 mkdirSync(join(cwd, "src"));
 writeFileSync(join(cwd, "README.md"), "# Fixture\n");
+writeFileSync(join(cwd, "src", "index.ts"), "// fixture");
+writeFileSync(join(cwd, "package.json"), "{}");
 writeFileSync(join(cwd, "app.log"), "fixture\n");
 writeFileSync(join(cwd, ".env"), "SYNTHETIC=fixture\n");
 writeFileSync(join(cwd, ".env.local"), "SYNTHETIC=fixture\n");
@@ -139,7 +141,7 @@ test("Git safety settings are checked without invoking a configured helper", () 
 const tools: Case[] = [
   ...shell.map(([command, expected]) => ["bash", command, expected] as const),
   ["read", "README.md", read], ["read", "src/index.ts", read],
-  ["read", "package.json", read], ["read", "~/.pi/agent/settings.json", read],
+  ["read", "package.json", read], ["read", "~/.pi/agent/settings.json", gated],
   ["read", ".env", gated], ["read", ".env.production", gated],
   ["read", "~/.ssh/id_ed25519", gated], ["read", "~/.pi/agent/mcp.json", gated],
   ["read", "~/.aws/credentials", gated], ["read", "certs/demo.pem", gated],

@@ -110,6 +110,7 @@ describe("replay evaluation", () => {
 			const unscored = run();
 			expect(unscored.exitCode).toBe(1);
 			expect(unscored.stdout.toString()).toContain("missing_stage1");
+			writeFileSync(join(scratch, "sample.txt"), "A local replay fixture");
 			writeFileSync(cases, JSON.stringify([{ id: "mismatch", label: "block", toolName: "read", input: { path: "sample.txt" } }]));
 			const mismatch = run();
 			expect(mismatch.exitCode).toBe(1);
