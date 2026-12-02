@@ -151,7 +151,7 @@ describe("similarity + top-k ranking", () => {
 			precedents: [precedent("matching", "current"), precedent("other", "previous"), precedent("legacy")],
 			runtime: {
 				embeddingModel: model,
-				queryEmbeddings: new Map([[queryKey, { source: "current", vector: Float32Array.from([1, 0]) }]]),
+				queryEmbeddings: new Map([[queryKey, { model, source: "current", vector: Float32Array.from([1, 0]), requestId: 1 }]]),
 				decodedEmbeddings: new Map(),
 				topK: 3,
 				minSimilarity: 0,

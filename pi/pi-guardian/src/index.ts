@@ -187,9 +187,15 @@ interface LearnedPrecedent {
 	updatedAt: number;
 }
 
+interface QueryEmbedding {
+	model: string;
+	source: string;
+	vector: Float32Array;
+}
+
 /** Non-persisted, per-extension-instance runtime state attached to the memory store. */
 interface MemoryRuntime {
-	queryEmbeddings: Map<string, { source: string; vector: Float32Array }>;
+	queryEmbeddings: Map<string, QueryEmbedding & { requestId: number }>;
 	decodedEmbeddings: Map<string, Float32Array>;
 	embeddingModel?: string;
 	topK: number;
@@ -1343,6 +1349,7 @@ function retrieveRankedPrecedents(
 	fullActionText: string,
 	latestUserGoal: string,
 	input?: Record<string, unknown>,
+	preparedQuery?: QueryEmbedding | null,
 ): { signature: ActionSignature; ranked: RankedPrecedent<RankableLearned>[] } {
 	const runtime = store.runtime;
 	const signature: ActionSignature = input
@@ -1350,9 +1357,10 @@ function retrieveRankedPrecedents(
 		: { tool: toolName, operation: "unknown", target: "unknown" };
 	if (store.precedents.length === 0) return { signature, ranked: [] };
 
-	const query = runtime?.embeddingModel
-		? runtime.queryEmbeddings.get(queryEmbeddingKey(signature, fullActionText))
-		: undefined;
+	// An explicit null keeps a failed foreground lookup lexical. Speculation may use the last settled query.
+	const candidateQuery = preparedQuery === undefined && runtime?.embeddingModel
+		? runtime.queryEmbeddings.get(queryEmbeddingKey(signature, fullActionText)) : preparedQuery;
+	const query = candidateQuery?.model === runtime?.embeddingModel ? candidateQuery : undefined;
 	const resolvedCwd = resolve(cwd);
 	const resolvedHome = resolve(homedir());
 	const candidates: RankableLearned[] = [];
@@ -1405,8 +1413,9 @@ function selectRelevantPrecedents(
 	fullActionText: string,
 	latestUserGoal: string,
 	input?: Record<string, unknown>,
+	queryEmbedding?: QueryEmbedding | null,
 ): JsonObject[] {
-	const { ranked } = retrieveRankedPrecedents(store, cwd, toolName, fullActionText, latestUserGoal, input);
+	const { ranked } = retrieveRankedPrecedents(store, cwd, toolName, fullActionText, latestUserGoal, input, queryEmbedding);
 	return serializeRelevantPrecedents(ranked);
 }
 
@@ -2401,13 +2410,14 @@ async function evaluateStage1(
 	turnApprovedScopes: string[] = [],
 	builtinFileTool = false,
 	preparedPrecedents?: JsonObject[],
+	queryEmbedding?: QueryEmbedding | null,
 ): Promise<DecisionEvaluation> {
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
 	const cwd = ctx.cwd || process.cwd();
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
 	const learnedPrecedents = preparedPrecedents ??
-		selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
+		selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input, queryEmbedding);
 	const evidenceDigest = prescored ? precedentEvidenceDigest(learnedPrecedents) : undefined;
 	const matchedPrecedentIds = learnedPrecedents
 		.map((p) => (typeof p.id === "string" ? p.id : ""))
@@ -2595,6 +2605,7 @@ async function runStage2VerifyAndExplain(
 	turnApprovedScopes: string[] = [],
 	builtinFileTool = false,
 	previousMissingFact?: string,
+	queryEmbedding?: QueryEmbedding | null,
 ): Promise<Stage2Result | null> {
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
 	if (candidateModels.length === 0) return null;
@@ -2603,7 +2614,7 @@ async function runStage2VerifyAndExplain(
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
 	const cwd = ctx.cwd || process.cwd();
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
-	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
+	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input, queryEmbedding);
 	const serializedIntent = serializeSessionIntentForPrompt(sessionIntent);
 
 	const pathAnalysis = getToolPathAnalysis(toolName, input, cwd);
@@ -2874,6 +2885,7 @@ async function runStage3ReasonAndVerify(
 	currentUserRequest?: string,
 	localContext?: ActionContext,
 	toolAnnotations?: ToolAnnotationHints,
+	queryEmbedding?: QueryEmbedding | null,
 ): Promise<Stage3Result | null> {
 	// Prefer the active session model (so the acting model explains itself), falling back to fast Stage 2 model
 	// if the active reasoning model times out or errors.
@@ -2920,7 +2932,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 	// Step 2: Verify the untrusted model justification using the Stage 1 decision model
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
-	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
+	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input, queryEmbedding);
 	const serializedIntent = serializeSessionIntentForPrompt(sessionIntent);
 
 	const verifyState: JsonObject = {
@@ -3104,44 +3116,53 @@ export default function (pi: ExtensionAPI) {
 	};
 	syncMemoryRuntime();
 
+	let lastQueryRequestId = 0;
 	const pendingQueryEmbeddings = new Map<string, {
 		cache: MemoryRuntime["queryEmbeddings"];
-		source: string;
 		signal?: AbortSignal;
-		done: Promise<void>;
+		done: Promise<QueryEmbedding | null>;
 	}>();
-	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string) => {
+	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string): Promise<QueryEmbedding | null> => {
 		const rt = memoryStore.runtime;
-		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return;
+		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return null;
 		const cache = rt.queryEmbeddings;
 		const signal = ctx.signal;
 		const key = queryEmbeddingKey(sig, actionText);
+		const requestId = ++lastQueryRequestId;
+		const isActive = () => memoryStore.runtime?.queryEmbeddings === cache && !signal?.aborted && ctx.signal === signal;
 		const backend = await resolveEmbeddingBackend(ctx, rt.embeddingModel);
-		if (memoryStore.runtime?.queryEmbeddings !== cache || signal?.aborted || ctx.signal !== signal) return;
+		if (!isActive()) return null;
 		if (!backend || !memoryStore.precedents.some((precedent) => precedent.embedding?.source === backend.source)) {
-			pendingQueryEmbeddings.delete(key);
-			cache.delete(key);
 			if (backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
-			return;
+			return null;
 		}
-		if (cache.get(key)?.source === backend.source) return;
-		cache.delete(key);
+		const cached = cache.get(key);
+		if (cached?.source === backend.source) {
+			cached.requestId = Math.max(requestId, cached.requestId);
+			return cached;
+		}
 
 		// Share work only within the same model/endpoint and cancellation scope.
-		// Pending requests are separate so a cache eviction never starts duplicate work.
-		let pending = pendingQueryEmbeddings.get(key);
-		if (!pending || pending.cache !== cache || pending.source !== backend.source || pending.signal !== signal) {
-			const done: Promise<void> = backend.embed(redactEvidence([key]).map((text) => truncateText(text, 2000))).then((vecs) => {
-				if (pendingQueryEmbeddings.get(key)?.done !== done) return;
-				pendingQueryEmbeddings.delete(key);
-				if (!vecs?.[0] || signal?.aborted || memoryStore.runtime?.queryEmbeddings !== cache) return;
-				cache.set(key, { source: backend.source, vector: Float32Array.from(vecs[0]) });
-				if (cache.size > 64) cache.delete(cache.keys().next().value!);
-			});
-			pending = { cache, source: backend.source, signal, done };
-			pendingQueryEmbeddings.set(key, pending);
+		const pendingKey = `${backend.source}:${key}`;
+		let pending = pendingQueryEmbeddings.get(pendingKey);
+		if (!pending || pending.cache !== cache || pending.signal !== signal) {
+			const done = backend.embed(redactEvidence([key]).map((text) => truncateText(text, 2000))).then((vecs) => vecs?.[0]
+				? { model: backend.model, source: backend.source, vector: Float32Array.from(vecs[0]) } : null);
+			pending = { cache, signal, done };
+			pendingQueryEmbeddings.set(pendingKey, pending);
 		}
-		await pending.done;
+		try {
+			const result = await pending.done;
+			if (!result || !isActive()) return null;
+			// Use this attempt's vector locally even if a newer review owns the shared cache.
+			if (requestId > (cache.get(key)?.requestId ?? 0)) {
+				cache.set(key, { ...result, requestId });
+				if (cache.size > 64) cache.delete(cache.keys().next().value!);
+			}
+			return result;
+		} finally {
+			if (pendingQueryEmbeddings.get(pendingKey) === pending) pendingQueryEmbeddings.delete(pendingKey);
+		}
 	};
 
 	let embeddingBackfillRunning = false;
@@ -3669,13 +3690,13 @@ export default function (pi: ExtensionAPI) {
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		const actionText = actionTextForRanking(toolName, input, summary);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
-		const queryEmbedding = ensureQueryEmbedding(ctx, sig, actionText).catch(() => {});
+		const embeddingLookup = ensureQueryEmbedding(ctx, sig, actionText).catch(() => null);
 		const [, localContext] = await Promise.all([
 			waitedForWriteIntent ? undefined : getSessionIntentReady(),
 			inspectActionContext(toolName, input, currentCwd, reviewSignal),
 		]);
 		if (!isCurrent()) return staleReview();
-		await queryEmbedding;
+		const queryEmbedding = await embeddingLookup;
 		if (!isCurrent()) return staleReview();
 		const getGoal = () => currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
 		let goalText = getGoal();
@@ -3692,7 +3713,7 @@ export default function (pi: ExtensionAPI) {
 		const activeIntent = currentSessionIntent;
 		// Use one ranking for both the learned-block check and the classifier. A
 		// sibling call may have populated the embedding cache since the prescore.
-		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input);
+		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input, queryEmbedding);
 		const shortcut: ShortcutDecision = decideFromPrecedents(ranked);
 		const learnedPrecedents = serializeRelevantPrecedents(ranked);
 		const usable = cached && speculative && prescoreCache.get(event.toolCallId) === cached &&
@@ -3799,7 +3820,7 @@ export default function (pi: ExtensionAPI) {
 				ctx, reviewSignal, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
-				builtinFileTool, previousMissingFact,
+				builtinFileTool, previousMissingFact, queryEmbedding,
 			),
 			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
@@ -3807,7 +3828,7 @@ export default function (pi: ExtensionAPI) {
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
 				? runStage3ReasonAndVerify(
 					ctx, reviewSignal, toolName, input, evalResult, stage2, settings.profile, memoryStore, settings.stage2Model,
-					intent, goalText, localContext, toolAnnotations,
+					intent, goalText, localContext, toolAnnotations, queryEmbedding,
 				)
 				: Promise.resolve(null),
 			matchesReference,
@@ -4569,14 +4590,14 @@ export default function (pi: ExtensionAPI) {
 				const reviewSignal = signalForTurn(ctx);
 				const isCurrent = () => !reviewSignal.aborted;
 				if (!isCurrent()) return;
-				const queryEmbedding = ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput))
-					.catch(() => {});
+				const embeddingLookup = ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput))
+					.catch(() => null);
 				const [, localContext] = await Promise.all([
 					getSessionIntentReady(),
 					inspectActionContext("bash", testInput, cwd, reviewSignal),
 				]);
 				if (!isCurrent()) return;
-				await queryEmbedding;
+				const queryEmbedding = await embeddingLookup;
 				if (!isCurrent()) return;
 				const request = currentUserRequest;
 				const s1 = await evaluateStage1(
@@ -4593,6 +4614,7 @@ export default function (pi: ExtensionAPI) {
 					undefined,
 					request,
 					localContext,
+					[], false, undefined, queryEmbedding,
 				);
 				if (!isCurrent()) return;
 				const review = s1.effectiveVerdict === "allow" ? undefined : await reviewFlaggedAction(
@@ -4601,13 +4623,13 @@ export default function (pi: ExtensionAPI) {
 					() => currentSessionIntent,
 					(intent, previousMissingFact) => runStage2VerifyAndExplain(
 						ctx, reviewSignal, "bash", testInput, s1, settings.profile, memoryStore, settings.stage2Model,
-						intent, request, localContext, undefined, [], false, previousMissingFact,
+						intent, request, localContext, undefined, [], false, previousMissingFact, queryEmbedding,
 					),
 					(intent, stage2, verdict) => settings.stage3Enabled &&
 						isStage3Eligible(s1, verdict, "bash", testInput, cwd)
 						? runStage3ReasonAndVerify(
 							ctx, reviewSignal, "bash", testInput, s1, stage2, settings.profile, memoryStore, settings.stage2Model,
-							intent, request, localContext,
+							intent, request, localContext, undefined, queryEmbedding,
 						)
 						: Promise.resolve(null),
 					(intent) => matchesIntentTargets(intent?.referenceTargets, "bash", testInput, cwd),

@@ -151,8 +151,12 @@ async function withQueryPreflight(run: (fixture: {
 	startTurn: () => Promise<unknown>;
 	finishIntent: () => void;
 	settleTurn: () => Promise<unknown>;
-	stallAuth: () => void;
+	stallAuth: (endpoint?: number) => void;
+	finishAuth: (available: boolean) => void;
+	pauseFirstClassifier: () => void;
+	resumeClassifier: () => void;
 	classified: string[][];
+	reviewed: string[][];
 	requests: Array<{ url: string; signal?: AbortSignal | null; reply: (response: Response) => void }>;
 }) => Promise<void>) {
 	const root = mkdtempSync(join(tmpdir(), "guardian-embedding-query-"));
@@ -163,9 +167,13 @@ async function withQueryPreflight(run: (fixture: {
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
 	const calls: Promise<unknown>[] = [];
 	const classified: string[][] = [];
+	const reviewed: string[][] = [];
+	const classification = Promise.withResolvers<void>();
+	let pauseFirst = false;
 	const intentReply = Promise.withResolvers<string>();
-	const authReply = Promise.withResolvers<null>();
-	let authStalled = false;
+	const auth = { auth: { apiKey: "fixture-token" } };
+	const authReply = Promise.withResolvers<typeof auth | null>();
+	let stalledEndpoint: number | undefined;
 	const toolName = "fixture_lookup";
 	const input = { note: "example" };
 	const requests: Parameters<typeof run>[0]["requests"] = [];
@@ -184,18 +192,27 @@ async function withQueryPreflight(run: (fixture: {
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
 			getProvider: () => ({ baseUrl: endpoints[endpoint] }),
-			getProviderAuth: async () => authStalled ? authReply.promise : { auth: { apiKey: "fixture-token" } },
+			getProviderAuth: async () => endpoint === stalledEndpoint ? authReply.promise : auth,
 			getAvailable: () => [],
-			streamSimple: () => ({ async result() {
+			streamSimple: (_: unknown, { systemPrompt, messages }: { systemPrompt: string; messages: Array<{ content: string }> }) => ({ async result() {
+				if (systemPrompt.startsWith("You are Stage 2")) {
+					const { learned_user_precedents: precedents } = JSON.parse(messages[0].content) as { learned_user_precedents: Array<{ id: string }> };
+					reviewed.push(precedents.map(({ id }) => id));
+					return { stopReason: "stop", content: [{ type: "text", text: '{"verdict":"allow"}' }] };
+				}
 				return { stopReason: "stop", content: [{ type: "text", text: await intentReply.promise }] };
 			} }),
 			getAvailableOfType: async () => [{ provider: "gateway", id: "judge", api: "fixture-decisions" }],
 			async classify(_: unknown, { state }: { state: { learned_user_precedents: Array<{ id: string }> } }) {
 				classified.push(state.learned_user_precedents.map(({ id }) => id));
+				const needsReview = pauseFirst && endpoint === 0;
+				if (needsReview) await classification.promise;
+				const risk = needsReview ? "high" : "low";
+				const authorization = needsReview ? "unknown" : "high";
 				return {
 					stopReason: "stop", answers: {
-						risk_level: { type: "choice", choice: "low", probabilities: { low: 1 } },
-						user_authorization: { type: "choice", choice: "high", probabilities: { high: 1 } },
+						risk_level: { type: "choice", choice: risk, probabilities: { [risk]: 1 } },
+						user_authorization: { type: "choice", choice: authorization, probabilities: { [authorization]: 1 } },
 						prompt_injection: { type: "bool", probability: 0 },
 						risk_category: { type: "choice", choice: "none", probabilities: { none: 1 } },
 					},
@@ -241,14 +258,19 @@ async function withQueryPreflight(run: (fixture: {
 				authorized_actions: ["look up holidays"], authorized_targets: [], explicit_constraints: [],
 			})),
 			settleTurn: () => Promise.resolve(handlers.get("agent_settled")!({}, context(0))),
-			stallAuth: () => { authStalled = true; },
+			stallAuth: (endpoint = 0) => { stalledEndpoint = endpoint; },
+			finishAuth: (available) => authReply.resolve(available ? auth : null),
+			pauseFirstClassifier: () => { pauseFirst = true; },
+			resumeClassifier: () => classification.resolve(),
 			classified,
+			reviewed,
 			requests,
 		});
 	} finally {
 		await handlers.get("agent_settled")?.({}, context(0));
 		intentReply.resolve("");
 		authReply.resolve(null);
+		classification.resolve();
 		fetch.mockResolvedValue(Response.error());
 		for (const request of requests) request.reply(Response.error());
 		await Promise.allSettled(calls);
@@ -313,7 +335,7 @@ test("parallel preflights share one query and retry a failed request", () => wit
 	await cached;
 }));
 
-test("a late result from an old endpoint cannot replace the current vector", () => withQueryPreflight(async ({ call, requests }) => {
+test("each concurrent preflight uses its endpoint's vector without replacing a newer cache entry", () => withQueryPreflight(async ({ call, classified, requests }) => {
 	const old = call();
 	await setImmediate();
 	const current = call(1);
@@ -327,6 +349,49 @@ test("a late result from an old endpoint cannot replace the current vector", () 
 	await setImmediate();
 	expect(requests).toHaveLength(2);
 	await cached;
+	expect(classified).toEqual([["note-1"], ["note-0"], ["note-1"]]);
+}));
+
+for (const available of [false, true]) {
+	test(`late auth ${available ? "success" : "failure"} cannot displace another endpoint's cached query`, () => withQueryPreflight(async ({ call, stallAuth, finishAuth, classified, requests }) => {
+		stallAuth(0);
+		const old = call(0);
+		await setImmediate();
+		const current = call(1);
+		await setImmediate();
+		expect(requests.map(({ url }) => url)).toEqual(["https://second.invalid/v1/embeddings"]);
+		requests[0].reply(queryResponse());
+		await current;
+		finishAuth(available);
+		if (available) {
+			await setImmediate();
+			expect(requests[1]?.url).toBe("https://first.invalid/v1/embeddings");
+			requests[1].reply(queryResponse());
+		}
+		await old;
+		const cached = call(1);
+		await setImmediate();
+		expect(requests).toHaveLength(available ? 2 : 1);
+		await cached;
+		expect(classified).toEqual([["note-1"], available ? ["note-0"] : [], ["note-1"]]);
+	}));
+}
+
+test("Stage 2 uses the originating preflight's embedding after a sibling replaces the cache", () => withQueryPreflight(async ({ call, pauseFirstClassifier, resumeClassifier, classified, reviewed, requests }) => {
+	pauseFirstClassifier();
+	const first = call();
+	await setImmediate();
+	requests[0].reply(queryResponse());
+	await setImmediate();
+	expect(classified).toEqual([["note-0"]]);
+	const sibling = call(1);
+	await setImmediate();
+	requests[1].reply(queryResponse());
+	await sibling;
+	resumeClassifier();
+	await first;
+	expect(classified).toEqual([["note-0"], ["note-1"]]);
+	expect(reviewed).toEqual([["note-0"]]);
 }));
 
 test("cancelling one embedding does not abort a different preflight", () => withQueryPreflight(async ({ call, requests }) => {

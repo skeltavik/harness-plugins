@@ -64,6 +64,8 @@ Embedding coverage checks that lookup overlaps pending intent and that a superse
 review waiting for intent exits while its embedding is still pending. Provider auth
 has a 2.5-second deadline. Each HTTP batch has a separate 2.5-second deadline that
 includes reading the response body. A deadline leaves lexical similarity available.
+Concurrent reviews retain the embedding from their own endpoint across review stages.
+Late authentication results leave the newer shared cache entry intact.
 [Embedding tests](../src/embeddings.test.ts)
 
 ## Provider evaluation
