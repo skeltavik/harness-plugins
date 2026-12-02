@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveLegacyCopilotAuth } from "./legacy-copilot-embeddings.ts";
+import { withProviderDeadline } from "./provider-request.ts";
 
 const EMBEDDING_TIMEOUT_MS = 2_500;
 
@@ -18,11 +19,10 @@ export async function resolveEmbeddingBackend(ctx: ExtensionContext, model: stri
 	const separator = model.indexOf("/");
 	const modelId = model.slice(separator + 1);
 	if (!modelId) return null;
-	if (ctx.signal?.aborted) return null;
 	try {
-		const auth = separator < 0
-			? await resolveLegacyCopilotAuth(ctx)
-			: await resolveEmbeddingAuth(ctx, model.slice(0, separator));
+		const auth = await withProviderDeadline(EMBEDDING_TIMEOUT_MS, [ctx.signal], async (signal) => separator < 0
+			? resolveLegacyCopilotAuth(ctx, signal)
+			: resolveEmbeddingAuth(ctx, model.slice(0, separator)));
 		if (!auth || ctx.signal?.aborted) return null;
 		const endpoint = new URL(auth.baseUrl);
 		if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") return null;
@@ -39,18 +39,21 @@ async function requestEmbeddings(
 	endpoint: URL, headers: HeadersInit, model: string, redactedTexts: string[], signal?: AbortSignal,
 ): Promise<number[][] | null> {
 	if (redactedTexts.length === 0) return [];
-	if (signal?.aborted) return null;
-	const timeout = AbortSignal.timeout(EMBEDDING_TIMEOUT_MS);
 	try {
-		const res = await fetch(endpoint, {
-			method: "POST",
-			redirect: "error",
-			headers,
-			body: JSON.stringify({ model, input: redactedTexts }),
-			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+		return await withProviderDeadline(EMBEDDING_TIMEOUT_MS, [signal], async (requestSignal) => {
+			const res = await fetch(endpoint, {
+				method: "POST",
+				redirect: "error",
+				headers,
+				body: JSON.stringify({ model, input: redactedTexts }),
+				signal: requestSignal,
+			});
+			requestSignal.throwIfAborted();
+			if (!res.ok) return null;
+			const payload: unknown = await res.json();
+			requestSignal.throwIfAborted();
+			return decodeEmbeddingBatch(payload, redactedTexts.length);
 		});
-		if (!res.ok) return null;
-		return decodeEmbeddingBatch(await res.json(), redactedTexts.length);
 	} catch {
 		return null;
 	}

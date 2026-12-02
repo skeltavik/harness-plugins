@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveEmbeddingBackend } from "./embeddings.ts";
 import guardian from "./index.ts";
@@ -73,6 +73,28 @@ test("unavailable providers and canceled turns do not send embedding requests", 
 	}
 });
 
+test("an embedding request stops waiting for a stalled response body on abort", async () => {
+	const controller = new AbortController();
+	const started = Promise.withResolvers<void>();
+	const body = Promise.withResolvers<unknown>();
+	const response = Response.json(null);
+	spyOn(response, "json").mockImplementation(() => {
+		started.resolve();
+		return body.promise;
+	});
+	const fetch = spyOn(globalThis, "fetch").mockResolvedValue(response);
+	try {
+		const result = fetchEmbeddings({ ...ctx, signal: controller.signal }, "gateway/model", ["fixture"]);
+		await started.promise;
+		controller.abort();
+		expect(await Promise.race([result, setImmediate("embedding body still pending")])).toBeNull();
+		expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+	} finally {
+		body.resolve({ data: [{ embedding: [1] }] });
+		fetch.mockRestore();
+	}
+});
+
 test("legacy unqualified models still use the Copilot adapter", async () => {
 	const legacy = {
 		modelRegistry: {
@@ -129,6 +151,7 @@ async function withQueryPreflight(run: (fixture: {
 	startTurn: () => Promise<unknown>;
 	finishIntent: () => void;
 	settleTurn: () => Promise<unknown>;
+	stallAuth: () => void;
 	classified: string[][];
 	requests: Array<{ url: string; signal?: AbortSignal | null; reply: (response: Response) => void }>;
 }) => Promise<void>) {
@@ -141,6 +164,8 @@ async function withQueryPreflight(run: (fixture: {
 	const calls: Promise<unknown>[] = [];
 	const classified: string[][] = [];
 	const intentReply = Promise.withResolvers<string>();
+	const authReply = Promise.withResolvers<null>();
+	let authStalled = false;
 	const toolName = "fixture_lookup";
 	const input = { note: "example" };
 	const requests: Parameters<typeof run>[0]["requests"] = [];
@@ -159,7 +184,7 @@ async function withQueryPreflight(run: (fixture: {
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
 			getProvider: () => ({ baseUrl: endpoints[endpoint] }),
-			getProviderAuth: async () => ({ auth: { apiKey: "fixture-token" } }),
+			getProviderAuth: async () => authStalled ? authReply.promise : { auth: { apiKey: "fixture-token" } },
 			getAvailable: () => [],
 			streamSimple: () => ({ async result() {
 				return { stopReason: "stop", content: [{ type: "text", text: await intentReply.promise }] };
@@ -216,12 +241,14 @@ async function withQueryPreflight(run: (fixture: {
 				authorized_actions: ["look up holidays"], authorized_targets: [], explicit_constraints: [],
 			})),
 			settleTurn: () => Promise.resolve(handlers.get("agent_settled")!({}, context(0))),
+			stallAuth: () => { authStalled = true; },
 			classified,
 			requests,
 		});
 	} finally {
 		await handlers.get("agent_settled")?.({}, context(0));
 		intentReply.resolve("");
+		authReply.resolve(null);
 		fetch.mockResolvedValue(Response.error());
 		for (const request of requests) request.reply(Response.error());
 		await Promise.allSettled(calls);
@@ -234,6 +261,16 @@ async function withQueryPreflight(run: (fixture: {
 }
 
 const queryResponse = () => Response.json({ data: [{ embedding: [1, 0] }] });
+
+test("preflight resumes with lexical similarity when provider auth stalls", () => withQueryPreflight(async ({ call, stallAuth, classified, requests }) => {
+	stallAuth();
+	const review = call();
+	await setImmediate();
+	expect(classified).toEqual([]);
+	expect(await Promise.race([review, delay(3_200, "preflight still pending")])).toBeUndefined();
+	expect(requests).toEqual([]);
+	expect(classified).toEqual([[]]);
+}));
 
 test("preflight fetches query embeddings while turn intent is pending", () => withQueryPreflight(async ({ call, startTurn, finishIntent, classified, requests }) => {
 	await startTurn();

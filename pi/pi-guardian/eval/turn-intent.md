@@ -59,7 +59,10 @@ Model request coverage includes stalled providers and late results after cancell
 [Model request tests](../src/index.test.ts)
 
 Embedding coverage checks that lookup overlaps pending intent and that a superseded
-review waiting for intent exits while its embedding is still pending. [Embedding tests](../src/embeddings.test.ts)
+review waiting for intent exits while its embedding is still pending. Provider auth
+has a 2.5-second deadline. Each HTTP batch has a separate 2.5-second deadline that
+includes reading the response body. A deadline leaves lexical similarity available.
+[Embedding tests](../src/embeddings.test.ts)
 
 ## Provider evaluation
 

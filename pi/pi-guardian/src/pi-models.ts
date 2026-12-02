@@ -1,5 +1,6 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { awaitProvider, withProviderDeadline } from "./provider-request.ts";
 import type { Stage2ModelSpec } from "./settings.ts";
 
 type ChatModel = NonNullable<ExtensionContext["model"]>;
@@ -14,24 +15,6 @@ function responseModelId(
 	const provider = response.provider || requested.provider;
 	const model = response.responseModel || response.model || requested.id;
 	return `${provider}/${model}`.replace(/[\p{C}\s]/gu, " ").slice(0, 160);
-}
-
-async function awaitProvider<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-	signal.throwIfAborted();
-	const cancelled = Promise.withResolvers<never>();
-	const onAbort = () => cancelled.reject(signal.reason);
-	signal.addEventListener("abort", onAbort, { once: true });
-	try {
-		// Providers receive the signal, but a stalled adapter can ignore it.
-		const result = await Promise.race([cancelled.promise, Promise.resolve().then(() => {
-			signal.throwIfAborted();
-			return run();
-		})]);
-		signal.throwIfAborted();
-		return result;
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-	}
 }
 
 export interface ResolvedClassifier {
@@ -136,13 +119,8 @@ export async function requestChatText(
 	model: ChatModel,
 	request: ChatRequest,
 ): Promise<{ text: string; modelId: string; complete: boolean } | null> {
-	if (ctx.signal?.aborted || request.signal?.aborted) return null;
-	const deadline = new AbortController();
-	const parents = [ctx.signal, request.signal].filter((parent) => parent !== undefined);
-	const signal = parents.length ? AbortSignal.any([...parents, deadline.signal]) : deadline.signal;
-	const timer = setTimeout(() => deadline.abort(), request.timeoutMs);
 	try {
-		const result = await awaitProvider(signal, () => ctx.modelRegistry.streamSimple(model, {
+		const result = await withProviderDeadline(request.timeoutMs, [ctx.signal, request.signal], (signal) => ctx.modelRegistry.streamSimple(model, {
 			systemPrompt: request.systemPrompt,
 			messages: [{ role: "user", content: request.userText, timestamp: Date.now() }],
 		}, {
@@ -157,7 +135,7 @@ export async function requestChatText(
 					: payload
 				: undefined,
 		}).result());
-		if (signal.aborted || result.stopReason === "error" || result.stopReason === "aborted") return null;
+		if (ctx.signal?.aborted || request.signal?.aborted || result.stopReason === "error" || result.stopReason === "aborted") return null;
 		const text = result.content
 			.filter((block) => block.type === "text")
 			.map((block) => block.text ?? "")
@@ -166,7 +144,5 @@ export async function requestChatText(
 		return { text, modelId: responseModelId(model, result), complete: result.stopReason === "stop" };
 	} catch {
 		return null;
-	} finally {
-		clearTimeout(timer);
 	}
 }

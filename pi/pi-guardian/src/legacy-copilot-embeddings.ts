@@ -19,12 +19,13 @@ function deriveCopilotBaseUrl(apiKey: string, authBaseUrl?: string): string {
 	return "https://api.individual.githubcopilot.com";
 }
 
-export async function resolveLegacyCopilotAuth(ctx: ExtensionContext): Promise<{
+export async function resolveLegacyCopilotAuth(ctx: ExtensionContext, signal: AbortSignal): Promise<{
 	baseUrl: string;
 	headers: Record<string, string>;
 } | null> {
 	try {
 		const authResult = await ctx.modelRegistry.getProviderAuth("github-copilot");
+		signal.throwIfAborted();
 		const token = authResult?.auth?.apiKey ?? (await ctx.modelRegistry.getApiKeyForProvider("github-copilot"));
 		if (!token) return null;
 		const baseUrl = deriveCopilotBaseUrl(token, authResult?.auth?.baseUrl);
