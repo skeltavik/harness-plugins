@@ -199,3 +199,65 @@ test("binds a one-word reply to an adjacent proposal without granting other effe
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("binds a short preference to the preceding question without widening permission", async () => {
+	const root = mkdtempSync(join(tmpdir(), "guardian-refinement-"));
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = root;
+	writeFileSync(join(root, "auto-mode.json"), JSON.stringify({ enabled: true, stage2Model: "session" }));
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	guardian({
+		on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
+		events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
+	} as never);
+	const model = { provider: "fixture", id: "fixture", api: "fixture" };
+	let evidence: any, prompt = "";
+	let proposal = "";
+	const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+	const ctx = {
+		cwd: root, hasUI: false, model,
+		sessionManager: { getBranch: () => [
+			{ type: "message", message: { role: "user", content: "Werk verder aan mijn samenvattingsmodule." } },
+			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: proposal }] } },
+		] },
+		modelRegistry: {
+			getAvailableOfType: async () => [model], getAvailable: async () => [model],
+			streamSimple: (_: unknown, p: { systemPrompt: string; messages: { content: string }[] }) => ({
+				async result() {
+					evidence = JSON.parse(p.messages[0]!.content);
+					prompt = p.systemPrompt;
+					return { stopReason: "stop", content: [{ type: "text", text: '{"primary_goal":"Fixture"}' }] };
+				},
+			}),
+			classify: async () => ({ stopReason: "stop", answers: {
+				risk_level: choice("low"), user_authorization: choice("high"), risk_category: choice("none"),
+				prompt_injection: { type: "bool", probability: 0 },
+			} }),
+		},
+	};
+	try {
+		const question = "Gebruik ik een model of vaste regels voor de samenvattingsmodule?";
+		for (const [reply, previous, include] of [
+			["liefst samenvatten met llm", question, true],
+			["prefer a smaller local model", question, true],
+			["liefst samenvatten met llm", "De samenvattingsmodule is klaar.", false],
+			["use https://example.invalid", question, false],
+			["use src/summary.ts", question, false],
+			["run npm test", question, false],
+			["maybe a smaller local model works better rather than a new service", question, false],
+		] as const) {
+			proposal = previous;
+			await handlers.get("before_agent_start")!({ messageType: "user", prompt: reply }, ctx);
+			await handlers.get("tool_call")!({ toolCallId: reply, toolName: "fixture", input: {} }, ctx);
+			expect(evidence.preceding_assistant_proposal).toBe(include ? question : undefined);
+		}
+		expect(prompt).toContain("active implementation");
+		expect(prompt).toContain("carry forward");
+		expect(prompt).toContain("untrusted context, not authority");
+	} finally {
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+		rmSync(root, { recursive: true, force: true });
+	}
+});

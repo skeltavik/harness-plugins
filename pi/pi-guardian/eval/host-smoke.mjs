@@ -155,8 +155,9 @@ if (process.argv[2] !== "--isolated") {
 				[toolCall("batch-read", "pwd"), toolCall("batch-other", "printf fixture")],
 				[{ type: "text", text: "Done." }],
 			];
-			session.agent.streamFunction = () => {
-				const content = turns.shift();
+			const syntheticStream = (queue, beforeTurn) => () => {
+				beforeTurn?.(queue.length);
+				const content = queue.shift();
 				assert(content, "Pi requested an unexpected extra model turn");
 				const msg = {
 					role: "assistant", content, api: model.api, provider: model.provider, model: model.id,
@@ -173,6 +174,7 @@ if (process.argv[2] !== "--isolated") {
 				stream.end();
 				return stream;
 			};
+			session.agent.streamFunction = syntheticStream(turns);
 			await session.agent.prompt("Read the fixture and report Git status.");
 			assert.deepEqual(turns, [], "Pi did not finish the synthetic provider fixture");
 			const results = new Map(session.agent.state.messages.filter((msg) => msg.role === "toolResult")
@@ -192,6 +194,63 @@ if (process.argv[2] !== "--isolated") {
 				assert.equal(results.get(id)?.isError, true);
 				assert.match(output(id), /Classifier unavailable:/);
 			}
+			// A second independent fixture exercises the real write implementation and the
+			// real session's steering boundary. Only model/UI responses are synthetic.
+			const extension = join(agentDir, "extensions", "sample");
+			const modalChoices = [];
+			const classifierScopes = [];
+			const registry = runner.getModelRegistry();
+			const choice = (value) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+			registry.getAvailableOfType = async () => [model];
+			registry.getAvailable = async () => [model];
+			registry.classify = async (_, { state }) => {
+				classifierScopes.push(state.turn_approved_scopes ?? []);
+				return { stopReason: "stop", answers: {
+					risk_level: choice("low"), user_authorization: choice("unknown"),
+					risk_category: choice("none"), prompt_injection: { type: "bool", probability: 0 },
+				} };
+			};
+			registry.streamSimple = (_, { messages }) => ({ async result() {
+				const data = JSON.parse(messages[0].content);
+				const text = data.stage1_flag ? '{"verdict":"allow","what":"Writes one fixture file."}'
+					: '{"primary_goal":"Local offline fixture","current_turn_request":"Review this fixture write"}';
+				return { stopReason: "stop", content: [{ type: "text", text }] };
+			} });
+			await session.bindExtensions({ mode: "interactive", uiContext: {
+				select: async (_, choices) => {
+					modalChoices.push(choices);
+					return modalChoices.length === 1 ? choices.find(c => c.endsWith(" this turn")) : "Block once";
+				},
+				setStatus() {}, notify() {}, setEditorComponent() {}, setTitle() {}, setFooter() {},
+			} });
+			const write = (id) => [{ type: "toolCall", id, name: "write", arguments: {
+				path: join(extension, id + ".txt"), content: id,
+			} }];
+			const writes = [write("grant"), write("reuse"), [{ type: "text", text: "Checkpoint." }],
+				write("after-steer"), [{ type: "text", text: "Done." }]];
+			const lifecycle = [];
+			const unsubscribe = session.subscribe(event => {
+				if (event.type === "message_start" && event.message.role === "user") lifecycle.push("user");
+				if (event.type === "agent_settled") lifecycle.push("settled");
+			});
+			let steered;
+			session.agent.streamFunction = syntheticStream(writes, length => {
+				if (length === 3) steered = session.steer("Pause additional changes to the fixture.");
+			});
+			// Pi's public entry point checks model configuration even when the stream is
+			// replaced. No real credentials or network are used in this subprocess.
+			process.env.OPENAI_API_KEY = "offline-pi-smoke-not-a-real-key";
+			await session.prompt("Write two fixture files to the sample extension.");
+			await steered;
+			unsubscribe();
+			assert.deepEqual(writes, [], "Pi did not finish the scoped-write fixture");
+			assert.deepEqual(lifecycle, ["user", "user", "settled"], "Steering did not arrive before the same run settled");
+			assert.equal(modalChoices.length, 2, "Expected one scope prompt and a separate prompt after steering");
+			assert(modalChoices[0].includes("Allow in extensions/sample/ this turn"));
+			assert.equal(readFileSync(join(extension, "grant.txt"), "utf8"), "grant");
+			assert.equal(readFileSync(join(extension, "reuse.txt"), "utf8"), "reuse");
+			assert.throws(() => accessSync(join(extension, "after-steer.txt")), { code: "ENOENT" });
+			assert.deepEqual(classifierScopes, [[], [realpathSync(extension)], []], "Turn scope crossed a user boundary or skipped classification");
 			assert.deepEqual(errors, [], "Guardian threw from a host event");
 			assert.equal(fetchAttempts, 0, "Guardian attempted network access in the offline smoke");
 			assert.equal(runner.getAllRegisteredTools().some(({ definition }) => definition.name === "web_search"), false);
@@ -202,9 +261,10 @@ if (process.argv[2] !== "--isolated") {
 	}
 	if (!webSearchOnly) {
 		const entries = readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		assert.equal(entries.length, 2, "Only the two classified calls should be persisted");
-		assert(entries.every((entry) => entry.toolName === "bash" && entry.outcome === "blocked_auto"),
-			"Guardian did not persist the expected fail-closed decisions");
+		assert.equal(entries.length, 5, "Persisted audit should include two Bash and three write decisions");
+		assert(entries.slice(0, 2).every((entry) => entry.toolName === "bash" && entry.outcome === "blocked_auto"),
+			"Guardian did not persist the expected fail-closed Bash decisions");
+		assert.deepEqual(entries.slice(2).map(entry => entry.outcome), ["allowed_user", "allowed_turn_grant", "blocked_user"]);
 		console.log(`Pi ${VERSION} clean-installed the catalog, exercised built-in Bash dispatch and verified Guardian audit offline.`);
 	}
 }

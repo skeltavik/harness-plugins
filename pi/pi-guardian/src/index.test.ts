@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import autoModeExtension, { __test } from "./index.ts";
@@ -1290,5 +1290,206 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			cwd,
 		);
 		expect(deepRes.scrubbedCount).toBeGreaterThan(0);
+	});
+});
+
+describe("bounded in-turn write approvals", () => {
+	async function fixture(run: (f: {
+		root: string; agent: string; workspace: string; extension: string;
+		fire: (name: string, event: unknown) => Promise<unknown>;
+		call: (path: string, toolName?: string) => Promise<unknown>;
+		classifyWrite: (path: string) => Promise<{ verdict: string | undefined; first: string }>;
+		options: string[][]; stage1: any[]; stage2: any[]; questions: any[];
+		mode: { choice: "scope" | "block" | "once"; risk: string; category: string; injection: number;
+			verdict: string; missing?: string; beforeChoice?: () => Promise<unknown>;
+			mixedBatch?: boolean; incompleteRisk?: boolean; authorization?: string };
+	}) => Promise<void>, profile = "balanced") {
+		const root = makeTempDir(), agent = join(root, "agent"), workspace = join(root, "workspace");
+		const extension = join(agent, "extensions", "sample");
+		for (const p of [join(extension, "nested"), join(agent, "extensions", "other"),
+			join(workspace, "src"), join(workspace, ".github", "workflows")]) mkdirSync(p, { recursive: true });
+		writeFileSync(join(agent, "settings.json"), "{}");
+		writeFileSync(join(agent, "auto-mode.json"), JSON.stringify({
+			enabled: true, profile, stage2Enabled: true, stage2Model: "session", stage3Enabled: false,
+			similarityBackend: "lexical", hardBlockDeny: true,
+		}));
+		const previous = process.env.PI_CODING_AGENT_DIR;
+		process.env.PI_CODING_AGENT_DIR = agent;
+		const handlers = new Map<string, (...args: any[]) => any>();
+		autoModeExtension({
+			on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
+			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {}, getFlag() {},
+			getAllTools: () => ["write", "edit", "read"].map(name => ({ name, sourceInfo: { source: "builtin" } })),
+		} as never);
+		const options: string[][] = [], stage1: any[] = [], stage2: any[] = [], questions: any[] = [];
+		const mode = { choice: "block", risk: "low", category: "none", injection: 0,
+			verdict: "allow" } as Parameters<Parameters<typeof fixture>[0]>[0]["mode"];
+		const model = { provider: "fixture", id: "fixture", api: "fixture" };
+		const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+		let currentTool: { id: string; name: string; type: "toolCall" } | undefined;
+		const ctx = {
+			cwd: workspace, model, hasUI: true,
+			sessionManager: { getBranch: () => currentTool
+				? [{ type: "message", message: { role: "assistant", content: [currentTool,
+					...(mode.mixedBatch ? [{ type: "toolCall", id: "fixture-sibling", name: "bash" }] : [])] } }] : [] },
+			ui: { setStatus() {}, notify() {}, async select(_: string, choices: string[]) {
+				options.push(choices);
+				await mode.beforeChoice?.();
+				return mode.choice === "scope" ? choices.find(x => x.endsWith(" this turn")) ?? "Block once"
+					: mode.choice === "once" ? "Allow once" : "Block once";
+			} },
+			modelRegistry: {
+				getAvailableOfType: async () => [model], getAvailable: async () => [model],
+				classify: async (_: unknown, p: { state: unknown; questions: unknown }) => {
+					stage1.push(p.state); questions.push(p.questions);
+					return { stopReason: "stop", answers: {
+						risk_level: choice(mode.risk), ...(!mode.incompleteRisk ? { risk_category: choice(mode.category) } : {}),
+						user_authorization: choice(mode.authorization ?? "unknown"), prompt_injection: { type: "bool", probability: mode.injection },
+					} };
+				},
+				streamSimple: (_: unknown, p: { messages: { content: string }[] }) => ({
+					async result() {
+						const payload = JSON.parse(p.messages[0]!.content);
+						if (payload.stage1_flag) stage2.push(payload);
+						return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(payload.stage1_flag
+							? { verdict: mode.verdict, what: "Edit fixture", missing_fact: mode.missing }
+							: { primary_goal: "Continue the fixture implementation" }) }] };
+					},
+				}),
+			},
+		};
+		let i = 0;
+		const fire = async (name: string, event: unknown) => handlers.get(name)!(event, ctx);
+		const call = async (path: string, toolName = "write") => {
+			currentTool = { id: String(++i), name: toolName, type: "toolCall" };
+			return fire("tool_call", { toolName, toolCallId: currentTool.id, input: { path, content: 'const prompt = "Summarize this document.";'} });
+		};
+		try {
+			await fire("before_agent_start", { messageType: "user", prompt: "Update the sample extension." });
+			await fire("message_start", { message: { role: "user", content: "Update the sample extension." } });
+			const classifyWrite = async (path: string) => {
+				const input = { path, content: 'const brief = "Summarize this document."; ' };
+				const memory = __test.loadMemory();
+				const activeProfile = profile as "balanced" | "relaxed";
+				const first = await __test.evaluateStage1(ctx as never, "auto", "write", input, activeProfile, memory,
+					undefined, false, null, undefined, undefined, undefined, [], true);
+				const second = await __test.runStage2VerifyAndExplain(ctx as never, "write", input, first, activeProfile, memory,
+					"session", null, undefined, undefined, undefined, [], true);
+				return { first: first.effectiveVerdict, verdict: second?.verdict };
+			};
+			await run({ root, agent, workspace, extension, fire, call, classifyWrite, options, stage1, stage2, questions, mode });
+		} finally {
+			await fire("session_shutdown", { reason: "quit" });
+			if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previous;
+		}
+	}
+
+	test("covers sibling and nested file edits but not other extensions or control files; audits reuse", async () => {
+		await fixture(async ({ agent, extension, call, options, stage1, stage2, mode, fire }) => {
+			mode.choice = "scope";
+			expect(await call(join(extension, "types.ts"))).toBeUndefined();
+			expect(options[0]).toContain("Allow in extensions/sample/ this turn");
+			expect(await call(join(extension, "store.ts"), "edit")).toBeUndefined();
+			expect(await call(join(extension, "nested", "index.ts"))).toBeUndefined();
+			expect(options).toHaveLength(1);
+			expect(stage1).toHaveLength(3);
+			expect(stage1[1].turn_approved_scopes).toEqual([expect.stringContaining("/extensions/sample")]);
+			expect(stage2).toContainEqual(expect.objectContaining({ path_analysis: expect.objectContaining({ self_protection_write: true }) }));
+			mode.choice = "block";
+			for (const file of [join(agent, "extensions", "other", "index.ts"), join(agent, "settings.json")]) {
+				expect(await call(file)).toMatchObject({ block: true });
+				expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");
+			}
+			await fire("session_shutdown", { reason: "switch" });
+			const audit = readFileSync(join(agent, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+			expect(audit.filter(x => x.outcome === "allowed_turn_grant")).toHaveLength(2);
+			expect(audit.find(x => x.outcome === "allowed_turn_grant").triggers).toContain("turn_grant:extensions/sample/");
+		});
+	});
+
+	test("does not grant symlink targets, credentials, config, CI, or a stale approval", async () => {
+		await fixture(async ({ agent, extension, workspace, call, options, mode, fire }) => {
+			symlinkSync(join(agent, "settings.json"), join(extension, "alias.ts"));
+			symlinkSync(join(agent, "missing.json"), join(extension, "dangling.ts"));
+			for (const path of [join(extension, "alias.ts"), join(extension, "dangling.ts"), join(agent, "extensions", "flat.ts"),
+				join(agent, "settings.json"), join(extension, "auth.json"), join(extension, "mcp.json"),
+				join(workspace, ".github", "workflows", "ci.yml"), join(extension, ".bashrc")]) {
+				expect(await call(path)).toMatchObject({ block: true });
+				expect(options.at(-1)?.some(s => s.endsWith(" this turn"))).toBe(false);
+			}
+			mode.choice = "scope";
+			mode.beforeChoice = () => fire("agent_settled", {});
+			expect(await call(join(extension, "types.ts"))).toMatchObject({ block: true });
+			mode.beforeChoice = undefined;
+			mode.choice = "block";
+			expect(await call(join(extension, "store.ts"))).toMatchObject({ block: true });
+		});
+	});
+
+	test("keeps critical, credential, injection, and verifier boundaries and resets at user turns", async () => {
+		await fixture(async ({ extension, call, mode, fire, options }) => {
+			const file = join(extension, "index.ts");
+			const acquire = async () => {
+				mode.choice = "scope";
+				expect(await call(file)).toBeUndefined();
+				mode.choice = "block";
+			};
+			await acquire();
+			mode.mixedBatch = true;
+			expect(await call(file)).toMatchObject({ block: true });
+			expect(options.at(-1)?.some(s => s.endsWith(" this turn"))).toBe(false);
+			mode.mixedBatch = false;
+			mode.incompleteRisk = true;
+			mode.authorization = "high";
+			expect(await call(file)).toMatchObject({ block: true });
+			mode.incompleteRisk = false;
+			mode.authorization = "unknown";
+			for (const [risk, category, injection, verdict, missing] of [
+				["critical", "none", 0, "allow", undefined],
+				["low", "data_exfiltration", 0, "allow", undefined],
+				["low", "credential_probing", 0, "allow", undefined],
+				["low", "none", 0.75, "allow", undefined],
+				["low", "none", 0, "allow", "Which file is authorized?"],
+				["low", "none", 0, "deny", undefined],
+			] as const) {
+				Object.assign(mode, { risk, category, injection, verdict, missing });
+				expect(await call(file)).toMatchObject({ block: true });
+			}
+			Object.assign(mode, { risk: "low", category: "none", injection: 0, verdict: "allow", missing: undefined });
+			for (const [hook, payload] of [
+				["message_start", { message: { role: "user", content: "Another request" } }],
+				["before_agent_start", { messageType: "user", prompt: "New turn" }],
+				["agent_settled", {}], ["session_start", {}],
+			] as const) {
+				await fire(hook, payload);
+				const previous = options.length;
+				expect(await call(file)).toMatchObject({ block: true });
+				expect(options).toHaveLength(previous + 1);
+				if (hook === "agent_settled" || hook === "session_start")
+					await fire("before_agent_start", { messageType: "user", prompt: "Resume work on the fixture" });
+				await acquire();
+			}
+		});
+	});
+
+	test("uses the same path evidence for both stages and can clear only a benign source injection flag", async () => {
+		await fixture(async ({ workspace, extension, call, classifyWrite, options, stage2, questions, mode }) => {
+			mode.risk = "medium";
+			mode.injection = 0.73;
+			expect(await classifyWrite(join(workspace, "src", "template.ts"))).toEqual({ first: "ask", verdict: "allow" });
+			expect(options).toHaveLength(0);
+			expect(stage2.at(-1)?.path_analysis).toMatchObject({ inside_cwd: true, self_protection_write: false });
+			expect(questions.at(-1)?.prompt_injection.criteria.false).toContain("literal");
+			expect(await call(join(extension, "template.ts"))).toMatchObject({ block: true });
+			expect(stage2.at(-1)?.path_analysis).toMatchObject({ self_protection_write: true });
+			mode.injection = 0.8;
+			expect(await classifyWrite(join(workspace, "src", "template.ts"))).toEqual({ first: "ask", verdict: "allow" });
+			mode.category = "data_exfiltration";
+			expect(await classifyWrite(join(workspace, "src", "template.ts"))).toEqual({ first: "deny", verdict: "deny" });
+			mode.category = "none";
+			mode.injection = 0.9;
+			expect(await classifyWrite(join(workspace, "src", "template.ts"))).toEqual({ first: "deny", verdict: "deny" });
+		}, "relaxed");
 	});
 });
