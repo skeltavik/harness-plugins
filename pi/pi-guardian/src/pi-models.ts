@@ -109,6 +109,7 @@ interface ChatRequest {
 	userText: string;
 	maxTokens: number;
 	timeoutMs: number;
+	signal?: AbortSignal;
 }
 
 export async function requestChatText(
@@ -116,9 +117,10 @@ export async function requestChatText(
 	model: ChatModel,
 	request: ChatRequest,
 ): Promise<{ text: string; modelId: string; complete: boolean } | null> {
-	if (ctx.signal?.aborted) return null;
+	if (ctx.signal?.aborted || request.signal?.aborted) return null;
 	const timeout = AbortSignal.timeout(request.timeoutMs);
-	const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+	const parents = [ctx.signal, request.signal].filter((parent) => parent !== undefined);
+	const signal = parents.length ? AbortSignal.any([...parents, timeout]) : timeout;
 	try {
 		const stream = ctx.modelRegistry.streamSimple(model, {
 			systemPrompt: request.systemPrompt,

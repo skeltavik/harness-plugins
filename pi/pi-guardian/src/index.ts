@@ -1648,7 +1648,9 @@ async function extractSessionIntent(
 	ctx: ExtensionContext,
 	stage2Spec: Stage2ModelSpec,
 	latestPrompt: string,
+	signal: AbortSignal,
 ): Promise<SessionIntent | null> {
+	if (signal.aborted) return null;
 	// Snapshot the user turn and any preceding proposal before awaiting model discovery.
 	const { trustedUserMessages } = buildReasoningBlindSnapshot(ctx);
 	const earlierUsers = trustedUserMessages.at(-1) === latestPrompt ? trustedUserMessages.slice(0, -1) : trustedUserMessages;
@@ -1694,10 +1696,10 @@ Rules:
 	}));
 
 	for (const model of candidateModels) {
-		if (ctx.signal?.aborted) return null;
+		if (signal.aborted) return null;
 
 		const response = await requestChatText(ctx, model, {
-			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS,
+			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS, signal,
 		});
 		if (!response?.complete) continue;
 		const parsed = parseSessionIntentJson(response.text);
@@ -3177,7 +3179,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	let currentSessionIntent: SessionIntent | null = null;
-	let pendingIntentPromise: Promise<SessionIntent | null> | null = null;
+	let pendingIntent: { controller: AbortController; promise: Promise<SessionIntent | null> } | null = null;
 	let currentUserRequest: string | undefined;
 	let awaitingInitialUserMessage = false;
 	let turnGeneration = 0;
@@ -3201,12 +3203,14 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const clearSessionIntent = () => {
+		const previous = pendingIntent;
 		currentSessionIntent = null;
-		pendingIntentPromise = null;
+		pendingIntent = null;
 		currentUserRequest = undefined;
 		userTurnActive = false;
 		awaitingInitialUserMessage = false;
 		clearTurnWriteGrants();
+		previous?.controller.abort();
 	};
 
 	const startSessionIntentRefresh = (ctx: ExtensionContext, request?: string) => {
@@ -3215,12 +3219,21 @@ export default function (pi: ExtensionAPI) {
 		currentUserRequest = request ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1);
 		if (!currentUserRequest) return;
 		userTurnActive = true;
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest)
+		const controller = new AbortController();
+		const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+		if (signal.aborted) return;
+		const cancelled = Promise.withResolvers<null>();
+		const onAbort = () => cancelled.resolve(null);
+		signal.addEventListener("abort", onAbort, { once: true });
+		// Release reviews waiting for intent even if the provider takes longer to stop.
+		const promise = Promise.race([extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal), cancelled.promise])
 			.catch(() => null)
 			.then((intent) => {
-				if (pendingIntentPromise !== promise) return null;
+				signal.removeEventListener("abort", onAbort);
+				if (pendingIntent?.controller !== controller) return null;
+				pendingIntent = null;
+				if (signal.aborted) return null;
 				currentSessionIntent = intent;
-				pendingIntentPromise = null;
 				if (intent) {
 					for (const [id, entry] of prescoreCache) {
 						// Undefined means the prescore is still awaiting the turn intent.
@@ -3229,16 +3242,16 @@ export default function (pi: ExtensionAPI) {
 				}
 				return intent;
 			});
-		pendingIntentPromise = promise;
+		pendingIntent = { controller, promise };
 	};
 
 	const getSessionIntentReady = async (maxWaitMs = INTENT_AWAIT_BUDGET_MS): Promise<SessionIntent | null> => {
-		if (!pendingIntentPromise) return currentSessionIntent;
-		if (maxWaitMs <= 0) return currentSessionIntent;
+		const pending = pendingIntent;
+		if (!pending || maxWaitMs <= 0) return currentSessionIntent;
 		const deadline = Promise.withResolvers<null>();
 		const timer = setTimeout(() => deadline.resolve(null), maxWaitMs);
 		try {
-			const result = await Promise.race([pendingIntentPromise, deadline.promise]);
+			const result = await Promise.race([pending.promise, deadline.promise]);
 			return result === currentSessionIntent ? result : null;
 		} finally {
 			clearTimeout(timer);
@@ -3339,6 +3352,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_shutdown", async (event) => {
+		clearSessionIntent();
 		if (event.reason === "quit" || event.reason === "reload") await auditWriter.close();
 		else await auditWriter.flush();
 	});

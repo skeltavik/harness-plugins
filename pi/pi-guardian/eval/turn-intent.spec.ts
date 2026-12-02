@@ -16,7 +16,7 @@ const intent = {
 	authorized_targets: ["examples"],
 	explicit_constraints: ["Leave all other folders unchanged"],
 };
-type Stage = "stage1" | "stage2" | "reason" | "verify" | "dialog";
+type Stage = "waiting" | "stage1" | "stage2" | "reason" | "verify" | "dialog";
 type Arrival = Stage | "ready" | "pending" | "invalid" | "limited";
 type Case = {
 	name: string;
@@ -116,6 +116,9 @@ const cases: Case[] = [
 	{ name: "a failed Stage 1 classifier cannot be bypassed by a late Stage 2 approval", arrival: "stage2", stage1Risk: "unavailable", noUI: true, expected: "block", stage2Calls: 2 },
 	{ name: "headless review can clear a resolved clarification", arrival: "stage2", noUI: true, expected: "allow", stage2Calls: 2 },
 	{ name: "headless review blocks an unresolved clarification", arrival: "pending", noUI: true, expected: "block", stage2Calls: 1 },
+	{ name: "steering cancels a preflight waiting for intent", arrival: "pending", interrupt: { at: "waiting", mode: "steer" }, expected: "cancel", stage2Calls: 0 },
+	{ name: "clearing intent releases a waiting preflight", arrival: "pending", interrupt: { at: "waiting", mode: "clear" }, expected: "cancel", stage2Calls: 0 },
+	{ name: "aborting releases a preflight even if the intent provider stalls", arrival: "pending", interrupt: { at: "waiting", mode: "abort" }, expected: "cancel", stage2Calls: 0 },
 	{ name: "steering invalidates the old decision during Stage 1", arrival: "stage1", interrupt: { at: "stage1", mode: "steer" }, expected: "cancel", stage2Calls: 0 },
 	{ name: "clearing intent invalidates the old decision during Stage 2", arrival: "stage2", interrupt: { at: "stage2", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "aborting during Stage 3 prevents the verification call", arrival: "reason", stage3: true, interrupt: { at: "reason", mode: "abort" }, expected: "cancel", stage2Calls: 1 },
@@ -155,6 +158,7 @@ async function run(scenario: Case) {
 	const contract = Promise.withResolvers<string>();
 	const stages: Stage[] = [];
 	const intentInputs: Evidence[] = [];
+	const intentSignals: AbortSignal[] = [];
 	const stage1Inputs: Evidence[] = [];
 	const stage2Inputs: Evidence[] = [];
 	const prompts: Array<{ title: string; choices: string[] }> = [];
@@ -244,12 +248,13 @@ async function run(scenario: Case) {
 					} : {}),
 				} };
 			},
-			streamSimple(_: unknown, context: { systemPrompt: string; messages: Array<{ content: string }> }) {
+			streamSimple(_: unknown, context: { systemPrompt: string; messages: Array<{ content: string }> }, options: { signal: AbortSignal }) {
 				return { async result() {
 					const content = context.messages[0].content;
 					if (context.systemPrompt.startsWith("You extract")) {
 						const input = JSON.parse(content) as Evidence;
 						intentInputs.push(input);
+						intentSignals.push(options.signal);
 						if (input.latest_user_request !== userRequest) return textResult('{"current_turn_request":"Read only."}');
 						return textResult(await contract.promise, scenario.arrival === "limited" ? "length" : "stop");
 					}
@@ -290,7 +295,7 @@ async function run(scenario: Case) {
 		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
 		await call("before_agent_start", { messageType: "user", prompt: userRequest });
 		if (scenario.arrival === "ready") await setImmediate();
-		const result = (scenario.dryRun ? await command("test npm test") : await call("tool_call", {
+		const preflight = Promise.resolve(scenario.dryRun ? command("test npm test") : call("tool_call", {
 			toolCallId: "fixture-call",
 			toolName: scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes"),
 			input: scenario.workspaceTool ? { path: "examples/notes.md",
@@ -298,7 +303,14 @@ async function run(scenario: Case) {
 				...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
 			} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
 				scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target },
-		})) as { block?: boolean; reason?: string } | undefined;
+		}));
+		if (scenario.interrupt?.at === "waiting") {
+			await step("waiting");
+			expect(intentSignals[0]?.aborted).toBe(true);
+			const pending = Symbol("preflight still waiting");
+			expect(await Promise.race([preflight, setImmediate(pending)])).not.toBe(pending);
+		}
+		const result = await preflight as { block?: boolean; reason?: string } | undefined;
 
 		if (scenario.usesFastPath && scenario.workspaceTool !== "read") {
 			await command("log");
@@ -310,13 +322,14 @@ async function run(scenario: Case) {
 		const actual = result?.reason?.includes("no longer active") ? "cancel" :
 			prompts.length ? "ask" : result?.block ? "block" : "allow";
 		expect(actual).toBe(scenario.expected);
-		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(scenario.usesFastPath ? 0 : 1);
+		const stoppedBeforeStage1 = scenario.usesFastPath || scenario.interrupt?.at === "waiting";
+		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(stoppedBeforeStage1 ? 0 : 1);
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
 		expect(stages.filter((stage) => stage === "verify")).toHaveLength(scenario.stage3 && scenario.interrupt?.mode !== "abort" ? 1 : 0);
 		expect(intentInputs[0].latest_user_request).toBe(userRequest);
 		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
 		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
-		if (!scenario.usesFastPath) {
+		if (!stoppedBeforeStage1) {
 			expect(stage1Inputs[0].session_intent).toEqual(scenario.arrival === "ready" ? expectedIntent : undefined);
 		}
 		if (stage2Inputs.length) {
