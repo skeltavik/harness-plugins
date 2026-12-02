@@ -42,9 +42,8 @@ assistant streams toolcall_end
         ├─► allow ──► ALLOW silently
         │
         └─► ask / deny ──► Stage 2 (~1.4 s)
-              Primary: gpt-6-luna (reasoning.effort = "none")
-              Fallback: user's active session model (ctx.model)
-              Overridable via auto-mode.json, /auto stage2, or --auto-stage2-model
+              Default: user's active session model (ctx.model)
+              Configure the model and fallback order via auto-mode.json or /auto stage2
               (Never clears a deny or a protected action)
               │
               ├─► false positive cleared (allow) ──► ALLOW silently
@@ -217,7 +216,9 @@ Switch anytime with `/auto strict`, `/auto balanced`, or `/auto relaxed`.
 
 ## Configuration (`~/.pi/agent/auto-mode.json`)
 
-Created and updated automatically by `/auto` commands, or edit manually:
+Created and updated automatically by `/auto` commands, or edit manually. Guardian reads
+manual changes on session start and when an `/auto` command saves settings. Run `/reload`
+to apply manual edits immediately in the current session.
 
 ```json
 {
@@ -225,10 +226,9 @@ Created and updated automatically by `/auto` commands, or edit manually:
   "profile": "balanced",
   "hardBlockDeny": false,
   "classifier": "auto",
-  "stage2Model": "auto",
+  "stage2Model": "session",
   "stage3Enabled": true,
   "similarityBackend": "lexical",
-  "embeddingModel": "auto",
   "topK": 5,
   "minSimilarity": 0.3,
   "trustedTools": []
@@ -240,11 +240,11 @@ Created and updated automatically by `/auto` commands, or edit manually:
 | `enabled` | `true` \| `false` | Toggle guardian globally |
 | `profile` | `strict` \| `balanced` \| `relaxed` | Risk policy thresholds |
 | `hardBlockDeny` | `false` \| `true` | `false`: prompt with Block default; `true`: hard-block `deny` without asking |
-| `classifier` | `"auto"` \| `"<provider>/<modelId>"` | Stage 1 decision/classifier model |
-| `stage2Model` | `"auto"` \| `"session"` \| `"<provider>/<modelId>"` | Stage 2 verifier/explainer model |
+| `classifier` | `"auto"` \| `"<provider>/<modelId>"` | Stage 1 classifier. `auto` works when exactly one classifier is available. |
+| `stage2Model` | `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 and intent-extraction model selection |
 | `stage3Enabled` | `true` \| `false` | Ask active model for rationale on ambiguous `ask` calls and verify via decision model |
-| `similarityBackend` | `"lexical"` \| `"embeddings"` | Precedent similarity: local BM25 only, or BM25 + embeddings from GitHub Copilot `/embeddings` |
-| `embeddingModel` | `"auto"` \| `"<modelId>"` | Embedding model (`auto` = `text-embedding-3-small`) |
+| `similarityBackend` | `"lexical"` \| `"embeddings"` | Precedent similarity: local BM25, optionally combined with embeddings |
+| `embeddingModel` | `"<provider>/<modelId>"` | Embedding model selected in `auto-mode.json`. Omitting the model keeps similarity lexical. |
 | `topK` | `1`–`20` | Most similar precedents given to the classifiers / considered for shortcuts |
 | `minSimilarity` | `0`–`1` | Minimum blended similarity for a precedent to be retrieved |
 | `trustedTools` | tool-name globs | Explicitly trusted tools (e.g. `mcp__docs__*`) that skip classification; never matches built-ins like `bash`/`edit` |
@@ -267,16 +267,18 @@ paths for ordinary local operations still apply.
 #### Setting up embeddings (optional)
 
 Lexical similarity (BM25) works offline and is the default. Embeddings add semantic matching
-(e.g. "edit the PR text" ~ `gh pr edit --body ...`). GitHub Copilot is the separate
-embedding provider; Stage 1 uses the classifiers registered in Pi.
+(e.g. "edit the PR text" ~ `gh pr edit --body ...`). Choose any Pi provider that exposes an
+OpenAI-compatible `/embeddings` endpoint at its configured API base URL. Guardian uses that
+provider's Pi credentials. Chat, classification, and embeddings are configured independently.
 
-1. **Log in** to GitHub Copilot in Pi (`/login`) to use its embeddings.
-2. **Enable** with `/auto similarity embeddings`, or in `~/.pi/agent/auto-mode.json`:
+1. **Configure credentials** for the embedding provider in Pi. OpenAI, for example, uses
+   `OPENAI_API_KEY`.
+2. **Select the model** and enable embeddings in `~/.pi/agent/auto-mode.json`:
    ```json
-   { "similarityBackend": "embeddings", "embeddingModel": "auto" }
+   { "similarityBackend": "embeddings", "embeddingModel": "openai/text-embedding-3-large" }
    ```
-   `auto` uses `text-embedding-3-small`. Any other id that your Copilot `/models` listing reports
-   with `capabilities.type: "embeddings"` (for example `text-embedding-ada-002`) can be set instead.
+   Existing unqualified model IDs continue to use GitHub Copilot. Profiles that used
+   `"embeddingModel": "auto"` use lexical similarity until a specific model is selected.
 3. **Verify** with `/auto similarity`: it shows the active model and how many precedents are
    embedded (`N/M precedents embedded`). Existing precedents are embedded in the background at
    session start (up to 64 per session); new ones right after "Allow & learn" / "Block & learn".
@@ -285,14 +287,16 @@ What it costs and sends:
 
 - One embedding request per classified call (about 200 ms, cached per action, 2.5 s timeout).
   Fast-path and explicitly trusted calls do not trigger one.
-- Only secret-redacted text is sent (action signature plus at most 2000 characters of the action
-  or precedent), to the same endpoint family that already receives the action for Stage 1.
-- Vectors are stored in `auto-mode-memory.json` (base64 float32, about 8 KB per precedent, so
-  roughly 1 MB at the 120-precedent cap).
+- The selected embedding provider receives secret-redacted text (action signature plus at most
+  2000 characters of the action or precedent).
+- Vectors are stored in `auto-mode-memory.json` as base64-encoded float32. A 1,536-dimension
+  vector uses 8 KiB and a 3,072-dimension vector uses 16 KiB, before JSON metadata.
 
-Any failure (not logged in, model unavailable, org policy blocking the endpoint, timeout)
-silently falls back to lexical similarity. Changing `embeddingModel` re-embeds precedents lazily;
-`/auto similarity lexical` turns it off again (stored vectors are kept but ignored).
+Guardian compares vectors generated by the same configured model and effective API endpoint.
+Configure a direct endpoint for embeddings.
+It uses lexical matching while vectors from an earlier route are re-embedded, or if the provider
+is unavailable, times out, or returns an incomplete batch or incompatible vectors.
+`/auto similarity lexical` switches back to lexical matching.
 
 ### One-shot approvals
 
@@ -302,11 +306,17 @@ cannot let Stage 2 override a denial or a protected-action review.
 
 ### Stage 2 model modes
 
-- `"auto"` *(default)*: uses the fastest preferred model (e.g. `gpt-6-luna` with
-  `reasoning.effort = "none"`) and automatically falls back to your active session
-  model (`ctx.model`) if the primary call fails.
-- `"session"`: uses only your active session model (`ctx.model`).
+- `"session"` *(default)*: uses only your active session model (`ctx.model`).
+  Existing `"auto"` settings use the same session mode.
 - `"<provider>/<modelId>"`: pins a specific model first, with `ctx.model` as fallback.
+- An array such as `["openai/gpt-6-luna", "session"]` uses only the listed models in order.
+  Use full `provider/modelId` references and add `"session"` where you want the active model.
+  Guardian skips unavailable entries and shows the available route in `/auto`.
+  An empty route leaves the Stage 2 verdict at Stage 1 and intent extraction unavailable.
+  Stage 3 begins with the active model and draws its fallback models from this route.
+
+Set an explicit route with `/auto stage2 route <provider/modelId|session> [<provider/modelId|session> ...]`
+or write the array in `auto-mode.json`.
 
 ## Commands
 
@@ -316,7 +326,7 @@ cannot let Stage 2 override a denial or a protected-action review.
 | `/auto on \| off` | Enable or disable the guardian |
 | `/auto strict \| balanced \| relaxed` | Switch risk profile |
 | `/auto model [id]` | Pick or set the Stage 1 classifier model |
-| `/auto stage2 [id\|auto\|session]` | Pick or override the Stage 2 verifier/explainer model |
+| `/auto stage2 [id\|session\|route <models>]` | Pick the Stage 2 model or an explicit fallback route |
 | `/auto stage3 [on\|off]` | Toggle Stage 3 model-reason + decision-model verification |
 | `/auto intent [refresh\|clear]` | Inspect, refresh, or clear the active Session Intent Contract |
 | `/auto trust [add\|remove <glob>]` | List or edit explicitly trusted tool globs |
@@ -336,7 +346,7 @@ the settings it names, replacing any session override for those fields:
 - `--no-auto`: disable auto mode for this session
 - `--auto-profile <strict|balanced|relaxed>`: override profile
 - `--auto-model <spec>`: override Stage 1 classifier
-- `--auto-stage2-model <auto|session|provider/modelId>`: override Stage 2 model
+- `--auto-stage2-model <session|provider/modelId>`: override Stage 2 model
 - `--no-auto-stage3`: disable Stage 3 reason+verify for this session
 
 ## Status bar integration
@@ -352,20 +362,24 @@ All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 - `auto-mode.json`: saved settings and model preferences.
 - `auto-mode-memory.json`: learned precedents (redacted, `0600`, replaced atomically).
 - `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Writes run in the background without delaying tool decisions; the bounded queue can drop disk records if it fills or the writer fails. Rotation retains recent complete
-  records within 512 KiB.
+  records within 512 KiB. Entries record the provider and model of each response Guardian used,
+  including intent extraction, Stage 1, Stage 2, and the rationale and verification in Stage 3.
+  Use `/auto log all` to see these fields in Pi.
 - `*.lock.sqlite`: local coordination files for concurrent Pi sessions; no user data.
 
 ## Replay evaluation
 
+- `bun test eval/turn-intent.spec.ts` checks late turn intent, clarification, and stale
+  reviews. See the [turn-intent eval spec](eval/turn-intent.md) for the scenario matrix.
 - `bun test src/contextual-preflight.test.ts` checks identical calls under contrasting user
   goals for file changes, disclosure, databases and an unfamiliar mail tool. It runs decision-only
   preflight with a mock classifier and does not execute the calls. Git remains a separate regression case.
 - `bun run eval` tests the deterministic fast path and Stage 1 policy against the fixed
   synthetic fixtures. The command fails on mismatches or missing scores; it needs no model
   provider. Replay of local audit history is diagnostic, not a regression gate.
-- `bun run eval:live` measures the `tool_call` preflight against configured providers. It
-  does not execute tools or measure the whole Pi session lifecycle. Classifier errors are
-  invalid measurements, not evidence that a risky call was caught.
+- `bun run eval:live` measures the `tool_call` preflight using the installed Guardian
+  settings and a separate temporary profile for each case. Use `--profile` to override the
+  installed policy profile. Classifier errors count as invalid measurements.
 - Audit labels reflect the user's decision on that call; allowing a call after a prompt
   does not establish that the prompt was unnecessary.
 
@@ -374,6 +388,9 @@ All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
 - **No Stage 1 classifier found**: configure a classifier provider in Pi, then run
   `/auto model` to verify availability. An unavailable explicit classifier does not
   silently fall back to a different model.
+- **Multiple Stage 1 classifiers**: choose a specific `provider/modelId` with `/auto model`
+  or set `classifier` in `auto-mode.json`. Until then, calls requiring Stage 1 follow the
+  classifier-unavailable path. Stage 3 verifies with the classifier that handled Stage 1.
 - **Too many prompts on a safe workflow**: click **Allow & learn** (local edit categories may skip
   the classifier after enough confirmations), or teach a bounded rule with `/auto learn allow <rule>`. Inspect saved rules with
   `/auto memory` and remove overly broad ones with `/auto forget <id>`.

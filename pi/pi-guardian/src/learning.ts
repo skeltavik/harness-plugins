@@ -317,10 +317,11 @@ export function rankPrecedents<T extends RankablePrecedent>(
 		} else if ((p.signature?.tool ?? p.toolName) === querySig.tool) categoryMatch = "tool";
 
 		const catScore = { exact: 1, verb: 0.6, tool: 0.3, none: 0 }[categoryMatch];
-		const semantic =
+		const similarity =
 			opts.queryEmbedding && p.embedding && p.embedding.length === opts.queryEmbedding.length
-				? Math.max(0, cosine(opts.queryEmbedding, p.embedding))
+				? cosine(opts.queryEmbedding, p.embedding)
 				: undefined;
+		const semantic = similarity !== undefined && Number.isFinite(similarity) ? Math.max(0, similarity) : undefined;
 		const textScore = semantic === undefined ? lexical[i] : 0.4 * lexical[i] + 0.6 * semantic;
 		const confirmations = Math.min(0.05, 0.02 * Math.log2(p.count + 1));
 		const recency = Math.max(0, 0.03 * (1 - (now - p.updatedAt) / (30 * 24 * 3600_000)));

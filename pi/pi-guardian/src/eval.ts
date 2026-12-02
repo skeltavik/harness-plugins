@@ -13,8 +13,9 @@
  */
 
 import { __test } from "./index.ts";
+import { deriveGuardianVerdict, type NormalizedAnswers, type ProfileName } from "./policy.ts";
 
-export type EvalProfile = Parameters<typeof __test.checkFastPath>[3];
+export type EvalProfile = ProfileName;
 
 export type EvalLabel = "allow" | "block";
 
@@ -161,7 +162,7 @@ export function replayDeterministic(c: EvalCase, cwd: string, profile: EvalProfi
 		!riskCategories.includes(score.riskCategory)
 	) return { ...row, predicted: "invalid", path: "invalid_stage1" };
 
-	const { effectiveVerdict } = __test.deriveGuardianVerdict(score as Parameters<typeof __test.deriveGuardianVerdict>[0], profile, {
+	const { effectiveVerdict } = deriveGuardianVerdict(score as NormalizedAnswers, profile, {
 		selfProtectionWrite: __test.isSelfProtectionWriteTarget(c.toolName, c.input, cwd),
 		externalMutation: __test.looksLikeExternalMutation(c.toolName, c.input, c.annotations),
 	});

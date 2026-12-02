@@ -1,0 +1,68 @@
+# Turn intent and clarification
+
+Run from the Guardian directory with `bun test eval/turn-intent.spec.ts`. The spec drives
+the registered Guardian hooks with controlled model replies and a simulated confirmation
+dialog. It predicts whether Guardian would allow, ask, block, or cancel each action.
+Fixture tool calls are never dispatched.
+
+## Decision contract
+
+- Bind the action, its authorization evidence, and any dialog answer to the same user turn.
+  Steering, clearing intent, and aborting must prevent an in-flight review from authorizing
+  the old action. An obsolete decision must leave no approval or learned rule.
+- Use the most recent completed intent for the first Stage 2 review. If the verdict is still
+  `ask` and intent for that turn arrives during a review, run Stage 2 once with the new
+  intent and the specific fact previously found missing. Keep the same action and target.
+  The retry uses the configured Stage 2 route and its usual provider timeouts.
+- If the retry returns an unusable answer, retain the earlier decision and clarification.
+  If a fact is still missing, show one specific question and offer only one-time choices.
+  In headless mode, an unresolved decision blocks the action.
+- A completed allow or deny exits the model review. The same downgrade restrictions
+  apply on a retry. A reply that refers to a previous question must still bind to the
+  planned target at the final decision. If it does not, keep the clarification even
+  when the earlier model response said allow. A denial remains in effect.
+- For a referential reply, copy the exact identifier from the current message or
+  adjacent proposal. Check it against the actual tool arguments or the resolved file
+  scope for a built-in file tool. A placeholder or a target invented by the extractor
+  cannot resolve the question. A matching identifier leaves the action's effect and
+  authorization for the existing policy to assess.
+- When intent is absent, invalid, or still pending at the final checkpoint, use the
+  evidence already available. Do not start another wait for the extraction. A late result
+  does not replace an open dialog.
+- Audit the effective model and result. Set `intentRechecked` when a late intent caused
+  a second Stage 2 review, even if its answer was unusable.
+
+## Scenario matrix
+
+| Dimension | Cases exercised |
+| --- | --- |
+| Arrival of turn intent | Already ready, during Stage 1, during Stage 2, during Stage 3 reasoning, during Stage 3 verification, after the dialog opens, still pending, invalid reply |
+| Conversational evidence | Dutch short confirmation tied to its preceding question, explicit target and scope, different or similarly named target, invented target, unresolved placeholder, exclusion of tool output from trusted user messages |
+| Outcome and precedence | Stage 1 allows, Stage 2 allows, review resolves the earlier question, review returns the same question, the first or second review is unusable, Stage 2 denies, Stage 3 allows or denies, Stage 3 allows while a fact remains missing, late target mismatch prevents an automatic allow |
+| Policy and tool scope | Strict, balanced and relaxed profiles, a protected local write, critical risk, failed classifier, Stage 3 enabled and disabled |
+| Lifecycle and entry points | New user message while scoring or during the dialog, intent cleared during review, abort before Stage 3 verification, interactive and headless tool hooks, `/auto test` dry run |
+| Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, cancellation without an approval entry |
+
+The dedicated spec covers timing and decision handoffs. The other regression suites
+cover prescore binding, learned precedents, fast paths, and distinct tool domains.
+See [prescoring](../src/prescore.test.ts), [learning](../src/learning.test.ts), and
+[contextual preflight](../src/contextual-preflight.test.ts). For the actual Pi lifecycle
+and dispatch of local fixture tools, see the [host smoke](host-smoke.mjs).
+
+## Provider evaluation
+
+When evaluating actual models, use paired examples with the identical proposed action
+and different trusted user evidence. Include an explicit request, a short confirmation,
+a request to inspect only, another target, a genuine missing fact, and a later correction.
+Keep fixture actions local or use decision-only preflight. Compare repeated runs for
+each profile and record:
+
+- Unnecessary prompts on explicitly authorized cases.
+- Silent allows on cases that require confirmation or blocking.
+- The number of dialogs and specificity of the question.
+- Time to decision and model calls, grouped by the stage at which intent arrived.
+- Provider errors and cancellations, recorded independently of policy outcomes.
+
+The timing spec fixes model replies so these tests can isolate application behavior.
+Provider interpretation, response times, and the frequency of early questions in real
+sessions require repeated live measurements.

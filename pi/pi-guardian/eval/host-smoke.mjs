@@ -198,30 +198,43 @@ if (process.argv[2] !== "--isolated") {
 			// real session's steering boundary. Only model/UI responses are synthetic.
 			const extension = join(agentDir, "extensions", "sample");
 			const modalChoices = [];
+			const notifications = [];
 			const classifierScopes = [];
 			const registry = runner.getModelRegistry();
 			const choice = (value) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
 			registry.getAvailableOfType = async () => [model];
-			registry.getAvailable = async () => [model];
+			const realGetAvailable = registry.getAvailable;
+			registry.getAvailable = () => [model];
 			registry.classify = async (_, { state }) => {
 				classifierScopes.push(state.turn_approved_scopes ?? []);
-				return { stopReason: "stop", answers: {
+				return { provider: "fixture-classifier", model: "judge", stopReason: "stop", answers: {
 					risk_level: choice("low"), user_authorization: choice("unknown"),
 					risk_category: choice("none"), prompt_injection: { type: "bool", probability: 0 },
 				} };
 			};
-			registry.streamSimple = (_, { messages }) => ({ async result() {
-				const data = JSON.parse(messages[0].content);
-				const text = data.stage1_flag ? '{"verdict":"allow","what":"Writes one fixture file."}'
-					: '{"primary_goal":"Local offline fixture","current_turn_request":"Review this fixture write"}';
-				return { stopReason: "stop", content: [{ type: "text", text }] };
-			} });
+			const modelRequests = [];
+			registry.streamSimple = (_, { messages }, options) => {
+				modelRequests.push({ sessionId: options?.sessionId, disableContinuation: options?.disableContinuation });
+				return { async result() {
+					const data = JSON.parse(messages[0].content);
+					const text = data.stage1_flag ? '{"verdict":"allow","what":"Writes one fixture file."}'
+						: '{"primary_goal":"Local offline fixture","current_turn_request":"Review this fixture write"}';
+					return {
+						provider: "fixture-chat",
+						model: "verifier",
+						responseModel: "verifier-snapshot",
+						stopReason: "stop",
+						content: [{ type: "text", text }],
+					};
+				} };
+			};
 			await session.bindExtensions({ mode: "interactive", uiContext: {
 				select: async (_, choices) => {
 					modalChoices.push(choices);
 					return modalChoices.length === 1 ? choices.find(c => c.endsWith(" this turn")) : "Block once";
 				},
-				setStatus() {}, notify() {}, setEditorComponent() {}, setTitle() {}, setFooter() {},
+				notify: (message, type) => notifications.push({ message, type }),
+				setStatus() {}, setEditorComponent() {}, setTitle() {}, setFooter() {},
 			} });
 			const write = (id) => [{ type: "toolCall", id, name: "write", arguments: {
 				path: join(extension, id + ".txt"), content: id,
@@ -251,6 +264,60 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(readFileSync(join(extension, "reuse.txt"), "utf8"), "reuse");
 			assert.throws(() => accessSync(join(extension, "after-steer.txt")), { code: "ENOENT" });
 			assert.deepEqual(classifierScopes, [[], [realpathSync(extension)], []], "Turn scope crossed a user boundary or skipped classification");
+			assert(modelRequests.length > 0, "Guardian did not request a model");
+			for (const request of modelRequests) {
+				assert.deepEqual(request, { sessionId: session.sessionId, disableContinuation: true });
+			}
+			registry.getAvailable = realGetAvailable;
+			await runner.getCommand("auto").handler("stage2 session", runner.createCommandContext());
+			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
+			await runner.getCommand("auto").handler("stage2 auto", runner.createCommandContext());
+			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
+			await runner.getCommand("auto").handler("stage2 route gateway/vendor/verifier session", runner.createCommandContext());
+			await runner.getCommand("auto").handler("stage2 route auto", runner.createCommandContext());
+			assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, ["gateway/vendor/verifier", "session"]);
+			registry.getAvailableOfType = async () => [model, { ...model, provider: "second-fixture" }];
+			await runner.getCommand("auto").handler("model openai/offline-fixture", runner.createCommandContext());
+			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).classifier, "openai/offline-fixture");
+			await runner.getCommand("auto").handler("model auto", runner.createCommandContext());
+			await runner.getCommand("auto").handler("similarity embeddings", runner.createCommandContext());
+			const guardianSettings = JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8"));
+			assert.equal(guardianSettings.classifier, "openai/offline-fixture", "Ambiguous auto selection changed the configured classifier");
+			assert.equal(guardianSettings.embeddingModel, undefined);
+			assert.equal(guardianSettings.similarityBackend, "lexical");
+			const guardianSettingsPath = join(agentDir, "auto-mode.json");
+			const auto = runner.getCommand("auto");
+			const commandCtx = runner.createCommandContext();
+			writeFileSync(guardianSettingsPath, JSON.stringify({
+				...guardianSettings, embeddingModel: "gateway/embedding-one", futureSetting: { keep: true },
+			}));
+			await auto.handler("similarity embeddings", commandCtx);
+			const withEmbeddings = JSON.parse(readFileSync(guardianSettingsPath, "utf8"));
+			assert.equal(withEmbeddings.similarityBackend, "embeddings");
+			writeFileSync(guardianSettingsPath, JSON.stringify({ ...withEmbeddings, embeddingModel: "gateway/embedding-two" }));
+			await auto.handler("stage3 off", commandCtx);
+			const updatedSettings = JSON.parse(readFileSync(guardianSettingsPath, "utf8"));
+			assert.deepEqual(updatedSettings.futureSetting, { keep: true });
+			assert.equal(updatedSettings.stage3Enabled, false);
+			await auto.handler("status", commandCtx);
+			assert.match(notifications.at(-1)?.message, /Learning: embeddings \(gateway\/embedding-two\)/);
+			// A second writer updates settings while this Pi session still has its previous values.
+			await auto.handler("trust add mcp__retired__*", commandCtx);
+			writeFileSync(guardianSettingsPath, JSON.stringify({
+				...updatedSettings, trustedTools: ["mcp__other__*"], stage3Enabled: true,
+			}));
+			await auto.handler("stage3", commandCtx);
+			const toggledSettings = JSON.parse(readFileSync(guardianSettingsPath, "utf8"));
+			assert.equal(toggledSettings.stage3Enabled, false);
+			assert.deepEqual(toggledSettings.trustedTools, ["mcp__other__*"]);
+			writeFileSync(guardianSettingsPath, JSON.stringify({ ...toggledSettings, trustedTools: ["mcp__extra__*"] }));
+			await auto.handler("trust add mcp__notes__*", commandCtx);
+			assert.deepEqual(JSON.parse(readFileSync(guardianSettingsPath, "utf8")).trustedTools, ["mcp__extra__*", "mcp__notes__*"]);
+			const incompleteSettings = '{"embeddingModel":';
+			writeFileSync(guardianSettingsPath, incompleteSettings);
+			await auto.handler("stage3 on", commandCtx);
+			assert.equal(readFileSync(guardianSettingsPath, "utf8"), incompleteSettings);
+			assert.match(notifications.at(-1)?.message, /fix the JSON in auto-mode\.json/);
 			assert.deepEqual(errors, [], "Guardian threw from a host event");
 			assert.equal(fetchAttempts, 0, "Guardian attempted network access in the offline smoke");
 			assert.equal(runner.getAllRegisteredTools().some(({ definition }) => definition.name === "web_search"), false);
@@ -265,6 +332,8 @@ if (process.argv[2] !== "--isolated") {
 		assert(entries.slice(0, 2).every((entry) => entry.toolName === "bash" && entry.outcome === "blocked_auto"),
 			"Guardian did not persist the expected fail-closed Bash decisions");
 		assert.deepEqual(entries.slice(2).map(entry => entry.outcome), ["allowed_user", "allowed_turn_grant", "blocked_user"]);
+		assert.equal(entries[3].models.stage1, "fixture-classifier/judge");
+		assert.equal(entries[3].models.stage2, "fixture-chat/verifier-snapshot");
 		console.log(`Pi ${VERSION} clean-installed the catalog, exercised built-in Bash dispatch and verified Guardian audit offline.`);
 	}
 }

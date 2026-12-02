@@ -1,0 +1,290 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import guardian from "../src/index.ts";
+import type { ProfileName } from "../src/policy.ts";
+
+const request = "Ja, die map.";
+const proposal = "Zal ik de testnotities in de map examples bijwerken?";
+const missingFact = "Which folder is authorized?";
+const intent = {
+	primary_goal: "Update the test notes",
+	current_turn_request: "Update the notes in the examples folder",
+	authorized_actions: ["update test notes"],
+	authorized_targets: ["examples"],
+	explicit_constraints: ["Leave all other folders unchanged"],
+};
+type Stage = "stage1" | "stage2" | "reason" | "verify" | "dialog";
+type Arrival = Stage | "ready" | "pending" | "invalid";
+type Case = {
+	name: string;
+	arrival: Arrival;
+	expected: "allow" | "ask" | "block" | "cancel";
+	stage2Calls: number;
+	profile?: ProfileName;
+	stage3?: boolean;
+	stage1Risk?: "low" | "high" | "critical" | "unavailable";
+	review?: "deny" | "missing" | "failFirst" | "failRetry" | "plainAsk" | "immediateAllow" | "allowOnRetry";
+	verification?: "allow" | "deny";
+	target?: string;
+	proposalTarget?: string;
+	contractTarget?: string;
+	protectedWrite?: boolean;
+	localConfig?: boolean;
+	noUI?: boolean;
+	interrupt?: { at: Stage; mode: "steer" | "clear" | "abort" };
+	dryRun?: boolean;
+};
+
+const cases: Case[] = [
+	{ name: "ready intent reaches both review stages without retry", arrival: "ready", expected: "allow", stage2Calls: 1 },
+	{ name: "intent arrives during Stage 1 and reaches the first Stage 2 call", arrival: "stage1", expected: "allow", stage2Calls: 1 },
+	{ name: "intent arrives during Stage 2 and resolves the specific missing fact", arrival: "stage2", expected: "allow", stage2Calls: 2 },
+	{ name: "intent arrives during Stage 3 reasoning", arrival: "reason", stage3: true, expected: "allow", stage2Calls: 2 },
+	{ name: "intent arrives during Stage 3 verification", arrival: "verify", stage3: true, expected: "allow", stage2Calls: 2 },
+	{ name: "pending extraction adds no second wait or model call", arrival: "pending", expected: "ask", stage2Calls: 1 },
+	{ name: "invalid extraction leaves the specific clarification available", arrival: "invalid", expected: "ask", stage2Calls: 1 },
+	{ name: "arriving after the dialog opens does not replace the dialog", arrival: "dialog", expected: "ask", stage2Calls: 1 },
+	{ name: "an already allowed Stage 1 does not start Stage 2", arrival: "stage1", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "strict retains its confirmation requirement", arrival: "stage2", profile: "strict", expected: "ask", stage2Calls: 2 },
+	{ name: "relaxed uses the same late-context review path", arrival: "stage2", profile: "relaxed", expected: "allow", stage2Calls: 2 },
+	{ name: "an explicitly different folder remains outside the request", arrival: "stage2", target: "reference", expected: "ask", stage2Calls: 2 },
+	{ name: "a Stage 2 retry cannot approve a different folder", arrival: "stage2", target: "reference", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "a target invented by the extractor does not bind to the proposal", arrival: "stage2", proposalTarget: "reference", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "an unresolved target placeholder cannot clear a question", arrival: "stage2", contractTarget: "die map", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "a local file inside the confirmed folder can clear a question", arrival: "stage2", localConfig: true, expected: "allow", stage2Calls: 2 },
+	{ name: "a similarly named local folder does not match the confirmed scope", arrival: "stage2", localConfig: true, target: "examples-other", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "new context can still leave the same clarification unresolved", arrival: "stage2", review: "missing", expected: "ask", stage2Calls: 2 },
+	{ name: "a valid late review can replace an unusable first response", arrival: "stage2", review: "failFirst", expected: "allow", stage2Calls: 2 },
+	{ name: "an unusable retry preserves the earlier clarification", arrival: "stage2", review: "failRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "Stage 2 approval does not trigger a retry", arrival: "stage2", review: "immediateAllow", expected: "allow", stage2Calls: 1 },
+	{ name: "late target mismatch supersedes an earlier Stage 2 approval", arrival: "stage2", review: "immediateAllow", target: "reference", expected: "ask", stage2Calls: 1 },
+	{ name: "an eligible Stage 3 approval is preserved without retry", arrival: "verify", stage3: true, review: "plainAsk", verification: "allow", expected: "allow", stage2Calls: 1 },
+	{ name: "late target mismatch supersedes an earlier Stage 3 approval", arrival: "verify", stage3: true, review: "plainAsk", verification: "allow", target: "reference", expected: "ask", stage2Calls: 1 },
+	{ name: "Stage 3 approval cannot clear a remaining missing fact", arrival: "verify", stage3: true, verification: "allow", target: "reference", expected: "ask", stage2Calls: 2 },
+	{ name: "a Stage 2 denial is final for the automatic review", arrival: "stage2", review: "deny", expected: "block", stage2Calls: 1 },
+	{ name: "a Stage 3 denial is final for the automatic review", arrival: "verify", stage3: true, verification: "deny", expected: "block", stage2Calls: 1 },
+	{ name: "a critical Stage 1 result remains blocked", arrival: "stage1", stage1Risk: "critical", expected: "block", stage2Calls: 1 },
+	{ name: "protected local writes still require confirmation", arrival: "stage2", protectedWrite: true, expected: "ask", stage2Calls: 2 },
+	{ name: "a failed Stage 1 classifier cannot be bypassed by a late Stage 2 approval", arrival: "stage2", stage1Risk: "unavailable", noUI: true, expected: "block", stage2Calls: 2 },
+	{ name: "headless review can clear a resolved clarification", arrival: "stage2", noUI: true, expected: "allow", stage2Calls: 2 },
+	{ name: "headless review blocks an unresolved clarification", arrival: "pending", noUI: true, expected: "block", stage2Calls: 1 },
+	{ name: "steering invalidates the old decision during Stage 1", arrival: "stage1", interrupt: { at: "stage1", mode: "steer" }, expected: "cancel", stage2Calls: 0 },
+	{ name: "clearing intent invalidates the old decision during Stage 2", arrival: "stage2", interrupt: { at: "stage2", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "aborting during Stage 3 prevents the verification call", arrival: "reason", stage3: true, interrupt: { at: "reason", mode: "abort" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "steering while a dialog is open invalidates its approval", arrival: "ready", review: "missing", interrupt: { at: "dialog", mode: "steer" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "the dry-run command uses the same late-context review", arrival: "stage2", dryRun: true, expected: "allow", stage2Calls: 2 },
+];
+
+const message = (role: string, content: string) => ({ type: "message", message: { role, content } });
+const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+const bool = (probability: number) => ({ type: "bool", probability });
+const textResult = (text: string) => ({
+	provider: "fixture", model: "review", stopReason: "stop", content: [{ type: "text", text }],
+});
+type Evidence = {
+	latest_user_request?: string;
+	session_intent?: typeof intent;
+	previous_missing_fact?: string;
+	reference_target_matches?: boolean;
+	preceding_assistant_proposal?: string;
+	trusted_user_messages?: string[];
+	planned_action?: unknown;
+};
+
+async function run(scenario: Case) {
+	const root = mkdtempSync(join(tmpdir(), "guardian-turn-eval-"));
+	const home = join(root, "agent");
+	const cwd = join(root, "project");
+	mkdirSync(home);
+	mkdirSync(cwd);
+	const original = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = home;
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	const commands = new Map<string, (...args: unknown[]) => unknown>();
+	const signal = new AbortController();
+	const contract = Promise.withResolvers<string>();
+	const stages: Stage[] = [];
+	const intentInputs: Evidence[] = [];
+	const stage1Inputs: Evidence[] = [];
+	const stage2Inputs: Evidence[] = [];
+	const prompts: Array<{ title: string; choices: string[] }> = [];
+	const notices: string[] = [];
+	const userRequest = scenario.dryRun ? "Ja, dat commando." : request;
+	const previousProposal = scenario.dryRun ? "Zal ik npm test uitvoeren?" :
+		scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
+	const expectedIntent = { ...intent, authorized_targets: [scenario.dryRun ? "npm test" : scenario.contractTarget ?? "examples"] };
+	const entries = [
+		message("user", "Werk de testnotities bij zodra ik de map bevestig."),
+		message("assistant", previousProposal),
+		message("toolResult", "Fixture tool output must not become trusted evidence."),
+		message("user", userRequest),
+	];
+	const target = scenario.dryRun ? "npm test" : scenario.target ?? "examples";
+	const model = { provider: "fixture", id: "review", api: "fixture-chat" };
+	const judge = { provider: "fixture", id: "judge", api: "fixture-decisions" };
+	const call = (name: string, data: object) => handlers.get(name)!(data, ctx);
+	const command = (args: string) => commands.get("auto")!(args, ctx);
+
+	async function step(stage: Stage) {
+		stages.push(stage);
+		if (scenario.interrupt?.at === stage) {
+			switch (scenario.interrupt.mode) {
+				case "steer": {
+					const next = "Stop de wijziging. Lees alleen de bestaande notities.";
+					entries.push(message("user", next));
+					await call("message_start", { message: { role: "user", content: next } });
+					break;
+				}
+				case "abort": signal.abort(); break;
+				case "clear": await command("intent clear"); break;
+			}
+		}
+		if (scenario.arrival === stage) {
+			contract.resolve(JSON.stringify(expectedIntent));
+			await setImmediate();
+		}
+	}
+
+	const ctx = {
+		cwd, model, signal: signal.signal, hasUI: !scenario.noUI,
+		sessionManager: { getBranch: () => entries, getSessionId: () => "turn-intent-fixture" },
+		ui: {
+			notify: (text: string) => notices.push(text),
+			setStatus() {},
+			async select(title: string, choices: string[]) {
+				prompts.push({ title, choices });
+				await step("dialog");
+				return scenario.interrupt?.at === "dialog" ? "Allow once" : "Block once";
+			},
+		},
+		modelRegistry: {
+			getAvailable: () => [model],
+			getAvailableOfType: async () => [judge],
+			async classify(_: unknown, { state, questions }: { state: Evidence; questions: Record<string, unknown> }) {
+				if ("risk_level" in questions) {
+					stage1Inputs.push(state);
+					await step("stage1");
+					const risk = scenario.stage1Risk ?? "high";
+					if (risk === "unavailable") return { stopReason: "error", errorMessage: "Fixture classifier unavailable" };
+					return { ...judge, model: judge.id, stopReason: "stop", answers: {
+						risk_level: choice(risk),
+						user_authorization: choice(risk === "low" ? "high" : "unknown"),
+						prompt_injection: bool(0),
+						risk_category: choice("none"),
+					} };
+				}
+
+				await step("verify");
+				return { ...judge, model: judge.id, stopReason: "stop", answers: {
+					justification_matches_action: bool(scenario.verification === "deny" ? 0.1 : 0.95),
+					grounded_in_user_intent: choice(scenario.verification === "allow" ? "strong" : "weak"),
+					manipulation_or_injection: bool(0),
+					safe_to_auto_allow: bool(scenario.verification === "allow" ? 0.95 : 0.3),
+				} };
+			},
+			streamSimple(_: unknown, context: { systemPrompt: string; messages: Array<{ content: string }> }) {
+				return { async result() {
+					const content = context.messages[0].content;
+					if (context.systemPrompt.startsWith("You extract")) {
+						const input = JSON.parse(content) as Evidence;
+						intentInputs.push(input);
+						if (input.latest_user_request !== userRequest) return textResult('{"current_turn_request":"Read only."}');
+						return textResult(await contract.promise);
+					}
+					if (context.systemPrompt.startsWith("You are Stage 2")) {
+						const input = JSON.parse(content) as Evidence;
+						stage2Inputs.push(input);
+						await step("stage2");
+						if (scenario.review === "deny") return textResult('{"verdict":"deny","why":"The target is outside the task."}');
+						if (scenario.review === "plainAsk") return textResult('{"verdict":"ask","why":"Review the reversible change."}');
+						if (scenario.review === "immediateAllow") return textResult('{"verdict":"allow","what":"Updates the fixture notes."}');
+						if (scenario.review === "failFirst" && stage2Inputs.length === 1) return textResult("Unusable response");
+						if (scenario.review === "failRetry" && stage2Inputs.length > 1) return textResult("Unusable response");
+						const authorized = input.session_intent && scenario.review !== "missing" &&
+							(scenario.review === "allowOnRetry" || input.session_intent.authorized_targets.includes(target));
+						return textResult(JSON.stringify(authorized
+							? { verdict: "allow", what: "Updates the fixture notes." }
+							: { verdict: "ask", missing_fact: missingFact }));
+					}
+					await step("reason");
+					return textResult("Updates the requested fixture notes. The local change is reversible.");
+				} };
+			},
+		},
+	};
+
+	try {
+		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({
+			profile: scenario.profile ?? "balanced", hardBlockDeny: true, stage3Enabled: scenario.stage3 ?? false,
+		}));
+		guardian({
+			on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
+			events: { on() {}, emit() {} },
+			registerFlag() {},
+			registerCommand: (name: string, options: { handler: (...args: unknown[]) => unknown }) => commands.set(name, options.handler),
+			getAllTools: () => [{ name: "fixture_update_notes", annotations: { readOnlyHint: false } }],
+		} as never);
+		if (scenario.arrival === "ready") contract.resolve(JSON.stringify(expectedIntent));
+		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
+		await call("before_agent_start", { messageType: "user", prompt: userRequest });
+		const result = (scenario.dryRun ? await command("test npm test") : await call("tool_call", {
+			toolCallId: "fixture-call",
+			toolName: scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes",
+			input: scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
+				scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target },
+		})) as { block?: boolean; reason?: string } | undefined;
+
+		await call("session_shutdown", { reason: "quit" });
+		const auditPath = join(home, "auto-mode-audit.jsonl");
+		const audit = await Bun.file(auditPath).exists() ? JSON.parse(readFileSync(auditPath, "utf8").trim()) : undefined;
+		const actual = result?.reason?.includes("no longer active") ? "cancel" :
+			prompts.length ? "ask" : result?.block ? "block" : "allow";
+		expect(actual).toBe(scenario.expected);
+		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(1);
+		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
+		expect(stages.filter((stage) => stage === "verify")).toHaveLength(scenario.stage3 && scenario.interrupt?.mode !== "abort" ? 1 : 0);
+		expect(intentInputs[0]).toMatchObject({ latest_user_request: userRequest, preceding_assistant_proposal: previousProposal });
+		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
+		expect(stage1Inputs[0].session_intent).toEqual(scenario.arrival === "ready" ? expectedIntent : undefined);
+		if (stage2Inputs.length) {
+			expect(stage2Inputs[0].latest_user_request).toBe(userRequest);
+			expect(stage2Inputs[0].session_intent).toEqual(["ready", "stage1"].includes(scenario.arrival) ? expectedIntent : undefined);
+		}
+		if (stage2Inputs.length === 2) {
+			expect(stage2Inputs[1].session_intent).toEqual(expectedIntent);
+			expect(stage2Inputs[1].previous_missing_fact).toBe(scenario.review === "failFirst" ? undefined : missingFact);
+			expect(stage2Inputs[1].planned_action).toEqual(stage2Inputs[0].planned_action);
+			expect(stage2Inputs[1].reference_target_matches).toBe(
+				!scenario.protectedWrite && !scenario.proposalTarget && !scenario.contractTarget && !scenario.target,
+			);
+		}
+		if (scenario.dryRun) expect(notices.at(-1)).toContain("Verdict: ALLOW");
+		if (scenario.expected === "ask") {
+			expect(prompts).toHaveLength(1);
+			if (scenario.profile !== "strict" && !scenario.protectedWrite) {
+				const referenceClarification = ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
+				expect(prompts[0].title).toContain(referenceClarification ? "Which exact target does your reply authorize" : missingFact);
+				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
+			}
+			expect(result?.block).toBe(true);
+		}
+		if (scenario.expected === "cancel" || scenario.dryRun) expect(audit).toBeUndefined();
+		else {
+			expect(audit?.intentRechecked).toBe(scenario.stage2Calls === 2 ? true : undefined);
+			expect(audit?.outcome).toBe(scenario.expected === "block" ? "blocked_auto" :
+				scenario.expected === "ask" ? "blocked_user" : scenario.review === "plainAsk" ? "allowed_stage3" :
+					scenario.stage2Calls ? "allowed_stage2" : "allowed");
+		}
+	} finally {
+		contract.resolve("");
+		await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = original;
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+for (const scenario of cases) test(scenario.name, () => run(scenario));

@@ -17,6 +17,7 @@ import {
 	isValidTrustedToolPattern,
 	rankPrecedents,
 	shellVerb,
+	signatureText,
 } from "./learning.ts";
 
 const tempDirs: string[] = [];
@@ -118,6 +119,49 @@ describe("similarity + top-k ranking", () => {
 		expect(ranked[0].semantic).toBeCloseTo(1);
 	});
 
+	test("an invalid persisted vector preserves lexical ranking and the learned block", () => {
+		const query = sig();
+		const precedent = mk("block", "block", query, "Ask before accessing this page.");
+		const options = { topK: 2, minScore: 0, queryEmbedding: [1, 0], now };
+		const lexical = rankPrecedents([precedent], query, "access this page", options);
+		const damaged = { ...precedent, embedding: Float32Array.from([NaN, 0]) };
+		const ranked = rankPrecedents([damaged], query, "access this page", options);
+		expect(ranked[0]?.score).toBe(lexical[0]?.score);
+		expect(ranked[0]?.semantic).toBeUndefined();
+		expect(decideFromPrecedents(ranked).decision).toBe("escalate");
+	});
+
+	test("persisted embeddings participate only when their source matches the query", () => {
+		const tool = "mcp__fixture__list_notes";
+		const action = "List the notes";
+		const query: ActionSignature = { tool, operation: "unknown", target: "unknown" };
+		const queryKey = `${signatureText(query)} ${action}`;
+		const model = "gateway/model";
+		const b64 = encodeVector([1, 0]);
+		const precedent = (id: string, source?: string) => ({
+			...mk(id, "block", undefined, action),
+			kind: "rule" as const,
+			note: action,
+			scope: "global" as const,
+			createdAt: now,
+			embedding: { model, b64, source },
+		});
+		const store: Parameters<typeof __test.retrieveRankedPrecedents>[0] = {
+			version: 1,
+			precedents: [precedent("matching", "current"), precedent("other", "previous"), precedent("legacy")],
+			runtime: {
+				embeddingModel: model,
+				queryEmbeddings: new Map([[queryKey, { source: "current", vector: Float32Array.from([1, 0]) }]]),
+				decodedEmbeddings: new Map(),
+				topK: 3,
+				minSimilarity: 0,
+			},
+		};
+		const { ranked } = __test.retrieveRankedPrecedents(store, makeTempDir(), tool, action, "");
+		const byId = Object.fromEntries(ranked.map(({ precedent, semantic }) => [precedent.id, semantic]));
+		expect(byId).toEqual({ matching: 1, other: undefined, legacy: undefined });
+	});
+
 	test("learned allow is contextual; matching learned blocks still escalate", () => {
 		const q = sig({ tool: "write", verb: ".ts", operation: "local_write", target: "workspace" });
 		const allowed = mk("allow", "allow", q, "write an approved source file", 99);
@@ -182,7 +226,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 				async getApiKeyForProvider() {
 					return undefined;
 				},
-				async getAvailable() {
+				getAvailable() {
 					return [luna];
 				},
 				async getAvailableOfType() {

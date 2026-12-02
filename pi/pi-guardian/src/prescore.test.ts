@@ -35,7 +35,7 @@ function setup(dir: string) {
 		sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", content: batch } }] },
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
-			async getAvailable() { return [model]; },
+			getAvailable() { return [model]; },
 			async getAvailableOfType() { return [{ provider: "mock", id: "mock-classifier", api: "mock-api" }]; },
 			async getProviderAuth() { return undefined; },
 			async getApiKeyForProvider() { return undefined; },

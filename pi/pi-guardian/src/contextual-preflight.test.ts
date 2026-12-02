@@ -52,7 +52,7 @@ test("identical calls in four non-Git domains preserve context and measure real 
 						sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: request } }] },
 						modelRegistry: {
 							getAvailableOfType: async () => [{ provider: "fixture", id: "fixture", api: "fixture" }],
-							getAvailable: async () => [],
+							getAvailable: () => [],
 							streamSimple: (_: unknown, context: { messages: Array<{ content: string }> }) => ({
 								async result() {
 									verification.push(JSON.parse(context.messages[0].content));
@@ -150,7 +150,7 @@ test("binds a one-word reply to an adjacent proposal without granting other effe
 				] },
 				modelRegistry: {
 					getAvailableOfType: async () => [model],
-					getAvailable: async () => [model],
+					getAvailable: () => [model],
 					streamSimple: (_: unknown, { messages }: { messages: { content: string }[] }) => ({
 						async result() {
 							const payload = JSON.parse(messages[0]!.content);
@@ -221,7 +221,7 @@ test("binds a short preference to the preceding question without widening permis
 			{ type: "message", message: { role: "assistant", content: [{ type: "text", text: proposal }] } },
 		] },
 		modelRegistry: {
-			getAvailableOfType: async () => [model], getAvailable: async () => [model],
+			getAvailableOfType: async () => [model], getAvailable: () => [model],
 			streamSimple: (_: unknown, p: { systemPrompt: string; messages: { content: string }[] }) => ({
 				async result() {
 					evidence = JSON.parse(p.messages[0]!.content);

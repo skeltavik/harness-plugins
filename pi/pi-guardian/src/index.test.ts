@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { JsonObject } from "@earendil-works/pi-ai";
 import autoModeExtension, { __test } from "./index.ts";
 
 const tempDirs: string[] = [];
@@ -427,16 +428,18 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 						async getApiKeyForProvider() {
 							return undefined;
 						},
-						async getAvailable() {
+						getAvailable() {
 							return [activeModel];
 						},
 						async getAvailableOfType() {
-							return [{ provider: "mock", id: "mock-classifier", api: "mock-api" }];
+								const first = { provider: "mock", id: "mock-classifier", api: "mock-api" };
+								return classifyCalls === 0 ? [first] : [first, { ...first, provider: "another" }];
 						},
 						getModelOfType() {
 							return undefined;
 						},
-						async classify(_model: unknown, context: { questions: Record<string, unknown> }) {
+							async classify(model: { provider: string }, context: { questions: Record<string, unknown> }) {
+								expect(model.provider).toBe("mock");
 							classifyCalls++;
 							if ("risk_level" in context.questions) {
 								if (mode === "unauth_cred_no_downgrade") {
@@ -620,7 +623,7 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 					async getApiKeyForProvider() {
 						return undefined;
 					},
-					async getAvailable() {
+					getAvailable() {
 						return [luna];
 					},
 					async getAvailableOfType() {
@@ -703,7 +706,11 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 		};
 
 		const origDir = process.env.PI_CODING_AGENT_DIR;
-		process.env.PI_CODING_AGENT_DIR = makeTempDir();
+		const agentDir = makeTempDir();
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		writeFileSync(join(agentDir, "auto-mode.json"), JSON.stringify({
+			stage2Model: ["gateway/fixture-verifier", "session"],
+		}));
 		try {
 			autoModeExtension(pi as never);
 			const toolCall = handlers.get("tool_call");
@@ -711,10 +718,10 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 
 			const seenStage2Models: string[] = [];
 			const prompts: Array<{ title: string; options: string[] }> = [];
-			const activeModel = { provider: "github-copilot", id: "session-active-model", api: "openai-completions" };
+			const activeModel = { provider: "fixture", id: "session-active-model", api: "openai-completions" };
 			const primaryModel = {
-				provider: "github-copilot",
-				id: "gpt-6-luna",
+				provider: "gateway",
+				id: "fixture-verifier",
 				api: "openai-responses",
 				thinkingLevelMap: { off: "none" },
 			};
@@ -731,7 +738,7 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 					async getApiKeyForProvider() {
 						return undefined;
 					},
-					async getAvailable() {
+					getAvailable() {
 						return [primaryModel, activeModel];
 					},
 					async getAvailableOfType() {
@@ -754,7 +761,7 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 					},
 					streamSimple(model: { id: string }) {
 						seenStage2Models.push(model.id);
-						if (model.id === "gpt-6-luna") {
+						if (model.id === "fixture-verifier") {
 							throw new Error("simulated primary failure");
 						}
 						return {
@@ -794,7 +801,7 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 			)) as { block?: boolean } | undefined;
 
 			expect(result?.block).toBe(true);
-			expect(seenStage2Models).toEqual(["gpt-6-luna", "session-active-model"]);
+			expect(seenStage2Models).toEqual(["fixture-verifier", "session-active-model"]);
 			expect(prompts.length).toBe(1);
 			expect(prompts[0].title).toContain("What: Deletes files recursively from root.");
 			expect(prompts[0].title).toContain("Why: Catastrophic irreversible data loss");
@@ -805,27 +812,37 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 		}
 	});
 
-	test("supports Stage 2 model overrides (auto, session, explicit model spec)", async () => {
-		const luna = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
+	test("defaults to the session model and supports an explicitly configured Stage 2 model", () => {
 		const flash = { provider: "github-copilot", id: "mai-code-2-flash", api: "openai-responses" };
 		const active = { provider: "github-copilot", id: "session-active-model", api: "openai-completions" };
+		const registry = { getAvailable: () => [active, flash, { ...flash, provider: "other" }] };
 		const mockCtx = {
 			model: active,
-			modelRegistry: {
-				async getAvailable() {
-					return [active, flash, luna];
-				},
-			},
+			modelRegistry: registry,
 		} as never;
 
-		const autoChain = await __test.pickStage2Models(mockCtx, "auto");
-		expect(autoChain.map((m) => m.id)).toEqual(["gpt-6-luna", "session-active-model"]);
+		const resolve = (spec?: string) => __test.pickStage2Models(mockCtx, spec).map((m) => `${m.provider}/${m.id}`);
+		expect(resolve()).toEqual(["github-copilot/session-active-model"]);
+		expect(resolve("auto")).toEqual(resolve("session"));
+		expect(resolve("github-copilot/mai-code-2-flash")).toEqual(["github-copilot/mai-code-2-flash", "github-copilot/session-active-model"]);
+		expect(resolve("missing/mai-code-2-flash")).toEqual(resolve("session"));
+		expect(resolve("mai-code-2-flash")).toEqual(resolve("session"));
+		expect(__test.pickStage2Models({ modelRegistry: registry } as never, "auto")).toEqual([]);
+	});
 
-		const sessionChain = await __test.pickStage2Models(mockCtx, "session");
-		expect(sessionChain.map((m) => m.id)).toEqual(["session-active-model"]);
+	test("explicit Stage 2 routes use only the listed providers and deduplicate the active model", () => {
+		const active = { provider: "local", id: "session-model" };
+		const fallback = { provider: "gateway", id: "vendor/verifier" };
+		const other = { provider: "unlisted", id: "vendor/verifier" };
+		const ctx = {
+			model: active,
+			modelRegistry: { getAvailable: () => [other, { ...active }, fallback] },
+		} as never;
 
-		const explicitChain = await __test.pickStage2Models(mockCtx, "github-copilot/mai-code-2-flash");
-		expect(explicitChain.map((m) => m.id)).toEqual(["mai-code-2-flash", "session-active-model"]);
+		const resolved = (specs: string[]) => __test.pickStage2Models(ctx, specs).map((model) => `${model.provider}/${model.id}`);
+		expect(resolved(["missing/model", "gateway/vendor/verifier", "session", "local/session-model"])).toEqual(["gateway/vendor/verifier", "local/session-model"]);
+		expect(resolved(["gateway/vendor/verifier"])).toEqual(["gateway/vendor/verifier"]);
+		expect(resolved(["missing/model"])).toEqual([]);
 	});
 });
 
@@ -951,7 +968,7 @@ describe("Session Intent Contract extraction & anchoring", () => {
 					async getApiKeyForProvider() {
 						return undefined;
 					},
-					async getAvailable() {
+					getAvailable() {
 						return [luna];
 					},
 					async getAvailableOfType() {
@@ -1111,6 +1128,9 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 				{
 					type: "tool_result",
 					toolCallId: "tr-1",
+					details: undefined,
+					isError: false,
+					input: { command: "fixture" },
 					toolName: "bash",
 					content: [
 						{
@@ -1127,7 +1147,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			);
 
 			expect(scrubbed.scrubbedCount).toBeGreaterThanOrEqual(3);
-			const outText = scrubbed.result?.content?.[0]?.text ?? "";
+			const outTextBlock = scrubbed.result?.content?.[0];
+			const outText = outTextBlock?.type === "text" ? outTextBlock.text : "";
 			expect(outText).toContain("HTTP 200 ok");
 			expect(outText).toContain("<redacted:auth.json>");
 			expect(outText).toContain("<redacted:mcp.json>");
@@ -1141,6 +1162,9 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 				{
 					type: "tool_result",
 					toolCallId: "tr-2",
+					details: undefined,
+					isError: false,
+					input: { command: "fixture" },
 					toolName: "bash",
 					content: [{ type: "text", text: "HTTP 200 ok\nfields: [\"access\", \"refresh\", \"expires\"]" }],
 				},
@@ -1223,6 +1247,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			{
 				type: "tool_result",
 				toolCallId: "tr-code",
+				details: undefined,
+				isError: false,
 				toolName: "read",
 				input: { path: "src/config.ts" },
 				content: [
@@ -1248,6 +1274,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			{
 				type: "tool_result",
 				toolCallId: "tr-env",
+				details: undefined,
+				isError: false,
 				toolName: "bash",
 				input: { command: "printenv" },
 				content: [
@@ -1261,7 +1289,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			cwd,
 		);
 		expect(envDump.scrubbedCount).toBeGreaterThan(0);
-		const envText = envDump.result?.content?.[0]?.text ?? "";
+		const envTextBlock = envDump.result?.content?.[0];
+		const envText = envTextBlock?.type === "text" ? envTextBlock.text : "";
 		expect(envText).toContain("MY_CUSTOM_SECRET=<redacted>");
 		expect(envText).toContain("KEYBOARD=us_international");
 		expect(envText).toContain("TOKEN_COUNT=100000000");
@@ -1278,6 +1307,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			{
 				type: "tool_result",
 				toolCallId: "tr-evade",
+				details: undefined,
+				isError: false,
 				toolName: "bash",
 				input: { command: "echo hi" },
 				content: [{ type: "text", text: `key:\n${fakePem}\nsplit=${fakeSplitGh}` }],
@@ -1286,7 +1317,8 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			cwd,
 		);
 		expect(evasion.scrubbedCount).toBeGreaterThanOrEqual(2);
-		const evadeText = evasion.result?.content?.[0]?.text ?? "";
+		const evadeTextBlock = evasion.result?.content?.[0];
+		const evadeText = evadeTextBlock?.type === "text" ? evadeTextBlock.text : "";
 		expect(evadeText).toContain("<redacted:private-key>");
 		expect(evadeText).toContain("split=<redacted>");
 		expect(evadeText).not.toContain("synthetic-unit-test-body");
@@ -1299,6 +1331,10 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 			{
 				type: "tool_result",
 				toolCallId: "tr-deep",
+				details: undefined,
+				isError: false,
+				input: { command: "fixture" },
+				content: [],
 				toolName: "bash",
 				structuredContent: deep as never,
 			},
@@ -1310,10 +1346,11 @@ describe("tool_result LLM-egress secret scrubbing", () => {
 });
 
 test("redacts structured credential fields before forwarding without altering ordinary data", () => {
-	const input = { count: 2, records: [{ status: "ok", accessToken: "fixture-value" }, { password: "example" }] };
+	const records: JsonObject[] = [{ status: "ok", accessToken: "fixture-value" }, { password: "example" }];
+	const input = { count: 2, records };
 	const content = [{ type: "text" as const, text: JSON.stringify(input) }];
 	const out = __test.scrubToolResultEvent({ type: "tool_result", toolCallId: "structured",
-		toolName: "fixture_lookup", content, structuredContent: input }, []);
+		toolName: "fixture_lookup", content, structuredContent: input, details: undefined, input: {}, isError: false }, []);
 	expect(out.result?.content?.[0]?.type).toBe("text");
 	expect(JSON.stringify(out.result?.content)).not.toContain("fixture-value");
 	expect(JSON.stringify(out.result?.content)).not.toContain("example");
@@ -1326,6 +1363,7 @@ test("redacts structured credential fields before forwarding without altering or
 test("exact redaction does not scan text it just inserted", () => {
 	const out = __test.scrubToolResultEvent({
 		type: "tool_result", toolCallId: "structured-markers", toolName: "fixture_lookup",
+		details: undefined, input: {}, isError: false,
 		content: [{ type: "text", text: "Sample A" }],
 		structuredContent: { password: ["A", "structured-result"], state: "ok" },
 	}, []);
@@ -1381,7 +1419,7 @@ describe("bounded in-turn write approvals", () => {
 					: mode.choice === "once" ? "Allow once" : "Block once";
 			} },
 			modelRegistry: {
-				getAvailableOfType: async () => [model], getAvailable: async () => [model],
+				getAvailableOfType: async () => [model], getAvailable: () => [model],
 				classify: async (_: unknown, p: { state: unknown; questions: unknown }) => {
 					stage1.push(p.state); questions.push(p.questions);
 					return { stopReason: "stop", answers: {

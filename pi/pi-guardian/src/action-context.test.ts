@@ -89,7 +89,7 @@ test("the real Guardian preflight supplies fresh local facts to the classifier f
 			sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "Clean up the test scratch directory" } }] },
 			modelRegistry: {
 				getAvailableOfType: async () => [{ provider: "fixture", id: "test-classifier", api: "fixture" }],
-				getAvailable: async () => [],
+				getAvailable: () => [],
 				classify: async (_model: unknown, { state }: { state: { verified_local_context?: { tracked_entries: string } } }) => {
 					const tracked = state.verified_local_context?.tracked_entries ?? "not_provided";
 					observed.push(tracked);

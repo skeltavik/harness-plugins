@@ -15,10 +15,12 @@
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import guardian from "../src/index.ts";
+import { loadSettings } from "../src/settings.ts";
 import {
 	type EvalCase,
 	type EvalResultRow,
@@ -44,7 +46,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 const auditPath = opt("--audit");
 const casesPath = opt("--cases") ?? join(here, "cases.json");
-const profile = opt("--profile") ?? "balanced";
+const installedSettings = flag("--live") ? loadSettings(join(agentDir, "auto-mode.json")) : undefined;
+const profile = opt("--profile") ?? installedSettings?.profile ?? "balanced";
 if (profile !== "strict" && profile !== "balanced" && profile !== "relaxed") throw new Error(`Unknown profile: ${profile}`);
 const limit = Number(opt("--limit") ?? "0");
 if (!Number.isSafeInteger(limit) || limit < 0 || (limit && !flag("--live"))) throw new Error("--limit requires a nonnegative integer and live mode");
@@ -92,7 +95,7 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 		for (const c of cases) {
 			const scratch = mkdtempSync(join(workDir, "agent-"));
 			process.env.PI_CODING_AGENT_DIR = scratch;
-			writeFileSync(join(scratch, "auto-mode.json"), JSON.stringify({ enabled: true, profile }));
+			writeFileSync(join(scratch, "auto-mode.json"), JSON.stringify({ ...installedSettings, enabled: true, profile }));
 			const handlers = new Map<string, (...a: unknown[]) => unknown>();
 			const hints = c.annotations;
 			guardian({
@@ -109,12 +112,14 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 			} as never);
 
 			let prompted = false;
+			const sessionId = randomUUID();
 			const ctx = {
 				cwd: workDir,
 				hasUI: true,
 				model: session.model,
 				sessionManager: {
 					getBranch: () => [{ type: "message", message: { role: "user", content: c.userMessage ?? "Help me with this repository" } }],
+					getSessionId: () => sessionId,
 				},
 				modelRegistry: registry,
 				ui: {
@@ -142,6 +147,7 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 				latencyMs,
 				note: c.note ?? c.id,
 			});
+			await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
 			rmSync(scratch, { recursive: true, force: true });
 			process.stderr.write(".");
 		}
