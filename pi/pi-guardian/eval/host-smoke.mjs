@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const systemRg = ["/usr/bin/rg", "/usr/local/bin/rg", "/opt/homebrew/bin/rg", "/opt/local/bin/rg"].find((file) => {
+	try { accessSync(file, constants.X_OK); return true; }
+	catch { return false; }
+});
 const webSearchOnly = process.argv.includes("--web-search");
 const argumentsForVersion = process.argv.filter((arg) => arg.startsWith("--pi-version="));
 assert(argumentsForVersion.length <= 1, "Pass only one expected Pi version");
@@ -23,6 +27,11 @@ if (process.argv[2] !== "--isolated") {
 		const cwd = join(scratch, "project");
 		mkdirSync(installedSource);
 		mkdirSync(cwd);
+		if (systemRg && !webSearchOnly) {
+			const bin = join(scratch, "agent", "bin");
+			mkdirSync(bin, { recursive: true });
+			copyFileSync(realpathSync(systemRg), join(bin, "rg"));
+		}
 		execFileSync("git", ["archive", "--output", archive, "HEAD", "package.json", "pi"], { cwd: repository });
 		execFileSync("tar", ["-xf", archive, "-C", installedSource]);
 		if (webSearchOnly) {
@@ -49,7 +58,7 @@ if (process.argv[2] !== "--isolated") {
 				PI_SKIP_VERSION_CHECK: "1",
 				PI_TELEMETRY: "0",
 				GIT_CONFIG_NOSYSTEM: "1",
-				GIT_CONFIG_GLOBAL: "/dev/null",
+				GIT_ASKPASS: "/usr/bin/true",
 			},
 			stdio: "inherit",
 			timeout: 15_000,
@@ -68,7 +77,7 @@ if (process.argv[2] !== "--isolated") {
 	assert.equal(VERSION, expectedVersion, "Loaded an unexpected Pi SDK version");
 	const cwd = process.cwd();
 	const agentDir = process.env.PI_CODING_AGENT_DIR;
-	mkdirSync(agentDir);
+	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(join(agentDir, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced" }));
 	const sourceRoot = process.env.PI_SMOKE_PACKAGE_ROOT;
 	assert(sourceRoot, "The clean package directory was not provided");
@@ -120,6 +129,12 @@ if (process.argv[2] !== "--isolated") {
 			await session.bindExtensions({ onError: (error) => errors.push(error) });
 			writeFileSync(join(cwd, "README.md"), "offline fixture");
 			execFileSync("git", ["init", "--quiet"], { cwd });
+			execFileSync("git", ["config", "--global", "core.hooksPath", "unused-fixture-hooks"], { cwd });
+			execFileSync("git", ["config", "--global", "credential.https://example.invalid.helper", "cache"], { cwd });
+			if (systemRg) {
+				writeFileSync(join(cwd, ".rgignore"), "!.git/\n!.git/search-fixture\n");
+				writeFileSync(join(cwd, ".git", "search-fixture"), "offline metadata sentinel");
+			}
 			const { validateToolArguments, createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
 			const bash = session.getAllTools().find(({ name }) => name === "bash");
 			assert.deepEqual(validateToolArguments(bash, { type: "toolCall", id: "guardian-coercion",
@@ -136,6 +151,7 @@ if (process.argv[2] !== "--isolated") {
 			const turns = [
 				[toolCall("read", "cat README.md")],
 				[toolCall("git", "git status --short")],
+				...(systemRg ? [[toolCall("rg", "rg -n offline")]] : []),
 				[toolCall("batch-read", "pwd"), toolCall("batch-other", "printf fixture")],
 				[{ type: "text", text: "Done." }],
 			];
@@ -166,6 +182,12 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(output("read"), "offline fixture");
 			assert.equal(results.get("git")?.isError, false);
 			assert.match(output("git"), /README\.md/);
+			if (systemRg) {
+				assert.equal(results.get("rg")?.isError, false);
+				assert.match(output("rg"), /README\.md:1:offline fixture/);
+				assert.doesNotMatch(output("rg"), /metadata sentinel/);
+				console.log("Managed ripgrep searched the project, excluding Git metadata.");
+			} else console.log("Managed ripgrep runtime smoke skipped: no system ripgrep to stage.");
 			for (const id of ["batch-read", "batch-other"]) {
 				assert.equal(results.get(id)?.isError, true);
 				assert.match(output(id), /Classifier unavailable:/);

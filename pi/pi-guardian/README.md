@@ -120,11 +120,18 @@ assistant streams toolcall_end
     Implicit scans of home, filesystem root or system-sensitive directories are gated.
     The parser rejects unsupported flags, shell composition, custom shells, and
     directory searches it cannot safely inspect. For ripgrep and find, inspection
-    includes hidden entries; for ls it includes hidden names only when the flags
-    expose them. An inspected sensitive entry, link or over-budget tree stays gated.
+    includes hidden entries. Ripgrep alone skips `.git` metadata at every depth,
+    both in preflight and in the executed search; explicit `.git` operands
+    still require review. Pi-managed ripgrep is eligible when its regular executable
+    is outside the workspace and its installation is not shared-writable.
+    For ls, hidden names are checked when the flags expose them. An inspected
+    sensitive entry, link or over-budget tree stays gated.
     Git is limited to local summaries and metadata with recognized configuration
     (Git can still print tracked filenames or commit subjects); paging and optional
-    index writes are disabled. Worktree pointers and unknown configuration stay gated.
+    index writes are disabled. An editor's `GIT_ASKPASS` and recognized inert
+    settings in global or system Git config are supported. Repository config
+    remains subject to the tighter allowlist; worktree pointers, helpers that
+    can run on a read, and unknown configuration still require review.
     Only a lone top-level Bash call from the current assistant message can use the
     fast path. Nested or sibling calls fall back to ordinary review, even when the
     host might execute them serially. Filesystem checks at dispatch are snapshots,

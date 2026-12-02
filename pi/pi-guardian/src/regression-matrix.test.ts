@@ -82,7 +82,7 @@ test("recognizes read-only ripgrep with an approved executable; missing ripgrep 
   // resolution only; never execute this dummy binary.
   const checks = { sensitive: __test.isReadSensitivePath, inside: __test.isPathInsideWorkspace, temp: () => false };
   const lookup = (name: string) => name === "rg" ? "/usr/bin/rg" : null;
-  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src'");
+  expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, lookup)).toBe("'/usr/bin/rg' '-n' 'foo' 'src' '--no-config' '--glob' '!.git/**' '--glob' '!**/.git'");
   expect(planReadOnlyBash('rg --no-ignore foo src', cwd, checks, lookup)).toBeNull();
   expect(planReadOnlyBash('rg -n "foo" src', cwd, checks, () => null)).toBeNull();
 });

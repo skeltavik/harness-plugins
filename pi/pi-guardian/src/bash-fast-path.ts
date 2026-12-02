@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, lstatSync, opendirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 type PathChecks = {
 	sensitive(path: string, cwd: string): boolean;
@@ -87,17 +87,17 @@ function shortFlags(arg: string, allowed: string): boolean {
 
 // Inspect a conservative superset of ripgrep's candidates, not its default
 // hidden/ignore selection. Search filters do not narrow the safety check.
-function safeScan(path: string, checks: PathChecks, budget: { remaining: number }, depth: number, includeHidden = true): boolean {
+function safeScan(path: string, checks: PathChecks, budget: { remaining: number }, depth: number, includeHidden = true, skipGit = false): boolean {
 	if (depth === 0 || statSync(path).isFile()) return true;
 	const dir = opendirSync(path);
 	try {
 		for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
 			if (--budget.remaining < 0) return false;
-			if (!includeHidden && entry.name.startsWith(".")) continue;
+			if ((!includeHidden && entry.name.startsWith(".")) || (skipGit && entry.name === ".git")) continue;
 			const child = join(path, entry.name);
 			if (entry.name === ".git" || readSensitive(child, path, checks)) return false;
 			if (entry.isDirectory()) {
-				if (!safeScan(child, checks, budget, depth - 1, includeHidden)) return false;
+				if (!safeScan(child, checks, budget, depth - 1, includeHidden, skipGit)) return false;
 			} else if (!entry.isFile() || lstatSync(child).nlink !== 1) {
 				// Unknown types and links inside a recursive search stay gated.
 				return false;
@@ -179,7 +179,7 @@ function search(args: string[], cwd: string, checks: PathChecks): boolean {
 	const budget = { remaining: SCAN_LIMIT };
 	return roots.every((path) => {
 		const physical = operand(path, cwd, checks, "either");
-		return physical !== null && safeScan(physical, checks, budget, Infinity);
+		return physical !== null && safeScan(physical, checks, budget, Infinity, true, true);
 	});
 }
 
@@ -234,7 +234,12 @@ const GIT_FLAGS: Record<string, ReadonlySet<string>> = Object.fromEntries(Object
 // a config include, shell helper, remote lookup or unknown extension stays gated.
 const GIT_CONFIG = /^(?:user\.(?:name|email|signingkey)|core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks)|init\.defaultbranch|safe\.directory|remote\.[a-z0-9_.-]+\.(?:url|fetch)|branch\.[a-z0-9_.\/-]+\.(?:remote|merge)|gc\.auto)$/i;
 
-const INERT_GIT_ENV = new Set(["GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_TERMINAL_PROMPT"]);
+// These settings are inert for the bounded local metadata subcommands, but
+// widening the repo-local allowlist would make trusted user settings writable
+// by the workspace. Check each record by its Git-reported scope.
+const GLOBAL_GIT_CONFIG = /^(?:core\.(?:hookspath|editor|longpaths|quotepath)|(?:commit|tag)\.gpgsign|gpg\.format|credential\.(?:(?:.+\.)?helper|usehttppath)|url\..+\.(?:insteadof|pushinsteadof)|(?:pull|push|color|advice)\.[a-z][a-z0-9.-]*|fetch\.(?:prune|prunetags)|rebase\.autostash|merge\.ff|rerere\.enabled)$/i;
+
+const INERT_GIT_ENV = new Set(["GIT_OPTIONAL_LOCKS", "GIT_PAGER", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS"]);
 function safeGitConfig(binary: string, cwd: string): boolean {
 	if (Object.keys(process.env).some((key) => key.startsWith("GIT_") && !INERT_GIT_ENV.has(key) &&
 		!(key === "GIT_CONFIG_NOSYSTEM" && process.env[key] === "1") &&
@@ -249,10 +254,20 @@ function safeGitConfig(binary: string, cwd: string): boolean {
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
 	try { lstatSync(join(info, "alternates")); return false; }
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
-	const output = execFileSync(binary, ["--no-optional-locks", "config", "--list", "--name-only", "--null", "--no-includes"], {
+	const output = execFileSync(binary, ["--no-optional-locks", "config", "--show-scope", "--list", "--name-only", "--null", "--no-includes"], {
 		cwd, timeout: 100, maxBuffer: 16_384, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
 	});
-	return output.split("\0").filter(Boolean).every((entry) => GIT_CONFIG.test(entry));
+	const fields = output.split("\0");
+	if (fields.pop() !== "" || fields.length % 2 !== 0) return false;
+	for (let i = 0; i < fields.length; i += 2) {
+		const [scope, key] = [fields[i], fields[i + 1]!];
+		if (scope === "local") {
+			if (!GIT_CONFIG.test(key)) return false;
+		} else if (scope === "global" || scope === "system") {
+			if (!GIT_CONFIG.test(key) && !GLOBAL_GIT_CONFIG.test(key)) return false;
+		} else return false;
+	}
+	return true;
 }
 
 function git(binary: string, args: string[], cwd: string, checks: PathChecks): boolean {
@@ -299,7 +314,14 @@ const SYSTEM_REAL_ROOTS = ["/bin", "/usr/bin", "/usr/local/bin", "/usr/local/Cel
 // Use exactly the inspected executable for both policy and execution. If PATH
 // chooses a workspace shim or other unrecognized binary, use ordinary scoring.
 function installedBinary(name: string, cwd: string): string | null {
-	for (const entry of (process.env.PATH ?? "/usr/bin:/bin").split(delimiter)) {
+	const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	const bin = join(agentDir, "bin");
+	const hostPath = process.env.PATH ?? "/usr/bin:/bin";
+	const entries = hostPath ? hostPath.split(delimiter) : [];
+	// Pi inserts its managed bin into the built-in Bash environment, even
+	// when it isn't present in the parent process's PATH.
+	if (!entries.includes(bin)) entries.unshift(bin);
+	for (const entry of entries) {
 		const candidate = resolve(cwd, entry, name);
 		try { accessSync(candidate, constants.X_OK); }
 		catch (error) {
@@ -307,6 +329,18 @@ function installedBinary(name: string, cwd: string): string | null {
 			return null;
 		}
 		const physical = realpathSync(candidate);
+		if (name === "rg" && entry === bin && isAbsolute(bin)) {
+			const st = lstatSync(candidate);
+			if (!st.isFile() || st.nlink !== 1 || beneath(candidate, cwd) || beneath(physical, cwd) ||
+				dirname(physical) !== realpathSync(bin)) return null;
+			const directory = lstatSync(bin);
+			const agent = lstatSync(agentDir);
+			if (!directory.isDirectory() || !agent.isDirectory()) return null;
+			const uid = process.getuid?.() ?? userInfo().uid;
+			if ([st, directory, agent].some((entry) =>
+				(entry.uid !== uid && entry.uid !== 0) || (entry.mode & 0o022) !== 0)) return null;
+			return physical;
+		}
 		// Validate the referent, but preserve argv[0]: Ubuntu's uutils /usr/bin
 		// links can resolve to a single multicall binary such as "coreutils".
 		return SYSTEM_BIN_DIRS.has(entry) && SYSTEM_REAL_ROOTS.some((root) => beneath(physical, root)) &&
@@ -344,6 +378,13 @@ export function planReadOnlyBash(
 		if (!accepted) return null;
 		// Git status normally may refresh the index. Disable optional writes and
 		// paging even though Pi normally captures output with no terminal.
+		if (cmd === "rg") {
+			// A later CLI glob overrides earlier globs and repository ignore files.
+			// Exclude both the metadata node (also a file in worktrees) and its tree.
+			const end = args.indexOf("--");
+			args.splice(end === -1 ? args.length : end, 0,
+				"--no-config", "--glob", "!.git/**", "--glob", "!**/.git");
+		}
 		if (cmd === "git") {
 			const subIndex = args[0] === "-C" ? 2 : 0;
 			// Don't let status/diff consult submodule worktrees and their configuration.
