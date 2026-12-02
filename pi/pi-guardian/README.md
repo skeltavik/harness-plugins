@@ -28,7 +28,7 @@ assistant streams toolcall_end
   │
   ├─► Fast path (no classifier request) ──► ALLOW
   │     • ask_user_question, manage_skill
-  │     • non-secret read (read-sensitive secret paths stay gated; symlink-checked)
+  │     • non-secret read of an existing regular file inside the workspace (resolved path checked)
   │     • non-sensitive local edit/write inside workspace (balanced / relaxed)
   │     • strictly parsed local, read-only bash commands (balanced / relaxed)
   │     • pure codemode orchestration (defers to each nested tool_call)
@@ -151,7 +151,9 @@ assistant streams toolcall_end
   - Separates ordinary code/command outputs (`codeFile` mode: never mangles `process.env.X`,
     `tokenizer`, `KEYBOARD`, or URL templates) from secret-bearing sources (`env`/`printenv`,
     `.env`, `auth.json`, `mcp.json`, shell rc), where word-bounded `KEY=value` assignment
-    redaction also runs, with bounded JSON nesting depth.
+    redaction also runs, with bounded JSON nesting depth. Credential fields in structured
+    results are masked, including matching values in the accompanying text. This is
+    best-effort defense in depth, not a guarantee against arbitrary secret encodings.
   - Stage 1 and Stage 2 distinguish **in-process local feature testing** (a script loading
     `auth.json` solely to call the legitimate provider endpoint and printing only status
     codes/schemas) from **direct credential disclosure or exfiltration** (`read/cat auth.json`,
@@ -229,7 +231,6 @@ Created and updated automatically by `/auto` commands, or edit manually:
   "embeddingModel": "auto",
   "topK": 5,
   "minSimilarity": 0.3,
-  "autoAllowMinConfirmations": 2,
   "trustedTools": []
 }
 ```
@@ -246,7 +247,6 @@ Created and updated automatically by `/auto` commands, or edit manually:
 | `embeddingModel` | `"auto"` \| `"<modelId>"` | Embedding model (`auto` = `text-embedding-3-small`) |
 | `topK` | `1`–`20` | Most similar precedents given to the classifiers / considered for shortcuts |
 | `minSimilarity` | `0`–`1` | Minimum blended similarity for a precedent to be retrieved |
-| `autoAllowMinConfirmations` | `>= 1` | "Allow & learn" confirmations of one category before it skips the classifier |
 | `trustedTools` | tool-name globs | Explicitly trusted tools (e.g. `mcp__docs__*`) that skip classification; never matches built-ins like `bash`/`edit` |
 
 ### Learning: categories, similarity and top-k
@@ -259,15 +259,10 @@ Every planned call gets a structured, tool-agnostic **signature**: tool, MCP ser
 "Allow & learn" / "Block & learn" store this category (`tool|verb|operation|target`).
 
 On each call the top-k most similar precedents (category match + BM25, plus cosine similarity
-when `similarityBackend` is `embeddings`) are passed to Stage 1/2 as trusted context, and a
-deterministic, deliberately asymmetric shortcut runs first:
-
-- **Block generalizes broadly**: a learned block on the same tool+verb (or strongly similar)
-  forces a confirmation even if Stage 1 would allow, and Stage 2/3 cannot clear it.
-- **Allow generalizes narrowly**: a category skips the classifier only on an exact category
-  match, after `autoAllowMinConfirmations` confirmations, for local workspace/`/tmp` file edits or
-  writes, when no block precedent is in the top-k, and never for secret, agent-config, system or
-  default-branch targets.
+when `similarityBackend` is `embeddings`) inform Stage 1/2 for calls that reach classification.
+A matching learned block still raises the decision floor. Learned allows no longer skip the
+classifier, even if a legacy configuration sets `autoAllowMinConfirmations`. Independent fast
+paths for ordinary local operations still apply.
 
 #### Setting up embeddings (optional)
 
@@ -407,4 +402,4 @@ binary can make a fixture ineligible; such fixtures are reported as skipped.
 
 When Guardian asks about a low-impact built-in `write` or `edit`, **Allow in … this turn** can cover the rest of the same extension folder, or files directly in the selected workspace subfolder. It does not cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, or linked targets. A batch that also contains shell or extension tools does not qualify. Nothing is learned or saved. The next user message (including steering), settled run, or new session clears the approval.
 
-Guardian still classifies each covered edit. A grant can resolve redundant scope approval, but cannot override a high-impact or suspicious result, an existing matching block, or an unresolved verifier question. Reuse appears in the audit as `allowed_turn_grant`.
+Guardian still classifies each covered edit. Grant creation and reuse require a complete change preview (up to 1,500 UTF-16 code units for a write, or up to four edit pairs of 400 code units per side). Larger protected changes require individual review. A grant can resolve redundant scope approval, but cannot override a high-impact or suspicious result, an existing matching block, or an unresolved verifier question. Reuse appears in the audit as `allowed_turn_grant`.

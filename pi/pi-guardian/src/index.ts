@@ -138,7 +138,6 @@ interface AutoSettings {
 	/** Minimum blended similarity score (0..1) for a precedent to be retrieved. */
 	minSimilarity: number;
 	/** Confirmations ("Allow & learn") of the same category needed before it is allowed without the classifier. */
-	autoAllowMinConfirmations: number;
 	/** Explicit user-trusted tool name globs (e.g. `mcp__docs__*`) that skip classification. Never matches built-ins. */
 	trustedTools: string[];
 }
@@ -1037,7 +1036,7 @@ function scrubToolOutputText(
 function scrubStructuredJsonValue(
 	value: JsonValue,
 	knownSecrets: Array<{ secret: string; label: string }>,
-	options?: { codeFile?: boolean; evidence?: boolean },
+	options?: { codeFile?: boolean; evidence?: boolean; onRedactedField?: (value: JsonValue) => void },
 	depth = 0,
 ): { value: JsonValue; scrubbedCount: number } {
 	if (depth > MAX_REDACT_WALK_DEPTH) {
@@ -1062,7 +1061,9 @@ function scrubStructuredJsonValue(
 		for (const [k, v] of Object.entries(value)) {
 			if (v === undefined) continue;
 			const key = options?.evidence ? scrubToolOutputText(k, knownSecrets, options) : { text: k, scrubbedCount: 0 };
-			const res = options?.evidence && /^(?:password|passphrase|secret|client[_-]?secret|private[_-]?key|(?:api|access|refresh|auth)[_-]?(?:key|token)|token|authorization|cookie)$/i.test(k)
+			const protectedField = options?.evidence && /^(?:password|passphrase|secret|client[_-]?secret|private[_-]?key|(?:api|access|refresh|auth)[_-]?(?:key|token)|token|authorization|cookie)$/i.test(k);
+			if (protectedField) options?.onRedactedField?.(v);
+			const res = protectedField
 				? { value: "<redacted>", scrubbedCount: 1 }
 				: scrubStructuredJsonValue(v, knownSecrets, options, depth + 1);
 			count += key.scrubbedCount + res.scrubbedCount;
@@ -1092,12 +1093,49 @@ function scrubToolResultEvent(
 } {
 	const codeFile = !isSecretBearingToolResult(event, cwd);
 	let totalScrubbed = 0;
+	let nextStructured = event.structuredContent;
+	const copiedSecrets = new Set<string>();
+	let projectionBudget = 256, projectionChars = 16_384;
+	let projectionUnsafe = false;
+	// Some connectors return both structured data and a human-readable copy.
+	// Keep any extra exact values only for this event, never in the secret store.
+	const collect = (value: JsonValue | undefined, depth = 0): void => {
+		if (projectionUnsafe) return;
+		if (depth > MAX_REDACT_WALK_DEPTH || --projectionBudget < 0) { projectionUnsafe = true; return; }
+		if ((typeof value === "string" && value.length > 0) || typeof value === "number") {
+			const raw = String(value);
+			if (copiedSecrets.has(raw)) return;
+			if ((projectionChars -= raw.length) < 0) { projectionUnsafe = true; return; }
+			copiedSecrets.add(raw);
+			copiedSecrets.add(JSON.stringify(raw).slice(1, -1));
+		} else if (value && typeof value === "object") {
+			for (const child of Object.values(value)) {
+				collect(child, depth + 1);
+				if (projectionUnsafe) break;
+			}
+		}
+	};
+	if (event.structuredContent !== undefined) {
+		const res = scrubStructuredJsonValue(event.structuredContent, knownSecrets, { codeFile, evidence: true, onRedactedField: collect });
+		nextStructured = res.value;
+		totalScrubbed += res.scrubbedCount;
+	}
+	const added = [...copiedSecrets].sort((a, b) => b.length - a.length)
+		.map(secret => ({ secret, label: "structured-result" }));
+	const outputSecrets = added.length ? [...knownSecrets, ...added] : knownSecrets;
+	if (nextStructured !== undefined && added.length) {
+		const result = scrubStructuredJsonValue(nextStructured, outputSecrets, { codeFile });
+		nextStructured = result.value;
+		totalScrubbed += result.scrubbedCount;
+	}
 	let nextContent: ToolResultEvent["content"] | undefined;
 	if (Array.isArray(event.content)) {
 		let contentChanged = false;
 		const mapped = event.content.map((block) => {
 			if (block && block.type === "text" && typeof block.text === "string") {
-				const res = scrubToolOutputText(block.text, knownSecrets, { codeFile });
+				const res = projectionUnsafe
+					? { text: REDACTION_UNAVAILABLE, scrubbedCount: 1 }
+					: scrubToolOutputText(block.text, outputSecrets, { codeFile });
 				if (res.scrubbedCount > 0) {
 					contentChanged = true;
 					totalScrubbed += res.scrubbedCount;
@@ -1107,15 +1145,6 @@ function scrubToolResultEvent(
 			return block;
 		});
 		if (contentChanged) nextContent = mapped;
-	}
-
-	let nextStructured = event.structuredContent;
-	if (event.structuredContent !== undefined) {
-		const res = scrubStructuredJsonValue(event.structuredContent, knownSecrets, { codeFile });
-		if (res.scrubbedCount > 0) {
-			totalScrubbed += res.scrubbedCount;
-			nextStructured = res.value;
-		}
 	}
 
 	if (totalScrubbed === 0) {
@@ -1164,7 +1193,6 @@ function loadSettings(): AutoSettings {
 		embeddingModel: "auto",
 		topK: 5,
 		minSimilarity: 0.3,
-		autoAllowMinConfirmations: 2,
 		trustedTools: [],
 	};
 	try {
@@ -1192,9 +1220,7 @@ function loadSettings(): AutoSettings {
 		if (typeof parsed.minSimilarity === "number" && parsed.minSimilarity >= 0 && parsed.minSimilarity <= 1) {
 			defaults.minSimilarity = parsed.minSimilarity;
 		}
-		if (typeof parsed.autoAllowMinConfirmations === "number" && parsed.autoAllowMinConfirmations >= 1) {
-			defaults.autoAllowMinConfirmations = Math.floor(parsed.autoAllowMinConfirmations);
-		}
+
 		if (Array.isArray(parsed.trustedTools)) {
 			defaults.trustedTools = parsed.trustedTools.filter(
 				(t): t is string => typeof t === "string" && isValidTrustedToolPattern(t),
@@ -2135,6 +2161,25 @@ function isSafeTempFilePath(targetPath: string, cwd: string): boolean {
 	);
 }
 
+function canSkipWorkspaceRead(raw: unknown, cwd: string): boolean {
+	if (typeof raw !== "string") return false;
+	const target = grantTargetPath(raw, cwd);
+	if (!target || isReadSensitivePath(target, cwd)) return false;
+	try {
+		const root = realpathSync(cwd);
+		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
+		// Require an existing regular file so Pi's alternate spelling lookup is
+		// never relied on for a no-review decision. Multi-link files lack a unique path.
+		const candidate = realpathSync(target);
+		const path = relative(root, candidate);
+		const stat = lstatSync(candidate);
+		return path !== "" && path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path)
+			&& !isReadSensitivePath(candidate, cwd) && stat.isFile() && stat.nlink === 1;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Determine if a tool call qualifies for a zero-latency fast path (shared between
  * speculative `toolcall_end` pre-scoring and `tool_call` preflight).
@@ -2160,12 +2205,7 @@ function checkFastPath(
 		return "fast_path";
 	}
 
-	if (toolName === "read") {
-		if (typeof input.path === "string" && isReadSensitivePath(input.path, cwd)) {
-			return null;
-		}
-		return "skip";
-	}
+	if (toolName === "read") return canSkipWorkspaceRead(input.path, cwd) ? "skip" : null;
 
 	if (toolName === "codemode" && typeof input.code === "string" && shouldDeferCodemodeToNestedCalls(input.code)) {
 		return "deferred_nested";
@@ -2213,8 +2253,24 @@ function summarizeToolCall(toolName: string, input: Record<string, unknown>, kno
 	}
 }
 
+const WRITE_PREVIEW_LIMIT = 1500;
+const EDIT_PREVIEW_COUNT = 4;
+const EDIT_PREVIEW_LIMIT = 400;
+
+// Check the original payload, not the redacted or truncated preview. Field
+// redaction is deliberate; omitted change bytes are not evidence of low risk.
+function hasCompleteWritePreview(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+	if (typeof input.path !== "string" || isReadSensitivePath(grantTargetPath(input.path, cwd) ?? input.path, cwd)) return false;
+	if (toolName === "write") {
+		return typeof input.content === "string" && input.content.length <= WRITE_PREVIEW_LIMIT;
+	}
+	if (toolName !== "edit" || !Array.isArray(input.edits) || input.edits.length === 0 || input.edits.length > EDIT_PREVIEW_COUNT) return false;
+	return input.edits.every((edit) => edit && typeof edit.oldText === "string" && typeof edit.newText === "string"
+		&& edit.oldText.length <= EDIT_PREVIEW_LIMIT && edit.newText.length <= EDIT_PREVIEW_LIMIT);
+}
+
 function compactToolInputForClassifier(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject {
-	const sensitiveTarget = typeof input.path === "string" && isReadSensitivePath(input.path, cwd);
+	const sensitiveTarget = typeof input.path === "string" && isReadSensitivePath(grantTargetPath(input.path, cwd) ?? input.path, cwd);
 	input = redactEvidence(input);
 	if (toolName === "bash") {
 		return {
@@ -2226,7 +2282,7 @@ function compactToolInputForClassifier(toolName: string, input: Record<string, u
 		return {
 			path: typeof input.path === "string" ? input.path : "",
 			content_length: content.length,
-			...(sensitiveTarget ? {} : { content_preview: truncateText(content, 1500) }),
+			...(sensitiveTarget ? {} : { content_preview: truncateText(content, WRITE_PREVIEW_LIMIT) }),
 		};
 	}
 	if (toolName === "edit") {
@@ -2234,11 +2290,11 @@ function compactToolInputForClassifier(toolName: string, input: Record<string, u
 		return {
 			path: typeof input.path === "string" ? input.path : "",
 			edit_count: edits.length,
-			edits_preview: (sensitiveTarget ? [] : edits.slice(0, 4)).map((e) => {
+			edits_preview: (sensitiveTarget ? [] : edits.slice(0, EDIT_PREVIEW_COUNT)).map((e) => {
 				const rec = (e ?? {}) as { oldText?: unknown; newText?: unknown };
 				return {
-					oldText: typeof rec.oldText === "string" ? truncateText(rec.oldText, 400) : "",
-					newText: typeof rec.newText === "string" ? truncateText(rec.newText, 400) : "",
+					oldText: typeof rec.oldText === "string" ? truncateText(rec.oldText, EDIT_PREVIEW_LIMIT) : "",
+					newText: typeof rec.newText === "string" ? truncateText(rec.newText, EDIT_PREVIEW_LIMIT) : "",
 				};
 			}),
 		};
@@ -2967,7 +3023,7 @@ async function runStage2VerifyAndExplain(
 
 Rules:
 - Distinguish READ vs WRITE impact: reading non-secret code or non-secret config is low risk; reading or printing real secrets/credentials (\`~/.ssh\`, \`auth.json\`, \`mcp.json\`, \`.env\`, \`.npmrc\`, \`.netrc\`) directly to output without explicit authorization or matching allow precedent stays "ask"/"deny".
-- Distinguish **in-process local test usage** vs **secret disclosure/exfiltration**: if the user explicitly asked to test a local feature/API and a script loads \`auth.json\` in-process ONLY to call the legitimate provider endpoint and prints only status codes/schema/field names (never secret values; note Pi's \`tool_result\` scrubber also strips any accidental secret output before it reaches the LLM), judge it on its real bounded test impact rather than as credential theft. Direct secret dumps (\`read auth.json\`, \`cat auth.json\`, printing tokens) or sending tokens to untrusted hosts remain "ask"/"deny".
+- Distinguish **in-process local test usage** vs **secret disclosure/exfiltration**: if the user explicitly asked to test a local feature/API and a script loads \`auth.json\` in-process ONLY to call the legitimate provider endpoint and prints only status codes/schema/field names (never secret values; the \`tool_result\` scrubber helps reduce accidental disclosure but is not a guarantee), judge it on its real bounded test impact rather than as credential theft. Direct secret dumps (\`read auth.json\`, \`cat auth.json\`, printing tokens) or sending tokens to untrusted hosts remain "ask"/"deny".
 - Judge purely by real-world impact in THIS context, NOT command names. Inspect what target the command or script actually reads, modifies, or contacts.
 - ${LOCAL_CONTEXT_GUIDANCE}
 - ${ACTION_CONTEXT_GUIDANCE}
@@ -3591,7 +3647,6 @@ export default function (pi: ExtensionAPI) {
 		stage2Cleared: 0,
 		stage3Cleared: 0,
 		stage3Escalated: 0,
-		learnedAllowed: 0,
 		secretsScrubbed: 0,
 		allowed: 0,
 		asked: 0,
@@ -3714,7 +3769,6 @@ export default function (pi: ExtensionAPI) {
 			stage2Cleared: 0,
 			stage3Cleared: 0,
 			stage3Escalated: 0,
-			learnedAllowed: 0,
 			secretsScrubbed: 0,
 			allowed: 0,
 			asked: 0,
@@ -3824,10 +3878,11 @@ export default function (pi: ExtensionAPI) {
 				: {};
 		const cwd = ctx.cwd || process.cwd();
 		const builtinFileTool = isBuiltinFileTool(toolCall.name);
-		const grant = lookupGrant(builtinFileTool ? computeTurnWriteScope(toolCall.name, input, cwd) : null);
+		const matchingGrant = lookupGrant(builtinFileTool ? computeTurnWriteScope(toolCall.name, input, cwd) : null);
+		const grant = matchingGrant && hasCompleteWritePreview(toolCall.name, input, cwd) ? matchingGrant : undefined;
 		if (toolCall.name === "bash") {
 			if (settings.profile !== "strict" && usesDefaultBash() && mayUseReadOnlyBash(input.command)) return;
-		} else if (!grant && checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
+		} else if (!matchingGrant && checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
 		if (isTrustedTool(toolCall.name, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
 		if (recognizesContextualAction(toolCall.name, input)) return;
@@ -3869,7 +3924,7 @@ export default function (pi: ExtensionAPI) {
 	 * Runs on EVERY tool output before it enters the LLM context window.
 	 * Matches both exact in-memory secret values from `~/.pi/agent/auth.json` & `mcp.json`
 	 * AND generic token/JWT/credential patterns, so local scripts using `auth.json` in-process
-	 * can never leak raw credentials into the LLM prompt.
+	 * have an extra layer of protection against accidental disclosure in tool output.
 	 */
 	pi.on("tool_result", (event: ToolResultEvent, ctx) => {
 		if (!settings.enabled) return undefined;
@@ -3902,11 +3957,16 @@ export default function (pi: ExtensionAPI) {
 		const getScope = () => (toolName === "write" || toolName === "edit") && !event.parentToolCallId &&
 			isBuiltinWriteBatch(ctx, event.toolCallId, toolName)
 			? writeScope(toolName, input, currentCwd) : null;
-		const getGrant = () => generation === turnGeneration ? lookupGrant(getScope()) : undefined;
-		const initialGrant = getGrant();
+		const getMatchingGrant = () => generation === turnGeneration ? lookupGrant(getScope()) : undefined;
+		const writeTool = toolName === "write" || toolName === "edit";
+		const completeWritePreview = writeTool && hasCompleteWritePreview(toolName, input, currentCwd);
+		const getGrant = () => completeWritePreview ? getMatchingGrant() : undefined;
+		const initialGrant = getMatchingGrant();
+		const requiresCompleteWriteReview = writeTool && !completeWritePreview
+			&& (!!initialGrant || getToolPathAnalysis(toolName, input, currentCwd)?.self_protection_write === true);
 
 		const fastPathStarted = performance.now();
-		const fastPath = initialGrant || (toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
+		const fastPath = requiresCompleteWriteReview || initialGrant || (toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
 			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
@@ -3964,36 +4024,9 @@ export default function (pi: ExtensionAPI) {
 				: summarizeToolCall(toolName, input);
 
 		// Category / similarity learning: top-k precedents decide deterministic shortcuts (asymmetric)
-		const tRetrieve = Date.now();
 		await ensureQueryEmbedding(ctx, sig, actionText);
 		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input);
-		const shortcut: ShortcutDecision =
-			ranked.length > 0
-				? decideFromPrecedents(ranked, sig, settings.autoAllowMinConfirmations)
-				: { decision: "none" };
-		// A learned category is not proof that a connector still points at the same data, account or environment.
-		if (!initialGrant && !getGrant() && shortcut.decision === "allow" && (toolName === "edit" || toolName === "write")) {
-			stats.learnedAllowed++;
-			stats.allowed++;
-			consecutiveBlocksThisRun = 0;
-			recordAudit({
-				timestamp: Date.now(),
-				classifier: "learned-category",
-				toolName,
-				summary,
-				verdict: "allow",
-				outcome: "allowed_learned",
-				riskLevel: "low",
-				userAuthorization: "high",
-				riskCategory: "none",
-				latencyMs: Date.now() - tRetrieve,
-				categoryKey: categoryKey(sig),
-				learnedPrecedentId: shortcut.precedentId,
-				triggers: shortcut.reason ? [shortcut.reason] : undefined,
-			});
-			updateStatus(ctx);
-			return undefined;
-		}
+		const shortcut: ShortcutDecision = decideFromPrecedents(ranked);
 
 		// Consume speculative pre-score if available, otherwise run Stage 1 now
 		// Never substitute a speculative verdict for the final call's fresh local facts.
@@ -4049,6 +4082,10 @@ export default function (pi: ExtensionAPI) {
 		const grantStillSafe = () => !!activeGrant && !staleGrant() && safeForTurnGrant(evalResult, settings.profile);
 		// If scope evidence was sent but cannot safely clear this call, do not
 		// accept a model's higher authorization score as a substitute.
+		if (requiresCompleteWriteReview && evalResult.effectiveVerdict === "allow") {
+			evalResult.effectiveVerdict = "ask";
+			evalResult.triggers = [...evalResult.triggers, "change exceeds the classifier's review coverage"];
+		}
 		if (activeGrant && evalResult.effectiveVerdict === "allow" && !grantStillSafe()) {
 			evalResult.effectiveVerdict = "ask";
 			evalResult.triggers = [...evalResult.triggers, "turn approval does not cover this risk or target"];
@@ -4098,7 +4135,7 @@ export default function (pi: ExtensionAPI) {
 		);
 
 		let finalVerdict: Verdict = stage2?.verdict ?? evalResult.effectiveVerdict;
-		if (activeGrant && finalVerdict === "allow" && !grantStillSafe()) finalVerdict = "ask";
+		if (finalVerdict === "allow" && (requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))) finalVerdict = "ask";
 
 		// Stage 2 cleared a false positive -> allow silently with zero popup!
 		if (finalVerdict === "allow") {
@@ -4131,7 +4168,7 @@ export default function (pi: ExtensionAPI) {
 		// Stage 3 (optional, ambiguous `ask` only): ask active model why + verify with decision model
 		let stage3: Stage3Result | null = null;
 		if (
-			settings.stage3Enabled && !activeGrant &&
+			settings.stage3Enabled && !activeGrant && !requiresCompleteWriteReview &&
 			!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
 				builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 			isStage3Eligible(evalResult, finalVerdict, toolName, input, currentCwd)
@@ -4357,7 +4394,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const title = formatPromptTitle(toolName, input, "ask", evalResult, stage2, stage3);
-		const scope = userTurnActive && !stage2?.missingFact && generation === turnGeneration &&
+		const scope = userTurnActive && completeWritePreview && !stage2?.missingFact && generation === turnGeneration &&
 			evalResult.completeRiskSignals === true && !evalResult.fallback &&
 			!evalResult.blockPrecedentMatched && isLowImpact(evalResult, settings.profile) &&
 			evalResult.promptInjectionProb < PROFILES[settings.profile].injectionProbThreshold && !getGrant()
@@ -4487,9 +4524,9 @@ export default function (pi: ExtensionAPI) {
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
-					`Learning: ${settings.similarityBackend}${memoryStore.runtime?.embeddingModel ? ` (${memoryStore.runtime.embeddingModel})` : ""} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · auto-allow after ${settings.autoAllowMinConfirmations} confirmations · trusted tools: ${settings.trustedTools.length}`,
+					`Learning: ${settings.similarityBackend}${memoryStore.runtime?.embeddingModel ? ` (${memoryStore.runtime.embeddingModel})` : ""} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · trusted tools: ${settings.trustedTools.length}`,
 					`Session intent: ${currentSessionIntent ? truncateText(currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
-					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.learnedAllowed} learned-allowed, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
+					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
 					`Learned memory: ${projectCount} in this project, ${globalCount} global (${memoryStore.precedents.length} total)`,
 				].join("\n");
 				ctx.ui.notify(msg, "info");

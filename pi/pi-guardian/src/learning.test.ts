@@ -118,32 +118,14 @@ describe("similarity + top-k ranking", () => {
 		expect(ranked[0].semantic).toBeCloseTo(1);
 	});
 
-	test("asymmetric decisions: block generalizes, allow needs exact category + confirmations + safe op", () => {
-		const q = sig();
-		const allowOnce = rankPrecedents([mk("a1", "allow", q, "docs get_page", 1)], q, "", { topK: 5, minScore: 0 });
-		expect(decideFromPrecedents(allowOnce, q, 2).decision).toBe("none");
-
-		const allowTwice = rankPrecedents([mk("a2", "allow", q, "docs get_page", 2)], q, "", { topK: 5, minScore: 0 });
-		expect(decideFromPrecedents(allowTwice, q, 2)).toMatchObject({ decision: "allow", precedentId: "a2" });
-
-		// Same tool+verb but a block precedent exists -> escalate, never allow
-		const withBlock = rankPrecedents(
-			[mk("a3", "allow", q, "docs get_page", 5), mk("b1", "block", sig({ target: "none" }), "docs get_page", 1)],
-			q,
-			"",
-			{ topK: 5, minScore: 0 },
-		);
-		expect(decideFromPrecedents(withBlock, q, 2)).toMatchObject({ decision: "escalate", precedentId: "b1" });
-
-		// External mutations are never auto-allowed even with many confirmations
-		const mut = sig({ tool: "bash", verb: "git push", operation: "external_mutation", target: "feature_branch" });
-		const mutRanked = rankPrecedents([mk("m", "allow", mut, "git push feature", 9)], mut, "", { topK: 5, minScore: 0 });
-		expect(decideFromPrecedents(mutRanked, mut, 2).decision).toBe("none");
-
-		// Secret targets never auto-allow
-		const secret = sig({ tool: "read", verb: undefined, target: "secret" });
-		const secretRanked = rankPrecedents([mk("s", "allow", secret, "read secret", 9)], secret, "", { topK: 5, minScore: 0 });
-		expect(decideFromPrecedents(secretRanked, secret, 1).decision).toBe("none");
+	test("learned allow is contextual; matching learned blocks still escalate", () => {
+		const q = sig({ tool: "write", verb: ".ts", operation: "local_write", target: "workspace" });
+		const allowed = mk("allow", "allow", q, "write an approved source file", 99);
+		const options = { topK: 5, minScore: 0 };
+		const rank = (items: ReturnType<typeof mk>[]) => rankPrecedents(items, q, "", options);
+		expect(decideFromPrecedents(rank([allowed])).decision).toBe("none");
+		const block = mk("block", "block", q, "sensitive operation", 1);
+		expect(decideFromPrecedents(rank([allowed, block]))).toMatchObject({ decision: "escalate", precedentId: "block" });
 	});
 });
 
@@ -333,7 +315,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 		});
 	});
 
-	test("category learning: 2 confirmations auto-allow a safe category, other categories still classified", async () => {
+	test("category learning: repeated approvals do not skip review of a new change", async () => {
 		await withAgentDir(async (agentDir) => {
 			const { handlers, ctx, counters, cwd } = setup("Allow & learn", { risk: "high", auth: "unknown" });
 			const toolCall = handlers.get("tool_call");
@@ -357,8 +339,8 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 			await sessionStart?.({}, ctx);
 			const classifyBefore = counters.classify;
 			expect(await editPkg("e3", "d")).toBeUndefined();
-			expect(counters.classify).toBe(classifyBefore); // learned category: no classifier call
-			expect(counters.prompts).toBe(2);
+			expect(counters.classify).toBeGreaterThan(classifyBefore);
+			expect(counters.prompts).toBe(3);
 
 			// A different file kind is a different category -> classified and prompted again
 			await toolCall?.(
@@ -366,7 +348,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 				ctx,
 			);
 			expect(counters.classify).toBeGreaterThan(classifyBefore); // Stage 1 (+ Stage 3 verification)
-			expect(counters.prompts).toBe(3);
+			expect(counters.prompts).toBe(4);
 		});
 	});
 

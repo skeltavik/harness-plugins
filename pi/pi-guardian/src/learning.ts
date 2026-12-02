@@ -194,17 +194,6 @@ export function signatureText(sig: ActionSignature): string {
 	return [sig.tool, sig.server, sig.verb, sig.operation, sig.target].filter(Boolean).join(" ");
 }
 
-/**
- * Whether a category may ever be auto-allowed without the classifier: only read-only or
- * locally reversible operations on non-sensitive targets.
- */
-export function isAutoAllowEligibleSignature(sig: ActionSignature): boolean {
-	if (["secret", "agent_config", "system", "default_branch", "unknown"].includes(sig.target)) return false;
-	if (sig.operation === "read") return true;
-	if (sig.operation === "local_write") return sig.target === "workspace" || sig.target === "tmp";
-	return false;
-}
-
 // ---------------------------------------------------------------------------
 // Lexical (BM25) similarity
 // ---------------------------------------------------------------------------
@@ -347,44 +336,22 @@ export function rankPrecedents<T extends RankablePrecedent>(
 }
 
 export interface ShortcutDecision {
-	decision: "allow" | "escalate" | "none";
+	decision: "escalate" | "none";
 	precedentId?: string;
 	reason?: string;
 }
 
-/**
- * Asymmetric deterministic decision from ranked precedents:
- * - any BLOCK precedent with an exact/verb category match or strong similarity escalates (never auto-allows);
- * - an ALLOW precedent auto-allows only on an exact category match, with enough confirmations, for an
- *   auto-allow-eligible signature, and when no block precedent is among the top-k.
- */
+/** Learned allows provide context only; a matching block can still require review. */
 export function decideFromPrecedents<T extends RankablePrecedent>(
 	ranked: RankedPrecedent<T>[],
-	querySig: ActionSignature,
-	minConfirmations: number,
 	blockSimilarity = 0.6,
 ): ShortcutDecision {
-	const block = ranked.find(
-		(r) =>
-			r.precedent.decision === "block" &&
-			(r.categoryMatch === "exact" || r.categoryMatch === "verb" || r.score >= blockSimilarity),
-	);
-	if (block) {
-		return { decision: "escalate", precedentId: block.precedent.id, reason: `matches learned block precedent ${block.precedent.id}` };
-	}
-	if (ranked.some((r) => r.precedent.decision === "block")) return { decision: "none" };
-	if (!isAutoAllowEligibleSignature(querySig)) return { decision: "none" };
-	const allow = ranked.find(
-		(r) => r.precedent.decision === "allow" && r.categoryMatch === "exact" && r.precedent.count >= minConfirmations,
-	);
-	if (allow) {
-		return {
-			decision: "allow",
-			precedentId: allow.precedent.id,
-			reason: `learned category ${categoryKey(querySig)} confirmed ${allow.precedent.count}x`,
-		};
-	}
-	return { decision: "none" };
+	const block = ranked.find((r) =>
+		r.precedent.decision === "block" &&
+		(r.categoryMatch === "exact" || r.categoryMatch === "verb" || r.score >= blockSimilarity));
+	return block
+		? { decision: "escalate", precedentId: block.precedent.id, reason: `matches learned block precedent ${block.precedent.id}` }
+		: { decision: "none" };
 }
 
 // ---------------------------------------------------------------------------
