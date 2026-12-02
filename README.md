@@ -71,7 +71,7 @@ omp/       Oh My Pi plugins
 dsh/       DeepSeek Harness plugins
 ```
 
-The root `package.json` is the Pi install catalog. Individual plugin directories carry their own setup and compatibility requirements.
+The root `package.json` is the Pi install catalog. Individual plugin directories carry their own setup and compatibility requirements. Run `npm run plugins` to see the inventory or read the [contributor guide](CONTRIBUTING.md) to check a package.
 
 ## Updating and testing
 
@@ -81,4 +81,4 @@ Disable an old package or local copy before enabling its replacement to prevent 
 
 CI tests all four Pi extensions in two lanes: a locked install with the Pi 1.6.1 host smoke test, and the current stable Pi from the official npm registry. The stable lane runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Tests run offline after dependency installation. Host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
 
-The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a Pi package, include it in the [CI plugin inventory](pi/compat/plugin-dirs.mjs).
+The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a plugin, include it in the [shared package inventory](pi/compat/repo-inventory.mjs).

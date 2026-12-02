@@ -3,6 +3,12 @@
   "private": true,
   "type": "module",
   "keywords": ["pi-package"],
+  "scripts": {
+    "plugins": "node pi/compat/repo.mjs list",
+    "check:inventory": "node pi/compat/repo.mjs verify",
+    "test:inventory": "node --test pi/compat/repo.test.mjs",
+    "check": "node pi/compat/repo.mjs check"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
