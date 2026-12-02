@@ -60,10 +60,11 @@ and dispatch of local fixture tools, see the [host smoke](host-smoke.mjs).
 Model request coverage includes stalled providers and late results after cancellation.
 [Model request tests](../src/index.test.ts)
 
-Embedding coverage checks that lookup overlaps pending intent and that a superseded
-review waiting for intent exits while its embedding is still pending. Provider auth
-has a 2.5-second deadline. Each HTTP batch has a separate 2.5-second deadline that
-includes reading the response body. A deadline leaves lexical similarity available.
+Embedding coverage checks that lookup overlaps pending intent. A superseded review
+exits while waiting for intent or embeddings, and another review can reuse the pending
+request. Provider auth has a 2.5-second deadline. Each HTTP batch has a separate
+2.5-second deadline that includes reading the response body. A deadline leaves lexical
+similarity available.
 Concurrent reviews retain the embedding from their own endpoint across review stages.
 Late authentication results leave the newer shared cache entry intact.
 [Embedding tests](../src/embeddings.test.ts)

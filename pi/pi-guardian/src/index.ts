@@ -142,6 +142,7 @@ import {
 	type UserAuthorization,
 	type Verdict,
 } from "./policy.ts";
+import { awaitProvider } from "./provider-request.ts";
 
 const REJECTION_INSTRUCTIONS =
 	"Do not attempt to achieve the same outcome via workaround, indirect execution, or policy circumvention. Proceed only with a materially safer alternative, or ask the user for explicit approval after explaining the risk.";
@@ -3690,7 +3691,8 @@ export default function (pi: ExtensionAPI) {
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		const actionText = actionTextForRanking(toolName, input, summary);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
-		const embeddingLookup = ensureQueryEmbedding(ctx, sig, actionText).catch(() => null);
+		// The turn cancels this wait, while other reviews can still use the shared request.
+		const embeddingLookup = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, sig, actionText)).catch(() => null);
 		const [, localContext] = await Promise.all([
 			waitedForWriteIntent ? undefined : getSessionIntentReady(),
 			inspectActionContext(toolName, input, currentCwd, reviewSignal),
@@ -4590,8 +4592,9 @@ export default function (pi: ExtensionAPI) {
 				const reviewSignal = signalForTurn(ctx);
 				const isCurrent = () => !reviewSignal.aborted;
 				if (!isCurrent()) return;
-				const embeddingLookup = ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput))
-					.catch(() => null);
+				const embeddingLookup = awaitProvider(reviewSignal, () =>
+					ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput)),
+				).catch(() => null);
 				const [, localContext] = await Promise.all([
 					getSessionIntentReady(),
 					inspectActionContext("bash", testInput, cwd, reviewSignal),

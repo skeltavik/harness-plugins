@@ -317,6 +317,26 @@ test("a stale preflight waiting for intent exits while its embedding is still pe
 	expect(classified).toEqual([]);
 }));
 
+test("ending a turn releases a preflight waiting on embeddings while a new review can reuse the request", () => withQueryPreflight(async ({ call, startTurn, finishIntent, settleTurn, classified, requests }) => {
+	await startTurn();
+	finishIntent();
+	await setImmediate();
+	const obsolete = call();
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	await settleTurn();
+	expect(await Promise.race([obsolete, setImmediate("preflight still pending")])).toMatchObject({ block: true });
+	expect(classified).toEqual([]);
+	expect(requests[0].signal?.aborted).toBe(false);
+
+	const current = call();
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	requests[0].reply(queryResponse());
+	await current;
+	expect(classified).toEqual([["note-0"]]);
+}));
+
 test("parallel preflights share one query and retry a failed request", () => withQueryPreflight(async ({ call, requests }) => {
 	const first = [call(), call()];
 	await setImmediate();
