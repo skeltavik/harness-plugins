@@ -3654,18 +3654,18 @@ export default function (pi: ExtensionAPI) {
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
-		// Ensure turn intent is available if extraction is finishing up (bounded wait so we never stall)
+		const actionText = actionTextForRanking(toolName, input, summary);
+		// Embedding lookup depends on the planned action, not the turn intent or local facts.
+		const queryEmbedding = ensureQueryEmbedding(ctx, sig, actionText).catch(() => {});
 		const [, localContext] = await Promise.all([
 			waitedForWriteIntent ? undefined : getSessionIntentReady(),
 			inspectActionContext(toolName, input, currentCwd, ctx.signal),
 		]);
 		if (!isCurrent()) return staleReview();
+		await queryEmbedding;
+		if (!isCurrent()) return staleReview();
 		const getGoal = () => currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
 		let goalText = getGoal();
-		const actionText = actionTextForRanking(toolName, input, summary);
-
-		await ensureQueryEmbedding(ctx, sig, actionText);
-		if (!isCurrent()) return staleReview();
 
 		// Consume speculative pre-score if available, otherwise run Stage 1 now
 		// Never substitute a speculative verdict for the final call's fresh local facts.
@@ -4543,13 +4543,17 @@ export default function (pi: ExtensionAPI) {
 				const cwd = ctx.cwd || process.cwd();
 				const generation = turnGeneration;
 				const isCurrent = () => generation === turnGeneration && !ctx.signal?.aborted;
+				if (!isCurrent()) return;
+				const queryEmbedding = ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput))
+					.catch(() => {});
 				const [, localContext] = await Promise.all([
 					getSessionIntentReady(),
 					inspectActionContext("bash", testInput, cwd, ctx.signal),
 				]);
-				const request = currentUserRequest;
-				await ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput));
 				if (!isCurrent()) return;
+				await queryEmbedding;
+				if (!isCurrent()) return;
+				const request = currentUserRequest;
 				const s1 = await evaluateStage1(
 					ctx,
 					settings.classifier,

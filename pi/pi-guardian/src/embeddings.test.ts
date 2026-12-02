@@ -126,6 +126,9 @@ test("embedding configuration requires a model in auto-mode.json", () => {
 async function withQueryPreflight(run: (fixture: {
 	call: (endpoint?: number, signal?: AbortSignal, id?: string) => Promise<unknown>;
 	prescore: (id: string) => Promise<unknown>;
+	startTurn: () => Promise<unknown>;
+	finishIntent: () => void;
+	settleTurn: () => Promise<unknown>;
 	classified: string[][];
 	requests: Array<{ url: string; signal?: AbortSignal | null; reply: (response: Response) => void }>;
 }) => Promise<void>) {
@@ -137,6 +140,7 @@ async function withQueryPreflight(run: (fixture: {
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
 	const calls: Promise<unknown>[] = [];
 	const classified: string[][] = [];
+	const intentReply = Promise.withResolvers<string>();
 	const toolName = "fixture_lookup";
 	const input = { note: "example" };
 	const requests: Parameters<typeof run>[0]["requests"] = [];
@@ -150,12 +154,16 @@ async function withQueryPreflight(run: (fixture: {
 		cwd: root,
 		hasUI: false,
 		signal,
+		model: { provider: "gateway", id: "review", api: "fixture-chat" },
 		sessionManager: { getBranch: () => [] },
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
 			getProvider: () => ({ baseUrl: endpoints[endpoint] }),
 			getProviderAuth: async () => ({ auth: { apiKey: "fixture-token" } }),
 			getAvailable: () => [],
+			streamSimple: () => ({ async result() {
+				return { stopReason: "stop", content: [{ type: "text", text: await intentReply.promise }] };
+			} }),
 			getAvailableOfType: async () => [{ provider: "gateway", id: "judge", api: "fixture-decisions" }],
 			async classify(_: unknown, { state }: { state: { learned_user_precedents: Array<{ id: string }> } }) {
 				classified.push(state.learned_user_precedents.map(({ id }) => id));
@@ -199,10 +207,22 @@ async function withQueryPreflight(run: (fixture: {
 					assistantMessageEvent: { type: "toolcall_end", toolCall: { id, name: toolName, arguments: input } },
 				}, context(0)));
 			},
+			startTurn: () => Promise.resolve(handlers.get("before_agent_start")!({
+				messageType: "user", prompt: "Summarize quarterly holidays.",
+			}, context(0))),
+			finishIntent: () => intentReply.resolve(JSON.stringify({
+				primary_goal: "Summarize quarterly holidays",
+				current_turn_request: "Look up the holidays",
+				authorized_actions: ["look up holidays"], authorized_targets: [], explicit_constraints: [],
+			})),
+			settleTurn: () => Promise.resolve(handlers.get("agent_settled")!({}, context(0))),
 			classified,
 			requests,
 		});
 	} finally {
+		await handlers.get("agent_settled")?.({}, context(0));
+		intentReply.resolve("");
+		fetch.mockResolvedValue(Response.error());
 		for (const request of requests) request.reply(Response.error());
 		await Promise.allSettled(calls);
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
@@ -214,6 +234,29 @@ async function withQueryPreflight(run: (fixture: {
 }
 
 const queryResponse = () => Response.json({ data: [{ embedding: [1, 0] }] });
+
+test("preflight fetches query embeddings while turn intent is pending", () => withQueryPreflight(async ({ call, startTurn, finishIntent, classified, requests }) => {
+	await startTurn();
+	const review = call();
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	requests[0].reply(queryResponse());
+	await setImmediate();
+	expect(classified).toEqual([]);
+	finishIntent();
+	await review;
+	expect(classified).toEqual([["note-0"]]);
+}));
+
+test("a stale preflight waiting for intent exits while its embedding is still pending", () => withQueryPreflight(async ({ call, startTurn, settleTurn, classified, requests }) => {
+	await startTurn();
+	const review = call();
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	await settleTurn();
+	expect(await Promise.race([review, setImmediate("preflight still pending")])).toMatchObject({ block: true });
+	expect(classified).toEqual([]);
+}));
 
 test("parallel preflights share one query and retry a failed request", () => withQueryPreflight(async ({ call, requests }) => {
 	const first = [call(), call()];

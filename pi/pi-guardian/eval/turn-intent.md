@@ -58,6 +58,9 @@ and dispatch of local fixture tools, see the [host smoke](host-smoke.mjs).
 Model request coverage includes stalled providers and late results after cancellation.
 [Model request tests](../src/index.test.ts)
 
+Embedding coverage checks that lookup overlaps pending intent and that a superseded
+review waiting for intent exits while its embedding is still pending. [Embedding tests](../src/embeddings.test.ts)
+
 ## Provider evaluation
 
 When evaluating actual models, use paired examples with the identical proposed action
