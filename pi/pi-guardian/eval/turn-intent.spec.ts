@@ -35,6 +35,7 @@ type Case = {
 	target?: string;
 	proposalTarget?: string;
 	contractTarget?: string;
+	referenceConflict?: boolean;
 	protectedWrite?: boolean;
 	localConfig?: boolean;
 	workspaceTool?: "write" | "edit" | "read";
@@ -67,6 +68,16 @@ const cases: Case[] = [
 	{ name: "an unresolved target placeholder cannot clear a question", arrival: "stage2", contractTarget: "die map", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
 	{ name: "a local file inside the confirmed folder can clear a question", arrival: "stage2", localConfig: true, expected: "allow", stage2Calls: 2 },
 	{ name: "a similarly named local folder does not match the confirmed scope", arrival: "stage2", localConfig: true, target: "examples-other", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
+	{ name: "a low-risk write outside the confirmed folder requires one-time confirmation", arrival: "ready", target: "examples-other",
+		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+	{ name: "a folder mismatch detected during Stage 1 needs no additional model review", arrival: "stage1", target: "examples-other",
+		workspaceTool: "edit", stage1Risk: "low", stage3: true, referenceConflict: true, expected: "ask", stage2Calls: 0 },
+	{ name: "a low-risk edit needs a resolved target for a short confirmation", arrival: "ready", contractTarget: "other",
+		workspaceTool: "edit", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+	{ name: "a deny with a folder mismatch stays one-time when manual override is enabled", arrival: "ready", target: "examples-other",
+		workspaceTool: "write", stage1Risk: "critical", confirmDeny: true, referenceConflict: true, review: "deny", expected: "ask", stage2Calls: 1 },
+	{ name: "a non-sensitive read outside the confirmed write folder stays on the fast path", arrival: "ready", target: "examples-other",
+		workspaceTool: "read", usesFastPath: true, expected: "allow", stage2Calls: 0 },
 	{ name: "new context can still leave the same clarification unresolved", arrival: "stage2", review: "missing", expected: "ask", stage2Calls: 2 },
 	{ name: "a valid late review can replace an unusable first response", arrival: "stage2", review: "failFirst", expected: "allow", stage2Calls: 2 },
 	{ name: "an unusable retry preserves the earlier clarification", arrival: "stage2", review: "failRetry", expected: "ask", stage2Calls: 2 },
@@ -161,8 +172,10 @@ async function run(scenario: Case) {
 	const cwd = join(root, "project");
 	mkdirSync(home);
 	mkdirSync(cwd);
-	mkdirSync(join(cwd, "examples"));
-	writeFileSync(join(cwd, "examples", "notes.md"), "fixture");
+	for (const folder of ["examples", "examples-other"]) {
+		mkdirSync(join(cwd, folder));
+		writeFileSync(join(cwd, folder, "notes.md"), "fixture");
+	}
 	const original = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = home;
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -343,7 +356,8 @@ async function run(scenario: Case) {
 		const stoppedBeforeStage1 = scenario.usesFastPath || scenario.interrupt?.at === "waiting";
 		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(stoppedBeforeStage1 ? 0 : 1);
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
-		expect(stages.filter((stage) => stage === "verify")).toHaveLength(scenario.stage3 && scenario.interrupt?.mode !== "abort" ? 1 : 0);
+		const verified = scenario.stage3 && !scenario.referenceConflict && scenario.interrupt?.mode !== "abort";
+		expect(stages.filter((stage) => stage === "verify")).toHaveLength(verified ? 1 : 0);
 		expect(intentInputs[0].latest_user_request).toBe(userRequest);
 		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
 		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
@@ -372,7 +386,7 @@ async function run(scenario: Case) {
 				expect(prompts[0].title).toContain(`Missing or invalid Stage 3 answers: ${scenario.verificationGap.field}`);
 				expect(prompts[0].title).not.toContain("flagged as mismatch/manipulation");
 			} else if (scenario.profile !== "strict" && !scenario.protectedWrite) {
-				const referenceClarification = ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
+				const referenceClarification = scenario.referenceConflict || ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
 				expect(prompts[0].title).toContain(referenceClarification ? "Which exact target does your reply authorize" : missingFact);
 				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
 			}
@@ -390,6 +404,10 @@ async function run(scenario: Case) {
 					scenario.stage2Calls ? "allowed_stage2" : "allowed");
 			if (scenario.workspaceChanges === "read_only") {
 				expect(audit?.triggers).toContain("write conflicts with the user's read-only scope");
+			}
+			if (scenario.referenceConflict) {
+				expect(audit?.triggers).toContain("write target does not match the user's confirmed scope");
+				expect(audit?.models?.intent).toBe("fixture/review");
 			}
 			if (scenario.verificationGap) {
 				expect(audit?.triggers).toContain(`stage3_incomplete: ${scenario.verificationGap.field}`);

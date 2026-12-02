@@ -3734,9 +3734,10 @@ export default function (pi: ExtensionAPI) {
 
 		const staleGrant = () => !!activeGrant && getGrant() !== activeGrant;
 		const grantStillSafe = () => !!activeGrant && !staleGrant() && safeForTurnGrant(evalResult, settings.profile);
+		const matchesReference = (intent: SessionIntent | null) =>
+			matchesIntentTargets(intent?.referenceTargets, toolName, input, currentCwd) || grantStillSafe();
 		const writeConflictsWithTurn = () => writeTool && currentSessionIntent?.workspaceChanges === "read_only" && !grantStillSafe();
-		const scopeOnly = writeConflictsWithTurn() && evalResult.effectiveVerdict === "allow";
-		if (scopeOnly) evalResult.effectiveVerdict = "ask";
+		const writeConflictsWithReference = () => writeTool && !matchesReference(currentSessionIntent);
 		// If scope evidence was sent but cannot safely clear this call, do not
 		// accept a model's higher authorization score as a substitute.
 		if (requiresCompleteWriteReview && evalResult.effectiveVerdict === "allow") {
@@ -3747,6 +3748,8 @@ export default function (pi: ExtensionAPI) {
 			evalResult.effectiveVerdict = "ask";
 			evalResult.triggers = [...evalResult.triggers, "turn approval does not cover this risk or target"];
 		}
+		const scopeOnly = evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || writeConflictsWithReference());
+		if (scopeOnly) evalResult.effectiveVerdict = "ask";
 		if (evalResult.effectiveVerdict === "allow") {
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
@@ -3784,7 +3787,7 @@ export default function (pi: ExtensionAPI) {
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
 				builtinFileTool, previousMissingFact,
 			),
-			(intent, stage2, verdict) => settings.stage3Enabled && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
+			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
@@ -3793,20 +3796,23 @@ export default function (pi: ExtensionAPI) {
 					intent, goalText, localContext, toolAnnotations, isCurrent,
 				)
 				: Promise.resolve(null),
-			(intent) => grantStillSafe() || matchesIntentTargets(intent?.referenceTargets, toolName, input, currentCwd),
+			matchesReference,
 		);
 		if (!review || !isCurrent()) return staleReview();
 
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
-		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT : review.missingFact;
-		models.intent = (conflictsWithTurn ? currentSessionIntent : review.intent)?.modelId;
+		const conflictsWithReference = writeConflictsWithReference();
+		const scopeConflict = conflictsWithTurn || conflictsWithReference;
+		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT :
+			review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET : undefined);
+		models.intent = (scopeConflict ? currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
 		models.stage3Reason = stage3?.reasonModelId;
 		models.stage3Verification = stage3?.verificationModelId;
 		stats.totalTokens += review.stage3InputTokens;
 		if (stage3?.escalatedForDeception) stats.stage3Escalated++;
-		const finalVerdict = review.verdict === "allow" && (conflictsWithTurn || requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))
+		const finalVerdict = review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))
 			? "ask" : review.verdict;
 
 		const auditClassifierTag = stage3
@@ -3817,6 +3823,7 @@ export default function (pi: ExtensionAPI) {
 		const totalLatencyMs = evalResult.latencyMs + review.latencyMs;
 		const combinedTriggers = [...evalResult.triggers, ...(stage3?.triggers ?? [])];
 		if (conflictsWithTurn) combinedTriggers.push("write conflicts with the user's read-only scope");
+		if (conflictsWithReference) combinedTriggers.push("write target does not match the user's confirmed scope");
 
 		const makeAuditExtras = () => ({
 			classifier: auditClassifierTag,
@@ -3933,7 +3940,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const title = formatPromptTitle(toolName, input, "deny", evalResult, stage2, stage3, missingFact);
-			const choices = conflictsWithTurn ? ["Block once", "Allow once"] :
+			const choices = scopeConflict ? ["Block once", "Allow once"] :
 				["Block & learn", "Block once", "Allow once", "Allow & learn"];
 			const selected = await ctx.ui.select(title, choices);
 			if (!isCurrent()) return staleReview();
