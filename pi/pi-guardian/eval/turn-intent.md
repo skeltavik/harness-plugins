@@ -34,7 +34,8 @@ Fixture tool calls are never dispatched.
   authorization for the existing policy to assess.
 - When intent is absent, invalid, or still pending at the final checkpoint, use the
   evidence already available. Do not start another wait for the extraction. A late result
-  does not replace an open dialog.
+  does not replace an open dialog. If it reveals a conflicting write scope while that
+  dialog is open, apply the user's valid choice to that action only and notify them.
 - Audit the effective model and result. Set `intentRechecked` when a late intent caused
   a second Stage 2 review, even if its answer was unusable.
 
@@ -48,7 +49,7 @@ Fixture tool calls are never dispatched.
 | Policy and tool scope | Strict, balanced and relaxed profiles, a protected local write, critical risk, failed classifier, Stage 3 enabled and disabled, missing or invalid verification signals, negative verification still enforced when another signal is missing |
 | Lifecycle and entry points | Steering, clearing intent or abort while preflight waits for intent, stalled provider at each review stage, cancellation before starting another model, new user message during the dialog, interactive and headless tool hooks, `/auto test` dry run |
 | Workspace scope | Normal read during review or outside a confirmed write folder, routine write or edit during read-only intent, intent arriving before scoring or during Stage 1, Stage 2 or Stage 3, requested edits on the fast path, streamed writes skipping speculative scoring, local configuration sent to Stage 1, one-time confirmation after a write target mismatch, headless read-only block |
-| Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, unoffered choices blocked without learning, cancellation without an approval entry |
+| Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, unoffered choices blocked without learning, late conflicting intent limiting an open dialog to one action, cancellation without an approval entry |
 
 The dedicated spec covers timing and decision handoffs. The other regression suites
 cover prescore binding, learned precedents, fast paths, and distinct tool domains.

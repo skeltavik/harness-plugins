@@ -3899,7 +3899,16 @@ export default function (pi: ExtensionAPI) {
 			};
 		};
 
+		const canPersistChoice = () => {
+			if (!writeConflictsWithTurn() && !writeConflictsWithReference()) return true;
+			models.intent = currentSessionIntent?.modelId;
+			combinedTriggers.push("late intent limits this confirmation to one action");
+			ctx.ui.notify("Your choice applies once because the latest intent limits the write scope.", "info");
+			return false;
+		};
+
 		const learnAction = (decision: "allow" | "block") => {
+			if (!canPersistChoice()) return;
 			const saved = persistMemory(ctx, (latest) => upsertLearnedPrecedent(latest, {
 				kind: "action",
 				decision,
@@ -4038,18 +4047,20 @@ export default function (pi: ExtensionAPI) {
 		const selected = await ctx.ui.select(title, choices);
 		if (!isCurrent()) return staleReview();
 		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
-		let granted = false;
+		let scopeChoiceApproved = false;
 		if (scope && approvedBinding && choice === allowTurn && generation === turnGeneration && settings.enabled && !ctx.signal?.aborted &&
 			approvedBinding === prescoreBinding(toolName, input, currentCwd, settings.profile, getGoal(), getToolAnnotations(toolName))) {
 			const fresh = getScope();
 			if (fresh?.rootDir === scope.rootDir && fresh.recursive === scope.recursive) {
-				turnWriteGrants.set(scope.rootDir, scope);
-				prescoreCache.clear();
-				granted = true;
+				if (canPersistChoice()) {
+					turnWriteGrants.set(scope.rootDir, scope);
+					prescoreCache.clear();
+				}
+				scopeChoiceApproved = true;
 			}
 		}
 
-		if (granted || choice === "Allow & learn" || choice === "Allow once") {
+		if (scopeChoiceApproved || choice === "Allow & learn" || choice === "Allow once") {
 			if (choice === "Allow & learn") learnAction("allow");
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;

@@ -1435,10 +1435,10 @@ describe("bounded in-turn write approvals", () => {
 		call: (path: string, toolName?: string, payload?: Record<string, unknown>) => Promise<unknown>;
 		classifyWrite: (path: string) => Promise<{ verdict: string | undefined; first: string }>;
 		options: string[][]; stage1: any[]; stage2: any[]; questions: any[];
-		mode: { choice: "scope" | "block" | "once"; risk: string; category: string; injection: number;
+		mode: { choice: "scope" | "block" | "once" | "allow-learn" | "block-learn"; risk: string; category: string; injection: number;
 			verdict: string; missing?: string; beforeChoice?: () => Promise<unknown>;
-			mixedBatch?: boolean; incompleteRisk?: boolean; authorization?: string };
-	}) => Promise<void>, profile = "balanced") {
+			mixedBatch?: boolean; incompleteRisk?: boolean; authorization?: string; intent?: Promise<JsonObject> };
+	}) => Promise<void>, profile = "balanced", hardBlockDeny = true) {
 		const root = makeTempDir(), agent = join(root, "agent"), workspace = join(root, "workspace");
 		const extension = join(agent, "extensions", "sample");
 		for (const p of [join(extension, "nested"), join(agent, "extensions", "other"),
@@ -1446,7 +1446,7 @@ describe("bounded in-turn write approvals", () => {
 		writeFileSync(join(agent, "settings.json"), "{}");
 		writeFileSync(join(agent, "auto-mode.json"), JSON.stringify({
 			enabled: true, profile, stage2Enabled: true, stage2Model: "session", stage3Enabled: false,
-			similarityBackend: "lexical", hardBlockDeny: true,
+			similarityBackend: "lexical", hardBlockDeny,
 		}));
 		const previous = process.env.PI_CODING_AGENT_DIR;
 		process.env.PI_CODING_AGENT_DIR = agent;
@@ -1470,6 +1470,8 @@ describe("bounded in-turn write approvals", () => {
 			ui: { setStatus() {}, notify() {}, async select(_: string, choices: string[]) {
 				options.push(choices);
 				await mode.beforeChoice?.();
+				if (mode.choice === "allow-learn") return "Allow & learn";
+				if (mode.choice === "block-learn") return "Block & learn";
 				return mode.choice === "scope" ? choices.find(x => x.endsWith(" this turn")) ?? "Block once"
 					: mode.choice === "once" ? "Allow once" : "Block once";
 			} },
@@ -1488,7 +1490,7 @@ describe("bounded in-turn write approvals", () => {
 						if (payload.stage1_flag) stage2.push(payload);
 						return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(payload.stage1_flag
 							? { verdict: mode.verdict, what: "Edit fixture", missing_fact: mode.missing }
-							: { primary_goal: "Continue the fixture implementation" }) }] };
+							: await (mode.intent ?? { primary_goal: "Continue the fixture implementation" })) }] };
 					},
 				}),
 			},
@@ -1544,6 +1546,41 @@ describe("bounded in-turn write approvals", () => {
 			expect(audit.find(x => x.outcome === "allowed_turn_grant").triggers).toContain("turn_grant:extensions/sample/");
 		});
 	});
+
+	for (const { choice, title, allowed } of [
+		{ choice: "scope", title: "Allow in extensions/sample/ this turn", allowed: true },
+		{ choice: "allow-learn", title: "Allow & learn", allowed: true },
+		{ choice: "block-learn", title: "Block & learn", allowed: false },
+	] as const) {
+		test(`keeps ${title} one-time when read-only intent arrives during confirmation`, async () => {
+			await fixture(async ({ agent, extension, call, options, stage1, mode, fire }) => {
+				const intent = Promise.withResolvers<JsonObject>();
+				mode.intent = intent.promise;
+				mode.choice = choice;
+				if (!allowed) mode.risk = "critical";
+				mode.beforeChoice = async () => {
+					intent.resolve({ primary_goal: "Inspect the sample extension", workspace_changes: "read_only" });
+					await setImmediate();
+				};
+				await fire("before_agent_start", { messageType: "user", prompt: "Inspect the sample extension without changing it." });
+				const result = await call(join(extension, "types.ts"));
+				expect(options[0]).toContain(title);
+				if (allowed) expect(result).toBeUndefined();
+				else expect(result).toMatchObject({ block: true });
+				expect(await Bun.file(join(agent, "auto-mode-memory.json")).exists()).toBe(false);
+				if (choice === "scope") {
+					mode.choice = "block";
+					mode.beforeChoice = undefined;
+					expect(await call(join(extension, "store.ts"))).toMatchObject({ block: true });
+					expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");
+				}
+				await fire("session_shutdown", { reason: "switch" });
+				const first = JSON.parse(readFileSync(join(agent, "auto-mode-audit.jsonl"), "utf8").split("\n")[0]);
+				expect(first.triggers).toContain("late intent limits this confirmation to one action");
+				expect(first.models.intent).toBe("fixture/fixture");
+			}, "balanced", allowed);
+		});
+	}
 
 	test("does not grant symlink targets, credentials, config, CI, or a stale approval", async () => {
 		await fixture(async ({ agent, extension, workspace, call, options, mode, fire }) => {
