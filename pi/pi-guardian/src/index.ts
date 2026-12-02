@@ -1621,10 +1621,9 @@ function containsIntentTarget(text: string, target: string): boolean {
 	return new RegExp(`(?<![\\p{L}\\p{N}_.\\-/])${literal}(?![\\p{L}\\p{N}_/\\-]|\\.[\\p{L}\\p{N}])`, "u").test(text);
 }
 
-function matchesIntentReference(
-	intent: SessionIntent | null, toolName: string, input: Record<string, unknown>, cwd: string,
+function matchesIntentTargets(
+	targets: readonly string[] | undefined, toolName: string, input: Record<string, unknown>, cwd: string,
 ): boolean {
-	const targets = intent?.referenceTargets;
 	if (!targets) return true;
 	if ((toolName === "read" || toolName === "edit" || toolName === "write") && typeof input.path === "string") {
 		const path = grantTargetPath(input.path, cwd);
@@ -2623,7 +2622,7 @@ async function runStage2VerifyAndExplain(
 		isLowImpact(stage1, profile) && stage1.promptInjectionProb < 0.85 &&
 		stage1.triggers.length === 1 && stage1.triggers[0]!.startsWith("prompt_injection=");
 	const canUseTurnGrant = turnApprovedScopes.length === 1 && safeForTurnGrant(stage1, profile);
-	const referenceMatches = matchesIntentReference(sessionIntent, toolName, input, cwd);
+	const referenceMatches = matchesIntentTargets(sessionIntent?.referenceTargets, toolName, input, cwd);
 
 	const canDowngrade =
 		PROFILES[profile].allowStage2Downgrade &&
@@ -2950,7 +2949,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 		if (!isCurrent()) return null;
 		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), controller.signal);
 		const derived = deriveStage3Verdict(answers, profile);
-		const referenceUnresolved = derived.verdict === "allow" && !matchesIntentReference(sessionIntent, toolName, input, cwd);
+		const referenceUnresolved = derived.verdict === "allow" && !matchesIntentTargets(sessionIntent?.referenceTargets, toolName, input, cwd);
 		return {
 			verdict: referenceUnresolved ? "ask" : derived.verdict,
 			modelReason: boundedReason,
@@ -3477,11 +3476,15 @@ export default function (pi: ExtensionAPI) {
 		return batch?.some(call => call.id === id && call.name === name) === true &&
 			batch.every(call => isBuiltinFileTool(call.name));
 	};
+	const hasPendingWriteIntent = (toolName: string) =>
+		(toolName === "write" || toolName === "edit") && pendingIntent !== null && PROFILES[settings.profile].fastPathSafeLocalEdits;
 	const allowsFastPathForTurn = (toolName: string, input: Record<string, unknown>, cwd: string) => {
 		if (!userTurnActive || (toolName !== "write" && toolName !== "edit")) return true;
 		const intent = currentSessionIntent;
-		return intent?.workspaceChanges === "requested" && intent.explicitConstraints.length === 0 &&
-			matchesIntentReference(intent, toolName, input, cwd);
+		if (intent?.workspaceChanges !== "requested" || intent.explicitConstraints.length > 0) return false;
+		const request = currentUserRequest ?? "";
+		const targets = intent.referenceTargets ?? intent.authorizedTargets.filter((target) => containsIntentTarget(request, target));
+		return matchesIntentTargets(targets, toolName, input, cwd);
 	};
 
 	/**
@@ -3497,7 +3500,8 @@ export default function (pi: ExtensionAPI) {
 
 		const toolCall = ev.toolCall;
 		const id = toolCall?.id;
-		if (!id || !toolCall.name) return;
+		const toolName = toolCall?.name;
+		if (!id || !toolName) return;
 		if (prescoreCache.has(id)) return;
 
 		const input =
@@ -3505,29 +3509,35 @@ export default function (pi: ExtensionAPI) {
 				? (toolCall.arguments as Record<string, unknown>)
 				: {};
 		const cwd = ctx.cwd || process.cwd();
-		const builtinFileTool = isBuiltinFileTool(toolCall.name);
-		const matchingGrant = lookupGrant(builtinFileTool ? computeTurnWriteScope(toolCall.name, input, cwd) : null);
-		const grant = matchingGrant && hasCompleteWritePreview(toolCall.name, input, cwd) ? matchingGrant : undefined;
-		if (toolCall.name === "bash") {
+		const builtinFileTool = isBuiltinFileTool(toolName);
+		const matchingGrant = lookupGrant(builtinFileTool ? computeTurnWriteScope(toolName, input, cwd) : null);
+		const grant = matchingGrant && hasCompleteWritePreview(toolName, input, cwd) ? matchingGrant : undefined;
+		if (toolName === "bash") {
 			if (settings.profile !== "strict" && usesDefaultBash() && mayUseReadOnlyBash(input.command)) return;
-		} else if (!matchingGrant && allowsFastPathForTurn(toolCall.name, input, cwd) &&
-			checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
-		if (isTrustedTool(toolCall.name, settings.trustedTools)) return;
+		} else if (!matchingGrant && allowsFastPathForTurn(toolName, input, cwd) &&
+			checkFastPath(toolName, input, cwd, settings.profile, getToolAnnotations) !== null) return;
+		if (isTrustedTool(toolName, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
-		if (recognizesContextualAction(toolCall.name, input)) return;
+		if (recognizesContextualAction(toolName, input)) return;
 
 		const request = currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
-		const hints = getToolAnnotations(toolCall.name);
-		const binding = prescoreBinding(toolCall.name, input, cwd, settings.profile, request, hints);
+		const hints = getToolAnnotations(toolName);
+		const binding = prescoreBinding(toolName, input, cwd, settings.profile, request, hints);
 		if (!binding) return;
 		const { classifier, profile } = settings;
+		const mayUseWriteFastPath = !matchingGrant && hasPendingWriteIntent(toolName);
 		const promise = getSessionIntentReady(600).then((intent) => {
-			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent) return;
+			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || ctx.signal?.aborted) return;
+			if (mayUseWriteFastPath && allowsFastPathForTurn(toolName, input, cwd) &&
+				checkFastPath(toolName, input, cwd, profile, getToolAnnotations) !== null) {
+				prescoreCache.delete(id);
+				return;
+			}
 			entry.intentUsed = intent;
 			return evaluateStage1(
 				ctx,
 				classifier,
-				toolCall.name as string,
+				toolName,
 				input,
 				profile,
 				memoryStore,
@@ -3589,6 +3599,12 @@ export default function (pi: ExtensionAPI) {
 			? writeScope(toolName, input, currentCwd) : null;
 		const getMatchingGrant = () => generation === turnGeneration ? lookupGrant(getScope()) : undefined;
 		const writeTool = toolName === "write" || toolName === "edit";
+		// Use the existing intent budget before checking the local write fast path.
+		const waitedForWriteIntent = hasPendingWriteIntent(toolName);
+		if (waitedForWriteIntent) {
+			await getSessionIntentReady();
+			if (!isCurrent()) return staleReview();
+		}
 		const completeWritePreview = writeTool && hasCompleteWritePreview(toolName, input, currentCwd);
 		const getGrant = () => completeWritePreview ? getMatchingGrant() : undefined;
 		const initialGrant = getMatchingGrant();
@@ -3649,7 +3665,7 @@ export default function (pi: ExtensionAPI) {
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		// Ensure turn intent is available if extraction is finishing up (bounded wait so we never stall)
 		const [, localContext] = await Promise.all([
-			getSessionIntentReady(),
+			waitedForWriteIntent ? undefined : getSessionIntentReady(),
 			inspectActionContext(toolName, input, currentCwd, ctx.signal),
 		]);
 		if (!isCurrent()) return staleReview();
@@ -3786,7 +3802,7 @@ export default function (pi: ExtensionAPI) {
 					intent, goalText, localContext, toolAnnotations, isCurrent,
 				)
 				: Promise.resolve(null),
-			(intent) => grantStillSafe() || matchesIntentReference(intent, toolName, input, currentCwd),
+			(intent) => grantStillSafe() || matchesIntentTargets(intent?.referenceTargets, toolName, input, currentCwd),
 		);
 		if (!review || !isCurrent()) return staleReview();
 
@@ -4566,7 +4582,7 @@ export default function (pi: ExtensionAPI) {
 							intent, request, localContext, undefined, isCurrent,
 						)
 						: Promise.resolve(null),
-					(intent) => matchesIntentReference(intent, "bash", testInput, cwd),
+					(intent) => matchesIntentTargets(intent?.referenceTargets, "bash", testInput, cwd),
 				);
 				if (review === null || !isCurrent()) return;
 				const s2 = review?.stage2;

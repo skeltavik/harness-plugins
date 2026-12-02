@@ -40,6 +40,7 @@ type Case = {
 	workspaceTool?: "write" | "edit" | "read";
 	workspaceChanges?: "requested" | "read_only";
 	usesFastPath?: boolean;
+	prescore?: boolean;
 	noUI?: boolean;
 	confirmDeny?: boolean;
 	dialogChoice?: string;
@@ -100,6 +101,18 @@ const cases: Case[] = [
 		workspaceTool: "read", workspaceChanges: "read_only", usesFastPath: true, expected: "allow", stage2Calls: 0 },
 	{ name: "a requested routine edit stays on the fast path", arrival: "ready",
 		workspaceTool: "edit", workspaceChanges: "requested", usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "a requested routine edit can take the fast path after waiting for intent", arrival: "waiting",
+		workspaceTool: "edit", workspaceChanges: "requested", usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "a streamed routine write skips speculative scoring once the requested scope arrives", arrival: "waiting",
+		workspaceTool: "write", workspaceChanges: "requested", prescore: true, usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "a similarly named folder outside an explicit write request goes to Stage 1", arrival: "ready", target: "examples-other",
+		workspaceTool: "write", workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "a routine write needs an exact target grounded in the explicit request", arrival: "waiting", target: "other", contractTarget: "other",
+		workspaceTool: "write", workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "a late request to change local configuration still goes to Stage 1", arrival: "waiting", localConfig: true,
+		workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "late read-only scope still requires confirmation before a routine write", arrival: "waiting",
+		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
 	{ name: "a routine write with unclear scope reaches Stage 1", arrival: "ready",
 		workspaceTool: "write", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
 	{ name: "an unconfirmed read-only write blocks in headless mode", arrival: "ready",
@@ -295,17 +308,22 @@ async function run(scenario: Case) {
 		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
 		await call("before_agent_start", { messageType: "user", prompt: userRequest });
 		if (scenario.arrival === "ready") await setImmediate();
-		const preflight = Promise.resolve(scenario.dryRun ? command("test npm test") : call("tool_call", {
-			toolCallId: "fixture-call",
-			toolName: scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes"),
-			input: scenario.workspaceTool ? { path: "examples/notes.md",
-				...(scenario.workspaceTool === "write" ? { content: "updated" } : {}),
-				...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
-			} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
-				scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target },
-		}));
+		const toolCallId = "fixture-call";
+		const toolName = scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes");
+		const input = scenario.workspaceTool ? { path: join(target, "notes.md"),
+			...(scenario.workspaceTool === "write" ? { content: "updated" } : {}),
+			...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
+		} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
+			scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target };
+		if (scenario.prescore) {
+			await call("message_update", {
+				message: { role: "assistant" },
+				assistantMessageEvent: { type: "toolcall_end", toolCall: { id: toolCallId, name: toolName, arguments: input } },
+			});
+		}
+		const preflight = Promise.resolve(scenario.dryRun ? command("test npm test") : call("tool_call", { toolCallId, toolName, input }));
+		if (scenario.arrival === "waiting" || scenario.interrupt?.at === "waiting") await step("waiting");
 		if (scenario.interrupt?.at === "waiting") {
-			await step("waiting");
 			expect(intentSignals[0]?.aborted).toBe(true);
 			const pending = Symbol("preflight still waiting");
 			expect(await Promise.race([preflight, setImmediate(pending)])).not.toBe(pending);
@@ -330,7 +348,7 @@ async function run(scenario: Case) {
 		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
 		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
 		if (!stoppedBeforeStage1) {
-			expect(stage1Inputs[0].session_intent).toEqual(scenario.arrival === "ready" ? expectedIntent : undefined);
+			expect(stage1Inputs[0].session_intent).toEqual(["ready", "waiting"].includes(scenario.arrival) ? expectedIntent : undefined);
 		}
 		if (stage2Inputs.length) {
 			expect(stage2Inputs[0].latest_user_request).toBe(userRequest);

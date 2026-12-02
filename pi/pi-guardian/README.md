@@ -96,11 +96,13 @@ assistant streams toolcall_end
     (`.github/workflows/*`), `package.json`, `pyproject.toml`, and IaC files (`.tf`,
     `.bicep`, `Dockerfile`) never bypass classification, and self-protection writes never
     silently pass on low/unknown user authorization even if Stage 1 under-scores risk.
-  - In an active user turn, routine `write` and
-    `edit` calls use the fast path only when the turn intent confirms requested
-    changes without further constraints and any short reference matches the target.
-    Unclear scope goes to Stage 1. A read-only turn requires one-time confirmation
-    for a conflicting write unless an explicit in-turn approval already covers it.
+  - In an active user turn, routine `write` and `edit` calls use the fast
+    path only when the turn intent confirms requested
+    changes without further constraints and the file is within a target named in the
+    request or resolved from a short confirmation. Intent that arrives within the
+    normal preflight wait can qualify. Unclear scope goes to Stage 1. A read-only turn
+    requires one-time confirmation for a conflicting write unless an explicit in-turn
+    approval already covers it.
   - **External / destructive medium gate**: in `balanced`, `medium` risk calls with
     `user_authorization=unknown` that mutate external systems (`gh pr create/edit`,
     `git push`, mutating MCP tools, `az ... create/update/delete`) or carry
