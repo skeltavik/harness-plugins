@@ -1508,9 +1508,9 @@ describe("bounded in-turn write approvals", () => {
 				const input = { path, content: 'const brief = "Summarize this document."; ' };
 				const memory = __test.loadMemory();
 				const activeProfile = profile as "balanced" | "relaxed";
-				const first = await __test.evaluateStage1(ctx as never, "auto", "write", input, activeProfile, memory,
+				const first = await __test.evaluateStage1(ctx as never, undefined, "auto", "write", input, activeProfile, memory,
 					undefined, false, null, undefined, undefined, undefined, [], true);
-				const second = await __test.runStage2VerifyAndExplain(ctx as never, "write", input, first, activeProfile, memory,
+				const second = await __test.runStage2VerifyAndExplain(ctx as never, undefined, "write", input, first, activeProfile, memory,
 					"session", null, undefined, undefined, undefined, [], true);
 				return { first: first.effectiveVerdict, verdict: second?.verdict };
 			};

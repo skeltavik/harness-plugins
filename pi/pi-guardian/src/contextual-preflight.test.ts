@@ -148,14 +148,14 @@ test("Stage 2 uses the next configured model when the first approval hits the ou
 			},
 		},
 	};
-	const stage1: Parameters<typeof __test.runStage2VerifyAndExplain>[3] = {
+	const stage1: Parameters<typeof __test.runStage2VerifyAndExplain>[4] = {
 		classifierSpec: "fixture/judge", classifierLabel: "judge", effectiveVerdict: "ask", riskLevel: "medium",
 		riskProbs: { low: 0, medium: 1, high: 0, critical: 0 }, userAuthorization: "unknown",
 		authProbs: { unknown: 1, low: 0, medium: 0, high: 0 }, promptInjectionProb: 0,
 		riskCategory: "none", latencyMs: 0, inputTokens: 0, triggers: [],
 	};
 	const result = await __test.runStage2VerifyAndExplain(
-		context as never, "fixture_update_notes", { folder: "examples" },
+		context as never, undefined, "fixture_update_notes", { folder: "examples" },
 		stage1, "balanced", { version: 1, precedents: [] }, ["fixture/primary", "session"],
 	);
 	expect(calls).toEqual(["primary", "session"]);
@@ -193,11 +193,11 @@ test("incomplete Stage 1 answers require confirmation while a reported critical 
 				}) }),
 			},
 		};
-		const stage1 = await __test.evaluateStage1(context as never, "auto", tool, input, "balanced", memory);
+		const stage1 = await __test.evaluateStage1(context as never, undefined, "auto", tool, input, "balanced", memory);
 		expect({ verdict: stage1.effectiveVerdict, incomplete: stage1.incompleteRiskSignals })
 			.toEqual({ verdict: scenario.verdict, incomplete: scenario.incomplete });
 		if (!scenario.incomplete.length) continue;
-		const stage2 = await __test.runStage2VerifyAndExplain(context as never, tool, input, stage1, "balanced", memory);
+		const stage2 = await __test.runStage2VerifyAndExplain(context as never, undefined, tool, input, stage1, "balanced", memory);
 		expect(stage2?.verdict).toBe(scenario.verdict);
 		expect(__test.isStage3Eligible(stage1, "ask", tool, input, context.cwd)).toBe(false);
 	}

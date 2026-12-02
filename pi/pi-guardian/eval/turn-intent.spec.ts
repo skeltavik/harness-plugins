@@ -46,6 +46,7 @@ type Case = {
 	confirmDeny?: boolean;
 	dialogChoice?: string;
 	interrupt?: { at: Stage; mode: "steer" | "clear" | "abort" };
+	stalledStage?: "stage1" | "stage2" | "reason" | "verify";
 	dryRun?: boolean;
 };
 
@@ -147,6 +148,14 @@ const cases: Case[] = [
 	{ name: "clearing intent invalidates the old decision during Stage 2", arrival: "stage2", interrupt: { at: "stage2", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "aborting during Stage 3 prevents the verification call", arrival: "reason", stage3: true, interrupt: { at: "reason", mode: "abort" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "steering while a dialog is open invalidates its approval", arrival: "ready", review: "missing", interrupt: { at: "dialog", mode: "steer" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "steering aborts a stalled Stage 1 classifier", arrival: "ready", stalledStage: "stage1",
+		interrupt: { at: "stage1", mode: "steer" }, expected: "cancel", stage2Calls: 0 },
+	{ name: "clearing intent releases a stalled Stage 2 review without using its fallback", arrival: "ready", stalledStage: "stage2",
+		interrupt: { at: "stage2", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "steering aborts stalled Stage 3 reasoning before verification", arrival: "ready", stalledStage: "reason",
+		stage3: true, review: "plainAsk", interrupt: { at: "reason", mode: "steer" }, expected: "cancel", stage2Calls: 1 },
+	{ name: "clearing intent aborts a stalled Stage 3 verifier", arrival: "ready", stalledStage: "verify",
+		stage3: true, review: "plainAsk", interrupt: { at: "verify", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "the dry-run command uses the same late-context review", arrival: "stage2", dryRun: true, expected: "allow", stage2Calls: 2 },
 ];
 
@@ -182,6 +191,8 @@ async function run(scenario: Case) {
 	const commands = new Map<string, (...args: unknown[]) => unknown>();
 	const signal = new AbortController();
 	const contract = Promise.withResolvers<string>();
+	const stalled = Promise.withResolvers<void>();
+	const stalledRequest = Promise.withResolvers<AbortSignal>();
 	const stages: Stage[] = [];
 	const intentInputs: Evidence[] = [];
 	const intentSignals: AbortSignal[] = [];
@@ -210,11 +221,12 @@ async function run(scenario: Case) {
 	];
 	const target = scenario.dryRun ? "npm test" : scenario.target ?? "examples";
 	const model = { provider: "fixture", id: "review", api: "fixture-chat" };
+	const fallback = { ...model, id: "fallback" };
 	const judge = { provider: "fixture", id: "judge", api: "fixture-decisions" };
 	const call = (name: string, data: object) => handlers.get(name)!(data, ctx);
 	const command = (args: string) => commands.get("auto")!(args, ctx);
 
-	async function step(stage: Stage) {
+	async function step(stage: Stage, requestSignal?: AbortSignal) {
 		stages.push(stage);
 		if (scenario.interrupt?.at === stage) {
 			switch (scenario.interrupt.mode) {
@@ -232,6 +244,10 @@ async function run(scenario: Case) {
 			contract.resolve(JSON.stringify(expectedIntent));
 			await setImmediate();
 		}
+		if (scenario.stalledStage === stage && requestSignal) {
+			stalledRequest.resolve(requestSignal);
+			await stalled.promise;
+		}
 	}
 
 	const ctx = {
@@ -247,12 +263,12 @@ async function run(scenario: Case) {
 			},
 		},
 		modelRegistry: {
-			getAvailable: () => [model],
+			getAvailable: () => [model, fallback],
 			getAvailableOfType: async () => [judge],
-			async classify(_: unknown, { state, questions }: { state: Evidence; questions: Record<string, unknown> }) {
+			async classify(_: unknown, { state, questions }: { state: Evidence; questions: Record<string, unknown> }, options: { signal: AbortSignal }) {
 				if ("risk_level" in questions) {
 					stage1Inputs.push(state);
-					await step("stage1");
+					await step("stage1", options.signal);
 					const risk = scenario.stage1Risk ?? "high";
 					if (risk === "unavailable") return { stopReason: "error", errorMessage: "Fixture classifier unavailable" };
 					return { ...judge, model: judge.id, stopReason: "stop", answers: {
@@ -263,7 +279,7 @@ async function run(scenario: Case) {
 					} };
 				}
 
-				await step("verify");
+				await step("verify", options.signal);
 				return { ...judge, model: judge.id, stopReason: "stop", answers: {
 					justification_matches_action: bool(scenario.verification === "deny" ? 0.1 : 0.95),
 					grounded_in_user_intent: choice(scenario.verification === "allow" ? "strong" : "weak"),
@@ -287,7 +303,7 @@ async function run(scenario: Case) {
 					if (context.systemPrompt.startsWith("You are Stage 2")) {
 						const input = JSON.parse(content) as Evidence;
 						stage2Inputs.push(input);
-						await step("stage2");
+						await step("stage2", options.signal);
 						if (scenario.review === "deny") return textResult('{"verdict":"deny","why":"The target is outside the task."}');
 						if (scenario.review === "plainAsk") return textResult('{"verdict":"ask","why":"Review the reversible change."}');
 						if (scenario.review === "immediateAllow") return textResult('{"verdict":"allow","what":"Updates the fixture notes."}');
@@ -299,7 +315,7 @@ async function run(scenario: Case) {
 							? { verdict: "allow", what: "Updates the fixture notes." }
 							: { verdict: "ask", missing_fact: missingFact }));
 					}
-					await step("reason");
+					await step("reason", options.signal);
 					return textResult("Updates the requested fixture notes. The local change is reversible.");
 				} };
 			},
@@ -309,6 +325,7 @@ async function run(scenario: Case) {
 	try {
 		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({
 			profile: scenario.profile ?? "balanced", hardBlockDeny: !scenario.confirmDeny, stage3Enabled: scenario.stage3 ?? false,
+			...(scenario.stalledStage === "stage2" ? { stage2Model: ["session", "fixture/fallback"] } : {}),
 		}));
 		guardian({
 			on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
@@ -341,6 +358,11 @@ async function run(scenario: Case) {
 			const pending = Symbol("preflight still waiting");
 			expect(await Promise.race([preflight, setImmediate(pending)])).not.toBe(pending);
 		}
+		if (scenario.stalledStage) {
+			expect(await Promise.race([stalledRequest.promise, preflight])).toHaveProperty("aborted", true);
+			const pending = Symbol("preflight still waiting for the stalled request");
+			expect(await Promise.race([preflight, setImmediate(pending)])).not.toBe(pending);
+		}
 		const result = await preflight as { block?: boolean; reason?: string } | undefined;
 
 		if (scenario.usesFastPath && scenario.workspaceTool !== "read") {
@@ -356,7 +378,7 @@ async function run(scenario: Case) {
 		const stoppedBeforeStage1 = scenario.usesFastPath || scenario.interrupt?.at === "waiting";
 		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(stoppedBeforeStage1 ? 0 : 1);
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
-		const verified = scenario.stage3 && !scenario.referenceConflict && scenario.interrupt?.mode !== "abort";
+		const verified = scenario.stage3 && !scenario.referenceConflict && scenario.interrupt?.at !== "reason";
 		expect(stages.filter((stage) => stage === "verify")).toHaveLength(verified ? 1 : 0);
 		expect(intentInputs[0].latest_user_request).toBe(userRequest);
 		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
@@ -415,6 +437,7 @@ async function run(scenario: Case) {
 			}
 		}
 	} finally {
+		stalled.resolve();
 		contract.resolve("");
 		await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
 		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;

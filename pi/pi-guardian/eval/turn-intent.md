@@ -9,7 +9,8 @@ Fixture tool calls are never dispatched.
 
 - Bind the action, its authorization evidence, and any dialog answer to the same user turn.
   Steering, clearing intent, and aborting must prevent an in-flight review from authorizing
-  the old action. An obsolete decision must leave no approval or learned rule.
+  the old action. Cancel active model requests when the turn ends, even if a provider is
+  stalled. An obsolete decision must leave no approval or learned rule.
 - Use the most recent completed intent for the first Stage 2 review. If the verdict is still
   `ask` and intent for that turn arrives during a review, run Stage 2 once with the new
   intent and the specific fact previously found missing. Keep the same action and target.
@@ -45,7 +46,7 @@ Fixture tool calls are never dispatched.
 | Conversational evidence | Dutch short confirmation tied to its preceding question, explicit target and scope, different or similarly named target, invented target, unresolved placeholder, exclusion of tool output from trusted user messages |
 | Outcome and precedence | Stage 1 allows, Stage 2 allows, review resolves the earlier question, review returns the same question, the first or second review is unusable, Stage 2 denies, Stage 3 allows or denies, Stage 3 allows while a fact remains missing, late target mismatch prevents an automatic allow |
 | Policy and tool scope | Strict, balanced and relaxed profiles, a protected local write, critical risk, failed classifier, Stage 3 enabled and disabled, missing or invalid verification signals, negative verification still enforced when another signal is missing |
-| Lifecycle and entry points | Steering, clearing intent or abort while preflight waits for a stalled provider, new user message while scoring or during the dialog, intent cleared during review, abort before Stage 3 verification, interactive and headless tool hooks, `/auto test` dry run |
+| Lifecycle and entry points | Steering, clearing intent or abort while preflight waits for intent, stalled provider at each review stage, cancellation before starting another model, new user message during the dialog, interactive and headless tool hooks, `/auto test` dry run |
 | Workspace scope | Normal read during review or outside a confirmed write folder, routine write or edit during read-only intent, intent arriving before scoring or during Stage 1, Stage 2 or Stage 3, requested edits on the fast path, streamed writes skipping speculative scoring, local configuration sent to Stage 1, one-time confirmation after a write target mismatch, headless read-only block |
 | Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, unoffered choices blocked without learning, cancellation without an approval entry |
 

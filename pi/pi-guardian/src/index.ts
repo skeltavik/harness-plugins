@@ -2386,6 +2386,7 @@ function looksLikeExternalMutation(
 
 async function evaluateStage1(
 	ctx: ExtensionContext,
+	reviewSignal = ctx.signal,
 	configuredClassifier: string,
 	toolName: string,
 	input: Record<string, unknown>,
@@ -2439,7 +2440,7 @@ async function evaluateStage1(
 
 	const controller = new AbortController();
 	const timeout = setTimeout(() => controller.abort(new Error("Classifier request timed out")), REQUEST_TIMEOUT_MS);
-	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+	const signal = reviewSignal ? AbortSignal.any([reviewSignal, controller.signal]) : controller.signal;
 
 	let classifierSpec = configuredClassifier;
 	let classifierLabel = configuredClassifier;
@@ -2580,6 +2581,7 @@ function parseStage2Json(
  */
 async function runStage2VerifyAndExplain(
 	ctx: ExtensionContext,
+	reviewSignal = ctx.signal,
 	toolName: string,
 	input: Record<string, unknown>,
 	stage1: DecisionEvaluation,
@@ -2682,10 +2684,10 @@ Rules:
 	}));
 
 	for (const model of candidateModels) {
-		if (ctx.signal?.aborted) return null;
+		if (reviewSignal?.aborted) return null;
 
 		const response = await requestChatText(ctx, model, {
-			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS,
+			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS, signal: reviewSignal,
 		});
 		if (!response) continue;
 		const parsed = parseStage2Json(response.text, response.complete);
@@ -2860,6 +2862,7 @@ function buildStage3ModelContextSummary(ctx: ExtensionContext): string {
  */
 async function runStage3ReasonAndVerify(
 	ctx: ExtensionContext,
+	reviewSignal: AbortSignal,
 	toolName: string,
 	input: Record<string, unknown>,
 	stage1: DecisionEvaluation,
@@ -2871,7 +2874,6 @@ async function runStage3ReasonAndVerify(
 	currentUserRequest?: string,
 	localContext?: ActionContext,
 	toolAnnotations?: ToolAnnotationHints,
-	isCurrent = () => true,
 ): Promise<Stage3Result | null> {
 	// Prefer the active session model (so the acting model explains itself), falling back to fast Stage 2 model
 	// if the active reasoning model times out or errors.
@@ -2902,9 +2904,9 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 
 	let rationale: Awaited<ReturnType<typeof requestChatText>> = null;
 	for (const candidateModel of reasonCandidates) {
-		if (!isCurrent() || ctx.signal?.aborted) return null;
+		if (reviewSignal.aborted) return null;
 		const response = await requestChatText(ctx, candidateModel, {
-			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS,
+			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal,
 		});
 		if (response?.text) {
 			rationale = response;
@@ -2912,7 +2914,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 		}
 	}
 
-	if (!rationale || !isCurrent()) return null;
+	if (!rationale || reviewSignal.aborted) return null;
 	const boundedReason = truncateText(redactEvidence(rationale.text.replace(/\s+/g, " ")), 600);
 
 	// Step 2: Verify the untrusted model justification using the Stage 1 decision model
@@ -2939,11 +2941,11 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+	const signal = AbortSignal.any([reviewSignal, controller.signal]);
 
 	try {
 		const classifier = await resolveActiveClassifier(ctx, stage1.classifierSpec, signal);
-		if (!isCurrent()) return null;
+		if (reviewSignal.aborted) return null;
 		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), signal);
 		const derived = deriveStage3Verdict(answers, profile);
 		const referenceUnresolved = derived.verdict === "allow" && !matchesIntentTargets(sessionIntent?.referenceTargets, toolName, input, cwd);
@@ -3178,12 +3180,20 @@ export default function (pi: ExtensionAPI) {
 	let currentUserRequest: string | undefined;
 	let awaitingInitialUserMessage = false;
 	let turnGeneration = 0;
+	let turnReviewController = new AbortController();
 	let userTurnActive = false;
 	const turnWriteGrants = new Map<string, TurnWriteScope>();
-	const clearTurnWriteGrants = () => {
+	const invalidateTurnReviews = () => {
+		const previous = turnReviewController;
+		turnReviewController = new AbortController();
 		turnGeneration++;
 		turnWriteGrants.clear();
 		prescoreCache.clear();
+		previous.abort();
+	};
+	const signalForTurn = (ctx: ExtensionContext) => {
+		const signal = turnReviewController.signal;
+		return ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal;
 	};
 	const isBuiltinFileTool = (toolName: string, parent?: string) => {
 		if (parent || (toolName !== "write" && toolName !== "edit")) return false;
@@ -3204,7 +3214,7 @@ export default function (pi: ExtensionAPI) {
 		currentUserRequest = undefined;
 		userTurnActive = false;
 		awaitingInitialUserMessage = false;
-		clearTurnWriteGrants();
+		invalidateTurnReviews();
 		previous?.controller.abort();
 	};
 
@@ -3423,7 +3433,7 @@ export default function (pi: ExtensionAPI) {
 		const matchesInitial = awaitingInitialUserMessage && request === currentUserRequest;
 		awaitingInitialUserMessage = false;
 		if (!matchesInitial) startSessionIntentRefresh(ctx, request);
-		else clearTurnWriteGrants();
+		else invalidateTurnReviews();
 	});
 
 	pi.on("agent_settled", async () => {
@@ -3517,8 +3527,9 @@ export default function (pi: ExtensionAPI) {
 		if (!binding) return;
 		const { classifier, profile } = settings;
 		const mayUseWriteFastPath = !matchingGrant && hasPendingWriteIntent(toolName);
+		const reviewSignal = signalForTurn(ctx);
 		const promise = getSessionIntentReady(600).then((intent) => {
-			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || ctx.signal?.aborted) return;
+			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || reviewSignal.aborted) return;
 			if (mayUseWriteFastPath && allowsFastPathForTurn(toolName, input, cwd) &&
 				checkFastPath(toolName, input, cwd, profile, getToolAnnotations) !== null) {
 				prescoreCache.delete(id);
@@ -3527,6 +3538,7 @@ export default function (pi: ExtensionAPI) {
 			entry.intentUsed = intent;
 			return evaluateStage1(
 				ctx,
+				reviewSignal,
 				classifier,
 				toolName,
 				input,
@@ -3651,6 +3663,7 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
+		const reviewSignal = signalForTurn(ctx);
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
@@ -3659,7 +3672,7 @@ export default function (pi: ExtensionAPI) {
 		const queryEmbedding = ensureQueryEmbedding(ctx, sig, actionText).catch(() => {});
 		const [, localContext] = await Promise.all([
 			waitedForWriteIntent ? undefined : getSessionIntentReady(),
-			inspectActionContext(toolName, input, currentCwd, ctx.signal),
+			inspectActionContext(toolName, input, currentCwd, reviewSignal),
 		]);
 		if (!isCurrent()) return staleReview();
 		await queryEmbedding;
@@ -3692,6 +3705,7 @@ export default function (pi: ExtensionAPI) {
 		const activeGrant = getGrant();
 		const evalResult = prescore ?? await evaluateStage1(
 			ctx,
+			reviewSignal,
 			settings.classifier,
 			toolName,
 			input,
@@ -3782,7 +3796,7 @@ export default function (pi: ExtensionAPI) {
 			isCurrent,
 			() => currentSessionIntent,
 			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runStage2VerifyAndExplain(
-				ctx, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
+				ctx, reviewSignal, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
 				builtinFileTool, previousMissingFact,
@@ -3792,8 +3806,8 @@ export default function (pi: ExtensionAPI) {
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
 				? runStage3ReasonAndVerify(
-					ctx, toolName, input, evalResult, stage2, settings.profile, memoryStore, settings.stage2Model,
-					intent, goalText, localContext, toolAnnotations, isCurrent,
+					ctx, reviewSignal, toolName, input, evalResult, stage2, settings.profile, memoryStore, settings.stage2Model,
+					intent, goalText, localContext, toolAnnotations,
 				)
 				: Promise.resolve(null),
 			matchesReference,
@@ -4541,14 +4555,14 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`Evaluating with ${settings.classifier}...`, "info");
 				const testInput = { command: testCmd };
 				const cwd = ctx.cwd || process.cwd();
-				const generation = turnGeneration;
-				const isCurrent = () => generation === turnGeneration && !ctx.signal?.aborted;
+				const reviewSignal = signalForTurn(ctx);
+				const isCurrent = () => !reviewSignal.aborted;
 				if (!isCurrent()) return;
 				const queryEmbedding = ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput))
 					.catch(() => {});
 				const [, localContext] = await Promise.all([
 					getSessionIntentReady(),
-					inspectActionContext("bash", testInput, cwd, ctx.signal),
+					inspectActionContext("bash", testInput, cwd, reviewSignal),
 				]);
 				if (!isCurrent()) return;
 				await queryEmbedding;
@@ -4556,6 +4570,7 @@ export default function (pi: ExtensionAPI) {
 				const request = currentUserRequest;
 				const s1 = await evaluateStage1(
 					ctx,
+					reviewSignal,
 					settings.classifier,
 					"bash",
 					testInput,
@@ -4574,14 +4589,14 @@ export default function (pi: ExtensionAPI) {
 					isCurrent,
 					() => currentSessionIntent,
 					(intent, previousMissingFact) => runStage2VerifyAndExplain(
-						ctx, "bash", testInput, s1, settings.profile, memoryStore, settings.stage2Model,
+						ctx, reviewSignal, "bash", testInput, s1, settings.profile, memoryStore, settings.stage2Model,
 						intent, request, localContext, undefined, [], false, previousMissingFact,
 					),
 					(intent, stage2, verdict) => settings.stage3Enabled &&
 						isStage3Eligible(s1, verdict, "bash", testInput, cwd)
 						? runStage3ReasonAndVerify(
-							ctx, "bash", testInput, s1, stage2, settings.profile, memoryStore, settings.stage2Model,
-							intent, request, localContext, undefined, isCurrent,
+							ctx, reviewSignal, "bash", testInput, s1, stage2, settings.profile, memoryStore, settings.stage2Model,
+							intent, request, localContext,
 						)
 						: Promise.resolve(null),
 					(intent) => matchesIntentTargets(intent?.referenceTargets, "bash", testInput, cwd),
