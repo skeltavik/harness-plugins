@@ -137,7 +137,6 @@ interface AutoSettings {
 	topK: number;
 	/** Minimum blended similarity score (0..1) for a precedent to be retrieved. */
 	minSimilarity: number;
-	/** Confirmations ("Allow & learn") of the same category needed before it is allowed without the classifier. */
 	/** Explicit user-trusted tool name globs (e.g. `mcp__docs__*`) that skip classification. Never matches built-ins. */
 	trustedTools: string[];
 }
@@ -728,36 +727,41 @@ function stripEvasionCharsWithMap(text: string): { stripped: string; indexMap: n
 }
 
 /**
- * Apply redaction over control/zero-width-split vendor tokens or exact secret strings.
+ * Collect matches against the original text (or its control-stripped projection),
+ * then emit replacements once. Replacement labels are never scanned for exact matches.
  */
-function scrubControlSplitSecrets(
+function scrubExactAndControlSplitSecrets(
 	text: string,
 	knownSecrets: Array<{ secret: string; label: string }>,
 ): { text: string; scrubbedCount: number } {
 	const { stripped, indexMap, hadEvasionChars } = stripEvasionCharsWithMap(text);
-	if (!hadEvasionChars || !stripped) return { text, scrubbedCount: 0 };
-
 	const spans: Array<{ start: number; end: number; replacement: string }> = [];
+	const spanLimit = 8192;
+	const tooManyMatches = { text: REDACTION_UNAVAILABLE, scrubbedCount: 1 };
 
-	// 1. Exact in-memory secrets across control/zero-width chars
 	for (const { secret, label } of knownSecrets) {
 		if (!secret) continue;
-		let pos = 0;
-		while (true) {
-			const idx = stripped.indexOf(secret, pos);
-			if (idx < 0) break;
-			const origStart = indexMap[idx];
-			const origEnd = indexMap[idx + secret.length - 1] + 1;
-			spans.push({ start: origStart, end: origEnd, replacement: `<redacted:${label}>` });
-			pos = idx + secret.length;
+		const replacement = `<redacted:${label}>`;
+		for (let idx = text.indexOf(secret); idx >= 0; idx = text.indexOf(secret, idx + 1)) {
+			if (spans.length === spanLimit) return tooManyMatches;
+			spans.push({ start: idx, end: idx + secret.length, replacement });
+		}
+		if (hadEvasionChars && stripped) {
+			for (let idx = stripped.indexOf(secret); idx >= 0; idx = stripped.indexOf(secret, idx + 1)) {
+				const start = indexMap[idx];
+				const end = indexMap[idx + secret.length - 1] + 1;
+				if (end - start === secret.length) continue; // already matched literally
+				if (spans.length === spanLimit) return tooManyMatches;
+				spans.push({ start, end, replacement });
+			}
 		}
 	}
 
-	// 2. Vendor-prefix tokens across control/zero-width chars
-	if (VENDOR_PREFIX_LITERALS.some((p) => stripped.includes(p))) {
+	if (hadEvasionChars && VENDOR_PREFIX_LITERALS.some((p) => stripped.includes(p))) {
 		VENDOR_PREFIX_RE.lastIndex = 0;
 		let m: RegExpExecArray | null;
 		while ((m = VENDOR_PREFIX_RE.exec(stripped)) !== null) {
+			if (spans.length === spanLimit) return tooManyMatches;
 			const origStart = indexMap[m.index];
 			const origEnd = indexMap[m.index + m[0].length - 1] + 1;
 			spans.push({ start: origStart, end: origEnd, replacement: "<redacted>" });
@@ -1001,26 +1005,8 @@ function scrubToolOutputText(
 ): { text: string; scrubbedCount: number } {
 	if (!text) return { text, scrubbedCount: 0 };
 	try {
-		let out = text;
-		let scrubbedCount = 0;
-
-		// 1. Exact literal secret values from local auth.json / mcp.json (longest first)
-		for (const { secret, label } of knownSecrets) {
-			if (secret && out.includes(secret)) {
-				const parts = out.split(secret);
-				scrubbedCount += parts.length - 1;
-				out = parts.join(`<redacted:${label}>`);
-			}
-		}
-
-		// 2. Anti-evasion pass for secrets split by ANSI escapes or zero-width characters
-		const splitRes = scrubControlSplitSecrets(out, knownSecrets);
-		if (splitRes.scrubbedCount > 0) {
-			scrubbedCount += splitRes.scrubbedCount;
-			out = splitRes.text;
-		}
-
-		// 3. Vendor prefixes, PEM keys, JWTs, Bearer/URL creds (+ assignments when secretSource)
+		let { text: out, scrubbedCount } = scrubExactAndControlSplitSecrets(text, knownSecrets);
+		// Vendor prefixes, PEM, JWT and assignments not covered by the exact matches.
 		const genericRedacted = redactSecrets(out, { codeFile: options?.codeFile ?? true });
 		if (genericRedacted !== out) {
 			scrubbedCount += 1;

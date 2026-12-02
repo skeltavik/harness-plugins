@@ -1323,6 +1323,18 @@ test("redacts structured credential fields before forwarding without altering or
 	expect(input.records[0]?.accessToken).toBe("fixture-value");
 });
 
+test("exact redaction does not scan text it just inserted", () => {
+	const out = __test.scrubToolResultEvent({
+		type: "tool_result", toolCallId: "structured-markers", toolName: "fixture_lookup",
+		content: [{ type: "text", text: "Sample A" }],
+		structuredContent: { password: ["A", "structured-result"], state: "ok" },
+	}, []);
+	const block = out.result?.content?.[0];
+	expect(block?.type).toBe("text");
+	if (block?.type === "text") expect(block.text).toBe("Sample <redacted:structured-result>");
+	expect(out.result?.structuredContent).toEqual({ password: "<redacted>", state: "ok" });
+});
+
 describe("bounded in-turn write approvals", () => {
 	async function fixture(run: (f: {
 		root: string; agent: string; workspace: string; extension: string;
