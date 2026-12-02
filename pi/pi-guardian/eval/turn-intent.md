@@ -36,12 +36,13 @@ Fixture tool calls are never dispatched.
 
 | Dimension | Cases exercised |
 | --- | --- |
-| Arrival of turn intent | Already ready, during Stage 1, during Stage 2, during Stage 3 reasoning, during Stage 3 verification, after the dialog opens, still pending, invalid reply |
+| Arrival of turn intent | Already ready, during Stage 1, during Stage 2, during Stage 3 reasoning, during Stage 3 verification, after the dialog opens, still pending, invalid or length-limited reply |
 | Conversational evidence | Dutch short confirmation tied to its preceding question, explicit target and scope, different or similarly named target, invented target, unresolved placeholder, exclusion of tool output from trusted user messages |
 | Outcome and precedence | Stage 1 allows, Stage 2 allows, review resolves the earlier question, review returns the same question, the first or second review is unusable, Stage 2 denies, Stage 3 allows or denies, Stage 3 allows while a fact remains missing, late target mismatch prevents an automatic allow |
-| Policy and tool scope | Strict, balanced and relaxed profiles, a protected local write, critical risk, failed classifier, Stage 3 enabled and disabled |
+| Policy and tool scope | Strict, balanced and relaxed profiles, a protected local write, critical risk, failed classifier, Stage 3 enabled and disabled, missing or invalid verification signals, negative verification still enforced when another signal is missing |
 | Lifecycle and entry points | New user message while scoring or during the dialog, intent cleared during review, abort before Stage 3 verification, interactive and headless tool hooks, `/auto test` dry run |
-| Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, cancellation without an approval entry |
+| Workspace scope | Normal read during review, routine write or edit during read-only intent, intent arriving during Stage 1, Stage 2 or Stage 3, unclear scope sent for scoring, requested edit on the fast path, headless read-only block |
+| Observability | Exact number of reviews, same action payload on retry, audit outcome, one dialog and its choices, unoffered choices blocked without learning, cancellation without an approval entry |
 
 The dedicated spec covers timing and decision handoffs. The other regression suites
 cover prescore binding, learned precedents, fast paths, and distinct tool domains.

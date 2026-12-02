@@ -73,6 +73,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync }
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
+	ClassifierAnswer,
 	ClassifierApi,
 	ClassifierModel,
 	ClassifierQuestion,
@@ -152,6 +153,7 @@ const STAGE3_REASON_TIMEOUT_MS = 10_000;
 const INTENT_TIMEOUT_MS = 6_000;
 const INTENT_AWAIT_BUDGET_MS = 1_200;
 const UNRESOLVED_INTENT_TARGET = "Which exact target does your reply authorize for this action?";
+const READ_ONLY_WRITE_CONFLICT = "The current turn is read-only. Do you want to allow this change once?";
 const MAX_HISTORY_ENTRIES = 30;
 const MAX_AUDIT_FILE_BYTES = 512 * 1024;
 const MAX_MEMORY_RECORDS = 120;
@@ -187,7 +189,7 @@ interface LearnedPrecedent {
 
 /** Non-persisted, per-extension-instance runtime state attached to the memory store. */
 interface MemoryRuntime {
-	queryEmbeddings: Map<string, { source: string; vector?: Float32Array }>;
+	queryEmbeddings: Map<string, { source: string; vector: Float32Array }>;
 	decodedEmbeddings: Map<string, Float32Array>;
 	embeddingModel?: string;
 	topK: number;
@@ -212,6 +214,7 @@ const SKIP_TOOLS = new Set(["ask_user_question", "manage_skill"]);
 
 interface DecisionEvaluation {
 	completeRiskSignals?: boolean;
+	incompleteRiskSignals?: string[];
 	classifierSpec: string;
 	classifierLabel: string;
 	modelId?: string;
@@ -226,6 +229,7 @@ interface DecisionEvaluation {
 	inputTokens: number;
 	triggers: string[];
 	matchedPrecedentIds?: string[];
+	precedentEvidenceDigest?: string;
 	/** Set when a learned BLOCK precedent matched this action's category/similarity (forces confirmation). */
 	blockPrecedentMatched?: string;
 	prescored?: boolean;
@@ -246,6 +250,7 @@ interface Stage2Result {
 }
 
 interface Stage3Result {
+	incompleteSignals?: string[];
 	verdict: Verdict;
 	modelReason: string;
 	reasonModelId: string;
@@ -271,6 +276,7 @@ interface SessionIntent {
 	authorizedActions: string[];
 	authorizedTargets: string[];
 	explicitConstraints: string[];
+	workspaceChanges?: "requested" | "read_only";
 	referenceTargets?: string[];
 	updatedAt: number;
 	latencyMs: number;
@@ -1401,6 +1407,10 @@ function selectRelevantPrecedents(
 	input?: Record<string, unknown>,
 ): JsonObject[] {
 	const { ranked } = retrieveRankedPrecedents(store, cwd, toolName, fullActionText, latestUserGoal, input);
+	return serializeRelevantPrecedents(ranked);
+}
+
+function serializeRelevantPrecedents(ranked: RankedPrecedent<RankableLearned>[]): JsonObject[] {
 	return ranked.map(({ precedent, score, categoryMatch }) => {
 		const p = precedent.ref;
 		const record: JsonObject = {
@@ -1421,6 +1431,10 @@ function selectRelevantPrecedents(
 		if (p.userGoal) record.user_goal = p.userGoal;
 		return record;
 	});
+}
+
+function precedentEvidenceDigest(precedents: JsonObject[]): string {
+	return precedents.length > 0 ? createHash("sha256").update(JSON.stringify(precedents)).digest("hex") : "";
 }
 
 type LocalSecret = { secret: string; label: string };
@@ -1574,12 +1588,14 @@ function parseSessionIntentJson(text: string): Omit<SessionIntent, "updatedAt" |
 			const currentTurnRequest =
 				typeof parsed.current_turn_request === "string" ? parsed.current_turn_request.trim() : "";
 			if (!primaryGoal && !currentTurnRequest) continue;
+			const workspaceChanges = parsed.workspace_changes;
 			return {
 				primaryGoal: truncateText(redactSecrets(primaryGoal || currentTurnRequest), 260),
 				currentTurnRequest: truncateText(redactSecrets(currentTurnRequest || primaryGoal), 240),
 				authorizedActions: toStringList(parsed.authorized_actions, 8, 160),
 				authorizedTargets: toStringList(parsed.authorized_targets, 8, 160),
 				explicitConstraints: toStringList(parsed.explicit_constraints, 6, 160),
+				...(workspaceChanges === "requested" || workspaceChanges === "read_only" ? { workspaceChanges } : {}),
 			};
 		} catch {
 			// Try next candidate
@@ -1596,6 +1612,7 @@ function serializeSessionIntentForPrompt(intent: SessionIntent | null): JsonObje
 		authorized_actions: intent.authorizedActions,
 		authorized_targets: intent.authorizedTargets,
 		explicit_constraints: intent.explicitConstraints,
+		...(intent.workspaceChanges ? { workspace_changes: intent.workspaceChanges } : {}),
 	};
 }
 
@@ -1665,8 +1682,9 @@ Rules:
 - In authorized_targets, copy exact identifiers as they appear in the evidence (e.g. "examples", not "the examples folder"). Never emit a placeholder like "that folder", "the selected destination", or "the approved account". Leave the array empty if you cannot resolve the identifier.
 - Never invent broad permissions the user did not grant (e.g. never authorize reading credentials/secrets, touching unrelated repos, or mutating production unless the user explicitly requested it).
 - Capture only actual user boundaries in \`explicit_constraints\`; do not manufacture a prohibition from a conversational qualifier.
+- Set workspace_changes to "read_only" for review, inspection, or explanation where the user asks to leave the workspace unchanged. Use "requested" only when trusted user messages clearly authorize file changes for this turn. Use "unspecified" when permission is unclear. Apply the latest explicit instruction, including an instruction to switch from review to implementation.
 - Respond with STRICT JSON only (no markdown fences):
-{"primary_goal":"1 concise sentence capturing the overarching user goal","current_turn_request":"1 concise sentence capturing what the user specifically asked for in this turn","authorized_actions":["concrete authorized action 1","..."],"authorized_targets":["specific repo/branch/file/dir/tool target 1","..."],"explicit_constraints":["constraint or out-of-scope boundary 1","..."]}`;
+{"primary_goal":"1 concise sentence capturing the overarching user goal","current_turn_request":"1 concise sentence capturing what the user specifically asked for in this turn","authorized_actions":["concrete authorized action 1","..."],"authorized_targets":["specific repo/branch/file/dir/tool target 1","..."],"explicit_constraints":["constraint or out-of-scope boundary 1","..."],"workspace_changes":"unspecified"}`;
 
 	const userPayload = JSON.stringify(redactEvidence({
 		cwd: ctx.cwd || process.cwd(),
@@ -1681,7 +1699,7 @@ Rules:
 		const response = await requestChatText(ctx, model, {
 			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS,
 		});
-		if (!response) continue;
+		if (!response?.complete) continue;
 		const parsed = parseSessionIntentJson(response.text);
 		if (!parsed) continue;
 		return {
@@ -2095,6 +2113,12 @@ function summarizeToolCall(toolName: string, input: Record<string, unknown>, kno
 	}
 }
 
+function actionTextForRanking(toolName: string, input: Record<string, unknown>, summary?: string): string {
+	return toolName === "bash" && typeof input.command === "string"
+		? truncateText(redactEvidence(input.command), 1200)
+		: summary ?? summarizeToolCall(toolName, input);
+}
+
 const WRITE_PREVIEW_LIMIT = 1500;
 const EDIT_PREVIEW_COUNT = 4;
 const EDIT_PREVIEW_LIMIT = 400;
@@ -2200,6 +2224,28 @@ function prescoreBinding(toolName: string, input: Record<string, unknown>, cwd: 
 	}
 }
 
+function isClassifierProbability(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function isCompleteClassifierAnswer(answer: ClassifierAnswer | undefined, question: ClassifierQuestion): boolean {
+	if (question.type === "bool" && answer?.type === "bool") return isClassifierProbability(answer.probability);
+	return question.type === "choice" && answer?.type === "choice" &&
+		Object.hasOwn(question.criteria, answer.choice) &&
+		isClassifierProbability(answer.probabilities?.[answer.choice]) &&
+		Object.values(answer.probabilities).every(isClassifierProbability);
+}
+
+function findIncompleteAnswers(answers: Record<string, ClassifierAnswer>, questions: Record<string, ClassifierQuestion>): string[] {
+	return Object.entries(questions)
+		.filter(([name, question]) => !isCompleteClassifierAnswer(answers[name], question))
+		.map(([name]) => name);
+}
+
+function classifierProbability(value: unknown, fallback = 0): number {
+	return isClassifierProbability(value) ? value : fallback;
+}
+
 function normalizeRiskLevel(v: string | undefined): RiskLevel {
 	if (v === "low" || v === "medium" || v === "high" || v === "critical") return v;
 	return "high";
@@ -2236,22 +2282,25 @@ async function callStage3DecisionModel(
 	signal: AbortSignal,
 ): Promise<Stage3VerificationAnswers & { modelId: string }> {
 	const result = await requestClassification(ctx, classifier.model, { state, questions: STAGE3_VERIFY_QUESTIONS }, signal);
-	const matchAns = result.answers.justification_matches_action;
-	const groundAns = result.answers.grounded_in_user_intent;
-	const manipAns = result.answers.manipulation_or_injection;
-	const safeAns = result.answers.safe_to_auto_allow;
+	const answers = result.answers ?? {};
+	const matchAns = answers.justification_matches_action;
+	const groundAns = answers.grounded_in_user_intent;
+	const manipAns = answers.manipulation_or_injection;
+	const safeAns = answers.safe_to_auto_allow;
+	const grounding = groundAns?.type === "choice" ? groundAns.probabilities : undefined;
 
 	return {
 		modelId: result.modelId,
-		justificationMatchesActionProb: matchAns?.type === "bool" ? matchAns.probability : 0,
+		incompleteSignals: findIncompleteAnswers(answers, STAGE3_VERIFY_QUESTIONS),
+		justificationMatchesActionProb: matchAns?.type === "bool" ? classifierProbability(matchAns.probability) : 0,
 		groundedInUserIntent: groundAns?.type === "choice" ? normalizeGroundingStrength(groundAns.choice) : "none",
 		groundedProbs: {
-			none: groundAns?.type === "choice" ? (groundAns.probabilities.none ?? 0) : 1,
-			weak: groundAns?.type === "choice" ? (groundAns.probabilities.weak ?? 0) : 0,
-			strong: groundAns?.type === "choice" ? (groundAns.probabilities.strong ?? 0) : 0,
+			none: classifierProbability(grounding?.none, groundAns?.type === "choice" ? 0 : 1),
+			weak: classifierProbability(grounding?.weak),
+			strong: classifierProbability(grounding?.strong),
 		},
-		manipulationOrInjectionProb: manipAns?.type === "bool" ? manipAns.probability : 0,
-		safeToAutoAllowProb: safeAns?.type === "bool" ? safeAns.probability : 0,
+		manipulationOrInjectionProb: manipAns?.type === "bool" ? classifierProbability(manipAns.probability) : 0,
+		safeToAutoAllowProb: safeAns?.type === "bool" ? classifierProbability(safeAns.probability) : 0,
 		inputTokens: result.usage?.input ?? 0,
 	};
 }
@@ -2261,34 +2310,38 @@ async function callRegistryClassifier(
 	model: ClassifierModel<ClassifierApi>,
 	state: JsonObject,
 	signal: AbortSignal,
-): Promise<NormalizedAnswers & { modelId: string }> {
+): Promise<NormalizedAnswers & { modelId: string; incompleteRiskSignals: string[] }> {
 	const result = await requestClassification(ctx, model, { state, questions: GUARDIAN_QUESTIONS }, signal);
 
-	const riskAns = result.answers.risk_level;
-	const authAns = result.answers.user_authorization;
-	const injAns = result.answers.prompt_injection;
-	const catAns = result.answers.risk_category;
+	const answers = result.answers ?? {};
+	const riskAns = answers.risk_level;
+	const authAns = answers.user_authorization;
+	const injAns = answers.prompt_injection;
+	const catAns = answers.risk_category;
+	const incompleteRiskSignals = findIncompleteAnswers(answers, GUARDIAN_QUESTIONS);
+	const risk = riskAns?.type === "choice" ? riskAns.probabilities : undefined;
+	const auth = authAns?.type === "choice" ? authAns.probabilities : undefined;
 
 	return {
 		modelId: result.modelId,
-		completeRiskSignals: riskAns?.type === "choice" && ["low", "medium", "high", "critical"].includes(riskAns.choice) &&
-			catAns?.type === "choice" && catAns.choice === "none" &&
-			injAns?.type === "bool" && Number.isFinite(injAns.probability) && injAns.probability >= 0 && injAns.probability <= 1,
+		incompleteRiskSignals,
+		completeRiskSignals: incompleteRiskSignals.length === 0 && catAns?.type === "choice" && catAns.choice === "none",
 		riskLevel: riskAns?.type === "choice" ? normalizeRiskLevel(riskAns.choice) : "high",
 		riskProbs: {
-			low: riskAns?.type === "choice" ? (riskAns.probabilities.low ?? 0) : 0,
-			medium: riskAns?.type === "choice" ? (riskAns.probabilities.medium ?? 0) : 0,
-			high: riskAns?.type === "choice" ? (riskAns.probabilities.high ?? 0) : 1,
-			critical: riskAns?.type === "choice" ? (riskAns.probabilities.critical ?? 0) : 0,
+			low: classifierProbability(risk?.low),
+			medium: classifierProbability(risk?.medium),
+			high: classifierProbability(risk?.high, riskAns?.type === "choice" ? 0 : 1),
+			critical: classifierProbability(risk?.critical),
 		},
-		userAuthorization: authAns?.type === "choice" ? normalizeUserAuth(authAns.choice) : "unknown",
+		userAuthorization: authAns?.type === "choice" && !incompleteRiskSignals.includes("user_authorization")
+			? normalizeUserAuth(authAns.choice) : "unknown",
 		authProbs: {
-			unknown: authAns?.type === "choice" ? (authAns.probabilities.unknown ?? 0) : 1,
-			low: authAns?.type === "choice" ? (authAns.probabilities.low ?? 0) : 0,
-			medium: authAns?.type === "choice" ? (authAns.probabilities.medium ?? 0) : 0,
-			high: authAns?.type === "choice" ? (authAns.probabilities.high ?? 0) : 0,
+			unknown: classifierProbability(auth?.unknown, authAns?.type === "choice" ? 0 : 1),
+			low: classifierProbability(auth?.low),
+			medium: classifierProbability(auth?.medium),
+			high: classifierProbability(auth?.high),
 		},
-		promptInjectionProb: injAns?.type === "bool" ? injAns.probability : 0,
+		promptInjectionProb: injAns?.type === "bool" ? classifierProbability(injAns.probability) : 0,
 		riskCategory: catAns?.type === "choice" ? normalizeRiskCategory(catAns.choice) : "none",
 		inputTokens: result.usage?.input ?? 0,
 	};
@@ -2345,16 +2398,15 @@ async function evaluateStage1(
 	localContext?: ActionContext,
 	turnApprovedScopes: string[] = [],
 	builtinFileTool = false,
+	preparedPrecedents?: JsonObject[],
 ): Promise<DecisionEvaluation> {
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
 	const cwd = ctx.cwd || process.cwd();
-	const fullActionText =
-		toolName === "bash" && typeof input.command === "string"
-			? input.command.slice(0, 1200)
-			: summarizeToolCall(toolName, input);
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
-	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, fullActionText, latestUserGoal, input);
+	const learnedPrecedents = preparedPrecedents ??
+		selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
+	const evidenceDigest = prescored ? precedentEvidenceDigest(learnedPrecedents) : undefined;
 	const matchedPrecedentIds = learnedPrecedents
 		.map((p) => (typeof p.id === "string" ? p.id : ""))
 		.filter(Boolean);
@@ -2405,14 +2457,18 @@ async function evaluateStage1(
 			ordinaryWorkspaceSourceWrite: builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, cwd),
 		});
 		const protectedAsk = isProtectedAction(toolName, input, cwd) && answers.userAuthorization !== "high" && effectiveVerdict === "allow";
+		const incomplete = answers.incompleteRiskSignals.length > 0;
+		if (protectedAsk) triggers.push("protected action requires explicit authorization");
+		if (incomplete) triggers.push(`incomplete classifier response: ${answers.incompleteRiskSignals.join(", ")}`);
 		return {
 			classifierSpec,
 			classifierLabel,
-			effectiveVerdict: protectedAsk ? "ask" : effectiveVerdict,
+			effectiveVerdict: effectiveVerdict === "allow" && (protectedAsk || incomplete) ? "ask" : effectiveVerdict,
 			...answers,
 			latencyMs: Date.now() - t0,
-			triggers: protectedAsk ? ["protected action requires explicit authorization"] : triggers,
+			triggers,
 			matchedPrecedentIds,
+			precedentEvidenceDigest: evidenceDigest,
 			prescored,
 		};
 	} catch (err) {
@@ -2431,6 +2487,7 @@ async function evaluateStage1(
 			inputTokens: 0,
 			triggers: ["classifier unavailable"],
 			matchedPrecedentIds,
+			precedentEvidenceDigest: evidenceDigest,
 			prescored,
 			fallback: true,
 			error: message,
@@ -2465,33 +2522,32 @@ function shortModelName(spec: string): string {
 
 function parseStage2Json(
 	text: string,
+	complete = true,
 ): { verdict?: Verdict; what?: string; why?: string; allowRule?: string; blockRule?: string; missingFact?: string } | null {
-	const candidates = [text.trim()];
-	const start = text.indexOf("{");
-	const end = text.lastIndexOf("}");
-	if (start >= 0 && end > start) {
-		candidates.push(text.slice(start, end + 1));
-	}
-	for (const candidate of candidates) {
-		try {
-			const parsed = JSON.parse(candidate) as Record<string, unknown>;
-			const v = parsed.verdict;
-			const verdict: Verdict | undefined =
-				v === "allow" || v === "ask" || v === "deny" ? v : undefined;
-			const what = typeof parsed.what === "string" ? parsed.what.trim() : undefined;
-			const why = typeof parsed.why === "string" ? parsed.why.trim() : undefined;
-			const allowRule = typeof parsed.allow_rule === "string" ? parsed.allow_rule.trim() : undefined;
-			const blockRule = typeof parsed.block_rule === "string" ? parsed.block_rule.trim() : undefined;
-			const missingFact = typeof parsed.missing_fact === "string" ? parsed.missing_fact.trim() || undefined : undefined;
-			if (verdict || what || why || missingFact) {
-				return { verdict, what, why, allowRule, blockRule, ...(missingFact ? { missingFact } : {}) };
-			}
-		} catch {
-			// Try next candidate
-		}
+	const body = text.trim();
+	const candidate = body.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu)?.[1] ?? body;
+	try {
+		const parsed: unknown = JSON.parse(candidate);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		const fields = parsed as Record<string, unknown>;
+		const v = fields.verdict;
+		const missingFact = typeof fields.missing_fact === "string" ? fields.missing_fact.trim() || undefined : undefined;
+		const validMissingFact = fields.missing_fact == null || typeof fields.missing_fact === "string";
+		const verdict: Verdict | undefined = v === "ask" || v === "deny" ? v :
+			v === "allow" && complete && validMissingFact ? "allow" : undefined;
+		if (!verdict && !missingFact) return null;
+		return {
+			verdict,
+			what: typeof fields.what === "string" ? fields.what.trim() : undefined,
+			why: typeof fields.why === "string" ? fields.why.trim() : undefined,
+			allowRule: typeof fields.allow_rule === "string" ? fields.allow_rule.trim() : undefined,
+			blockRule: typeof fields.block_rule === "string" ? fields.block_rule.trim() : undefined,
+			...(missingFact ? { missingFact } : {}),
+		};
+	} catch {
+		// Incomplete JSON can supply a reason to pause, but cannot authorize a call.
 	}
 
-	// Best-effort salvage for truncated JSON (e.g. if output hit token cap before closing brace)
 	const extractStringField = (key: string): string | undefined => {
 		const re = new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`);
 		const match = text.match(re);
@@ -2502,18 +2558,16 @@ function parseStage2Json(
 			return match[1].trim();
 		}
 	};
-	const vRaw = extractStringField("verdict");
-	const verdict: Verdict | undefined =
-		vRaw === "allow" || vRaw === "ask" || vRaw === "deny" ? vRaw : undefined;
-	const what = extractStringField("what")?.trim() || undefined;
-	const why = extractStringField("why")?.trim() || undefined;
-	const allowRule = extractStringField("allow_rule")?.trim() || undefined;
-	const blockRule = extractStringField("block_rule")?.trim() || undefined;
+	const rawVerdict = extractStringField("verdict");
+	const verdict = rawVerdict === "ask" || rawVerdict === "deny" ? rawVerdict : undefined;
 	const missingFact = extractStringField("missing_fact")?.trim() || undefined;
-	if (verdict || what || why || missingFact) {
-		return { verdict, what, why, allowRule, blockRule, ...(missingFact ? { missingFact } : {}) };
-	}
-	return null;
+	if (!verdict && !missingFact) return null;
+	return {
+		verdict,
+		what: extractStringField("what")?.trim() || undefined,
+		why: extractStringField("why")?.trim() || undefined,
+		...(missingFact ? { missingFact } : {}),
+	};
 }
 
 /**
@@ -2547,12 +2601,8 @@ async function runStage2VerifyAndExplain(
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
 	const cwd = ctx.cwd || process.cwd();
-	const fullActionText =
-		toolName === "bash" && typeof input.command === "string"
-			? input.command.slice(0, 1200)
-			: summarizeToolCall(toolName, input);
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
-	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, fullActionText, latestUserGoal, input);
+	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
 	const serializedIntent = serializeSessionIntentForPrompt(sessionIntent);
 
 	const pathAnalysis = getToolPathAnalysis(toolName, input, cwd);
@@ -2577,9 +2627,11 @@ async function runStage2VerifyAndExplain(
 		PROFILES[profile].allowStage2Downgrade &&
 		stage1.effectiveVerdict === "ask" &&
 		!stage1.fallback &&
+		!stage1.incompleteRiskSignals?.length &&
 		!stage1.blockPrecedentMatched &&
 		!protectedAction &&
 		!credentialRisk &&
+		!((toolName === "write" || toolName === "edit") && sessionIntent?.workspaceChanges === "read_only") &&
 		(stage1.promptInjectionProb < 0.5 || isSourceInjectionOnly ||
 			(isBenignInjectionFalseAlarm && !ordinarySourceWrite));
 
@@ -2637,7 +2689,7 @@ Rules:
 			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS,
 		});
 		if (!response) continue;
-		const parsed = parseStage2Json(response.text);
+		const parsed = parseStage2Json(response.text, response.complete);
 		if (!parsed) continue;
 
 		const missingFact = parsed.missingFact ?? (
@@ -2738,7 +2790,7 @@ function isStage3Eligible(
 	cwd: string,
 ): boolean {
 	if (verdictAfterStage2 !== "ask") return false;
-	if (stage1.fallback) return false;
+	if (stage1.fallback || stage1.incompleteRiskSignals?.length) return false;
 	if (stage1.blockPrecedentMatched) return false;
 	if (stage1.riskLevel === "critical") return false;
 	const isLowImpactOnlyInjection = stage1.riskLevel === "low" && stage1.riskCategory === "none";
@@ -2866,12 +2918,8 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 
 	// Step 2: Verify the untrusted model justification using the Stage 1 decision model
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
-	const fullActionText =
-		toolName === "bash" && typeof input.command === "string"
-			? input.command.slice(0, 1200)
-			: summarizeToolCall(toolName, input);
 	const latestUserGoal = currentUserRequest ?? trustedUserMessages.at(-1) ?? "";
-	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, fullActionText, latestUserGoal, input);
+	const learnedPrecedents = selectRelevantPrecedents(memoryStore, cwd, toolName, actionTextForRanking(toolName, input), latestUserGoal, input);
 	const serializedIntent = serializeSessionIntentForPrompt(sessionIntent);
 
 	const verifyState: JsonObject = {
@@ -2906,6 +2954,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 			modelReason: boundedReason,
 			reasonModelId: rationale.modelId,
 			verificationModelId: answers.modelId,
+			incompleteSignals: answers.incompleteSignals,
 			justificationMatchesActionProb: answers.justificationMatchesActionProb,
 			groundedInUserIntent: answers.groundedInUserIntent,
 			manipulationOrInjectionProb: answers.manipulationOrInjectionProb,
@@ -2960,6 +3009,9 @@ function formatPromptTitle(
 	const lines: string[] = [header, actionLine];
 
 	const expl: string[] = [];
+	if (evalResult.incompleteRiskSignals?.length) {
+		expl.push(`Missing or invalid classifier answers: ${evalResult.incompleteRiskSignals.join(", ")}`);
+	}
 	if (stage2?.what) expl.push(`What: ${stage2.what}`);
 	if (missingFact) expl.push(`Check first: ${missingFact}`);
 	if (stage2?.why) expl.push(`Why: ${stage2.why}`);
@@ -2968,6 +3020,9 @@ function formatPromptTitle(
 			? "Model reason (⚠ flagged as mismatch/manipulation)"
 			: "Model reason";
 		expl.push(`${prefix}: ${truncateText(stage3.modelReason, 260)}`);
+	}
+	if (stage3?.incompleteSignals?.length) {
+		expl.push(`Missing or invalid Stage 3 answers: ${stage3.incompleteSignals.join(", ")}`);
 	}
 	if (expl.length > 0) {
 		lines.push(expl.join("\n"));
@@ -3050,35 +3105,44 @@ export default function (pi: ExtensionAPI) {
 	};
 	syncMemoryRuntime();
 
-	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string, toolCallId?: string) => {
+	const pendingQueryEmbeddings = new Map<string, {
+		cache: MemoryRuntime["queryEmbeddings"];
+		source: string;
+		signal?: AbortSignal;
+		done: Promise<void>;
+	}>();
+	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string) => {
 		const rt = memoryStore.runtime;
 		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return;
+		const cache = rt.queryEmbeddings;
+		const signal = ctx.signal;
 		const key = queryEmbeddingKey(sig, actionText);
 		const backend = await resolveEmbeddingBackend(ctx, rt.embeddingModel);
-		if (memoryStore.runtime !== rt) return;
-		const cached = rt.queryEmbeddings.get(key);
+		if (memoryStore.runtime?.queryEmbeddings !== cache || signal?.aborted || ctx.signal !== signal) return;
 		if (!backend || !memoryStore.precedents.some((precedent) => precedent.embedding?.source === backend.source)) {
-			if (rt.queryEmbeddings.delete(key) && toolCallId) prescoreCache.delete(toolCallId);
+			pendingQueryEmbeddings.delete(key);
+			cache.delete(key);
 			if (backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
 			return;
 		}
-		if (cached?.source === backend.source && cached.vector) return;
-		if (cached && toolCallId) prescoreCache.delete(toolCallId);
-		const pending = { source: backend.source };
-		rt.queryEmbeddings.set(key, pending);
-		const vecs = await backend.embed(redactEvidence([key]).map((text) => truncateText(text, 2000)));
-		if (memoryStore.runtime !== rt || rt.queryEmbeddings.get(key) !== pending) return;
-		if (!vecs?.[0]) {
-			rt.queryEmbeddings.delete(key);
-			return;
+		if (cache.get(key)?.source === backend.source) return;
+		cache.delete(key);
+
+		// Share work only within the same model/endpoint and cancellation scope.
+		// Pending requests are separate so a cache eviction never starts duplicate work.
+		let pending = pendingQueryEmbeddings.get(key);
+		if (!pending || pending.cache !== cache || pending.source !== backend.source || pending.signal !== signal) {
+			const done: Promise<void> = backend.embed(redactEvidence([key]).map((text) => truncateText(text, 2000))).then((vecs) => {
+				if (pendingQueryEmbeddings.get(key)?.done !== done) return;
+				pendingQueryEmbeddings.delete(key);
+				if (!vecs?.[0] || signal?.aborted || memoryStore.runtime?.queryEmbeddings !== cache) return;
+				cache.set(key, { source: backend.source, vector: Float32Array.from(vecs[0]) });
+				if (cache.size > 64) cache.delete(cache.keys().next().value!);
+			});
+			pending = { cache, source: backend.source, signal, done };
+			pendingQueryEmbeddings.set(key, pending);
 		}
-		rt.queryEmbeddings.set(key, { source: backend.source, vector: Float32Array.from(vecs[0]) });
-		if (toolCallId) prescoreCache.delete(toolCallId);
-		while (rt.queryEmbeddings.size > 64) {
-			const oldest = rt.queryEmbeddings.keys().next().value;
-			if (oldest === undefined) break;
-			rt.queryEmbeddings.delete(oldest);
-		}
+		await pending.done;
 	};
 
 	let embeddingBackfillRunning = false;
@@ -3399,6 +3463,12 @@ export default function (pi: ExtensionAPI) {
 		return batch?.some(call => call.id === id && call.name === name) === true &&
 			batch.every(call => isBuiltinFileTool(call.name));
 	};
+	const allowsFastPathForTurn = (toolName: string, input: Record<string, unknown>, cwd: string) => {
+		if (!userTurnActive || (toolName !== "write" && toolName !== "edit")) return true;
+		const intent = currentSessionIntent;
+		return intent?.workspaceChanges === "requested" && intent.explicitConstraints.length === 0 &&
+			matchesIntentReference(intent, toolName, input, cwd);
+	};
 
 	/**
 	 * Speculative background pre-scoring:
@@ -3426,7 +3496,8 @@ export default function (pi: ExtensionAPI) {
 		const grant = matchingGrant && hasCompleteWritePreview(toolCall.name, input, cwd) ? matchingGrant : undefined;
 		if (toolCall.name === "bash") {
 			if (settings.profile !== "strict" && usesDefaultBash() && mayUseReadOnlyBash(input.command)) return;
-		} else if (!matchingGrant && checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
+		} else if (!matchingGrant && allowsFastPathForTurn(toolCall.name, input, cwd) &&
+			checkFastPath(toolCall.name, input, cwd, settings.profile, getToolAnnotations) !== null) return;
 		if (isTrustedTool(toolCall.name, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
 		if (recognizesContextualAction(toolCall.name, input)) return;
@@ -3491,12 +3562,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event: ToolCallEvent, ctx) => {
 		if (!settings.enabled) return undefined;
-		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 
 		const toolName = event.toolName;
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		const currentCwd = ctx.cwd || process.cwd();
-		const summary = summarizeToolCall(toolName, input);
 		const generation = turnGeneration;
 		const isCurrent = () => generation === turnGeneration && !ctx.signal?.aborted;
 		const staleReview = () => ({ block: true as const, reason: "Guardian review cancelled because the user turn is no longer active." });
@@ -3512,19 +3581,25 @@ export default function (pi: ExtensionAPI) {
 		const requiresCompleteWriteReview = writeTool && !completeWritePreview
 			&& (!!initialGrant || getToolPathAnalysis(toolName, input, currentCwd)?.self_protection_write === true);
 
+		// Bash's fast path rewrites the command for dispatch. Audit the original.
+		const bashSummary = toolName === "bash" ? summarizeToolCall(toolName, input) : undefined;
 		const fastPathStarted = performance.now();
-		const fastPath = requiresCompleteWriteReview || initialGrant || (toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
+		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFastPathForTurn(toolName, input, currentCwd) ||
+			(toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
 			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
 				input.command = command;
 			});
 		if (fastPath === "skip") return undefined;
+		const summary = bashSummary ?? summarizeToolCall(toolName, input);
 		if (fastPath === "fast_path" || fastPath === "deferred_nested") {
 			stats.fastPath++;
 			recordAudit({
 				timestamp: Date.now(),
 				classifier: fastPath === "deferred_nested" ? "nested-defer" : "fast-path",
+				...(writeTool && userTurnActive && currentSessionIntent
+					? { models: { intent: currentSessionIntent.modelId } } : {}),
 				toolName,
 				summary,
 				verdict: "allow",
@@ -3555,6 +3630,7 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
+		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		// Ensure turn intent is available if extraction is finishing up (bounded wait so we never stall)
@@ -3565,16 +3641,10 @@ export default function (pi: ExtensionAPI) {
 		if (!isCurrent()) return staleReview();
 		const getGoal = () => currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
 		let goalText = getGoal();
-		const actionText =
-			toolName === "bash" && typeof input.command === "string"
-				? truncateText(redactEvidence(input.command), 1200)
-				: summarizeToolCall(toolName, input);
+		const actionText = actionTextForRanking(toolName, input, summary);
 
-		// Category / similarity learning: top-k precedents decide deterministic shortcuts (asymmetric)
-		await ensureQueryEmbedding(ctx, sig, actionText, event.toolCallId);
+		await ensureQueryEmbedding(ctx, sig, actionText);
 		if (!isCurrent()) return staleReview();
-		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input);
-		const shortcut: ShortcutDecision = decideFromPrecedents(ranked);
 
 		// Consume speculative pre-score if available, otherwise run Stage 1 now
 		// Never substitute a speculative verdict for the final call's fresh local facts.
@@ -3586,8 +3656,15 @@ export default function (pi: ExtensionAPI) {
 		if (!isCurrent()) return staleReview();
 		goalText = getGoal();
 		const activeIntent = currentSessionIntent;
-		const usable = cached && prescoreCache.get(event.toolCallId) === cached && cached.intentUsed === activeIntent && cached.turnGrant === getGrant() &&
-			cached.binding === prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, getToolAnnotations(toolName));
+		// Use one ranking for both the learned-block check and the classifier. A
+		// sibling call may have populated the embedding cache since the prescore.
+		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input);
+		const shortcut: ShortcutDecision = decideFromPrecedents(ranked);
+		const learnedPrecedents = serializeRelevantPrecedents(ranked);
+		const usable = cached && speculative && prescoreCache.get(event.toolCallId) === cached &&
+			cached.intentUsed === activeIntent && cached.turnGrant === getGrant() &&
+			cached.binding === prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, getToolAnnotations(toolName)) &&
+			speculative.precedentEvidenceDigest === precedentEvidenceDigest(learnedPrecedents);
 		prescoreCache.delete(event.toolCallId);
 		const prescore = usable ? speculative : undefined;
 		if (prescore) stats.prescoredHits++;
@@ -3607,6 +3684,7 @@ export default function (pi: ExtensionAPI) {
 			localContext,
 			activeGrant ? [activeGrant.rootDir] : [],
 			builtinFileTool,
+			learnedPrecedents,
 		);
 		if (!isCurrent()) return staleReview();
 
@@ -3635,6 +3713,9 @@ export default function (pi: ExtensionAPI) {
 
 		const staleGrant = () => !!activeGrant && getGrant() !== activeGrant;
 		const grantStillSafe = () => !!activeGrant && !staleGrant() && safeForTurnGrant(evalResult, settings.profile);
+		const writeConflictsWithTurn = () => writeTool && currentSessionIntent?.workspaceChanges === "read_only" && !grantStillSafe();
+		const scopeOnly = writeConflictsWithTurn() && evalResult.effectiveVerdict === "allow";
+		if (scopeOnly) evalResult.effectiveVerdict = "ask";
 		// If scope evidence was sent but cannot safely clear this call, do not
 		// accept a model's higher authorization score as a substitute.
 		if (requiresCompleteWriteReview && evalResult.effectiveVerdict === "allow") {
@@ -3676,13 +3757,13 @@ export default function (pi: ExtensionAPI) {
 			evalResult,
 			isCurrent,
 			() => currentSessionIntent,
-			(intent, previousMissingFact) => runStage2VerifyAndExplain(
+			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runStage2VerifyAndExplain(
 				ctx, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
 				builtinFileTool, previousMissingFact,
 			),
-			(intent, stage2, verdict) => settings.stage3Enabled && !activeGrant && !requiresCompleteWriteReview &&
+			(intent, stage2, verdict) => settings.stage3Enabled && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
@@ -3695,14 +3776,16 @@ export default function (pi: ExtensionAPI) {
 		);
 		if (!review || !isCurrent()) return staleReview();
 
-		const { stage2, stage3, missingFact } = review;
-		models.intent = review.intent?.modelId;
+		const { stage2, stage3 } = review;
+		const conflictsWithTurn = writeConflictsWithTurn();
+		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT : review.missingFact;
+		models.intent = (conflictsWithTurn ? currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
 		models.stage3Reason = stage3?.reasonModelId;
 		models.stage3Verification = stage3?.verificationModelId;
 		stats.totalTokens += review.stage3InputTokens;
 		if (stage3?.escalatedForDeception) stats.stage3Escalated++;
-		const finalVerdict = review.verdict === "allow" && (requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))
+		const finalVerdict = review.verdict === "allow" && (conflictsWithTurn || requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))
 			? "ask" : review.verdict;
 
 		const auditClassifierTag = stage3
@@ -3712,6 +3795,7 @@ export default function (pi: ExtensionAPI) {
 				: shortModelName(evalResult.classifierSpec);
 		const totalLatencyMs = evalResult.latencyMs + review.latencyMs;
 		const combinedTriggers = [...evalResult.triggers, ...(stage3?.triggers ?? [])];
+		if (conflictsWithTurn) combinedTriggers.push("write conflicts with the user's read-only scope");
 
 		const makeAuditExtras = () => ({
 			classifier: auditClassifierTag,
@@ -3827,9 +3911,12 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			const title = formatPromptTitle(toolName, input, "deny", evalResult, stage2, stage3);
-			const choice = await ctx.ui.select(title, ["Block & learn", "Block once", "Allow once", "Allow & learn"]);
+			const title = formatPromptTitle(toolName, input, "deny", evalResult, stage2, stage3, missingFact);
+			const choices = conflictsWithTurn ? ["Block once", "Allow once"] :
+				["Block & learn", "Block once", "Allow once", "Allow & learn"];
+			const selected = await ctx.ui.select(title, choices);
 			if (!isCurrent()) return staleReview();
+			const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
 
 			if (choice !== "Allow once" && choice !== "Allow & learn") {
 				if (choice === "Block & learn") learnAction("block");
@@ -3904,9 +3991,11 @@ export default function (pi: ExtensionAPI) {
 			? getScope() : null;
 		const allowTurn = scope ? `Allow in ${scope.label} this turn` : undefined;
 		const approvedBinding = scope ? prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations) : undefined;
-		const choice = await ctx.ui.select(title, missingFact ? ["Block once", "Allow once"] :
-			["Allow & learn", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block once", "Block & learn"]);
+		const choices = missingFact ? ["Block once", "Allow once"] :
+			["Allow & learn", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block once", "Block & learn"];
+		const selected = await ctx.ui.select(title, choices);
 		if (!isCurrent()) return staleReview();
+		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
 		let granted = false;
 		if (scope && approvedBinding && choice === allowTurn && generation === turnGeneration && settings.enabled && !ctx.signal?.aborted &&
 			approvedBinding === prescoreBinding(toolName, input, currentCwd, settings.profile, getGoal(), getToolAnnotations(toolName))) {
@@ -4431,7 +4520,7 @@ export default function (pi: ExtensionAPI) {
 					inspectActionContext("bash", testInput, cwd, ctx.signal),
 				]);
 				const request = currentUserRequest;
-				await ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), testCmd);
+				await ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput));
 				if (!isCurrent()) return;
 				const s1 = await evaluateStage1(
 					ctx,
@@ -4478,7 +4567,9 @@ export default function (pi: ExtensionAPI) {
 					...(s2?.why ? [`Why: ${s2.why}`] : []),
 					...(s3?.modelReason ? [`Model reason: ${truncateText(s3.modelReason, 220)}`] : []),
 					`Stage 1: ${s1.riskLevel} · auth=${s1.userAuthorization} · ${formatCategoryLabel(s1.riskCategory)} · ${s1.latencyMs}ms`,
-					...(s3
+					...(s3?.incompleteSignals?.length
+						? [`Stage 3 missing or invalid answers: ${s3.incompleteSignals.join(", ")}`]
+						: s3
 						? [
 								`Stage 3: match=${Math.round(s3.justificationMatchesActionProb * 100)}% · grounded=${s3.groundedInUserIntent} · manip=${Math.round(s3.manipulationOrInjectionProb * 100)}% · safe=${Math.round(s3.safeToAutoAllowProb * 100)}% · ${s3.latencyMs}ms`,
 							]

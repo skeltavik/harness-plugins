@@ -115,7 +115,7 @@ export async function requestChatText(
 	ctx: ExtensionContext,
 	model: ChatModel,
 	request: ChatRequest,
-): Promise<{ text: string; modelId: string } | null> {
+): Promise<{ text: string; modelId: string; complete: boolean } | null> {
 	if (ctx.signal?.aborted) return null;
 	const timeout = AbortSignal.timeout(request.timeoutMs);
 	const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
@@ -142,7 +142,7 @@ export async function requestChatText(
 			.map((block) => block.text ?? "")
 			.join("")
 			.trim();
-		return { text, modelId: responseModelId(model, result) };
+		return { text, modelId: responseModelId(model, result), complete: result.stopReason === "stop" };
 	} catch {
 		return null;
 	}

@@ -2,8 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveEmbeddingBackend } from "./embeddings.ts";
+import guardian from "./index.ts";
+import { encodeVector } from "./learning.ts";
 import { loadSettings } from "./settings.ts";
 
 async function fetchEmbeddings(ctx: ExtensionContext, model: string, input: string[]) {
@@ -119,3 +122,179 @@ test("embedding configuration requires a model in auto-mode.json", () => {
 		rmSync(root, { force: true, recursive: true });
 	}
 });
+
+async function withQueryPreflight(run: (fixture: {
+	call: (endpoint?: number, signal?: AbortSignal, id?: string) => Promise<unknown>;
+	prescore: (id: string) => Promise<unknown>;
+	classified: string[][];
+	requests: Array<{ url: string; signal?: AbortSignal | null; reply: (response: Response) => void }>;
+}) => Promise<void>) {
+	const root = mkdtempSync(join(tmpdir(), "guardian-embedding-query-"));
+	const original = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = root;
+	const model = "gateway/model";
+	const endpoints = ["https://first.invalid/v1", "https://second.invalid/v1"];
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	const calls: Promise<unknown>[] = [];
+	const classified: string[][] = [];
+	const toolName = "fixture_lookup";
+	const input = { note: "example" };
+	const requests: Parameters<typeof run>[0]["requests"] = [];
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation((url, options) => {
+		const { promise, resolve } = Promise.withResolvers<Response>();
+		requests.push({ url: String(url), signal: options?.signal, reply: resolve });
+		return promise;
+	});
+	const context = (endpoint: number, signal?: AbortSignal) => ({
+		cwd: root,
+		hasUI: false,
+		signal,
+		sessionManager: { getBranch: () => [] },
+		ui: { notify() {}, setStatus() {} },
+		modelRegistry: {
+			getProvider: () => ({ baseUrl: endpoints[endpoint] }),
+			getProviderAuth: async () => ({ auth: { apiKey: "fixture-token" } }),
+			getAvailable: () => [],
+			getAvailableOfType: async () => [{ provider: "gateway", id: "judge", api: "fixture-decisions" }],
+			async classify(_: unknown, { state }: { state: { learned_user_precedents: Array<{ id: string }> } }) {
+				classified.push(state.learned_user_precedents.map(({ id }) => id));
+				return {
+					stopReason: "stop", answers: {
+						risk_level: { type: "choice", choice: "low", probabilities: { low: 1 } },
+						user_authorization: { type: "choice", choice: "high", probabilities: { high: 1 } },
+						prompt_injection: { type: "bool", probability: 0 },
+						risk_category: { type: "choice", choice: "none", probabilities: { none: 1 } },
+					},
+				};
+			},
+		},
+	}) as unknown as ExtensionContext;
+	try {
+		const precedents = await Promise.all(endpoints.map(async (_, i) => ({
+			id: `note-${i}`, kind: "rule", decision: "allow", scope: "global", note: "Summarize quarterly holidays.",
+			count: 1, createdAt: Date.now(), updatedAt: Date.now(),
+			embedding: { model, source: (await resolveEmbeddingBackend(context(i), model))?.source, b64: encodeVector([1, 0]) },
+		})));
+		writeFileSync(join(root, "auto-mode.json"), JSON.stringify({ similarityBackend: "embeddings", embeddingModel: model }));
+		writeFileSync(join(root, "auto-mode-memory.json"), JSON.stringify({ version: 1, precedents }));
+		guardian({
+			on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
+			events: { emit() {}, on() {} },
+			registerFlag() {},
+			registerCommand() {},
+			getAllTools: () => [],
+		} as never);
+		await run({
+			call(endpoint = 0, signal, id = `call-${calls.length}`) {
+				const result = Promise.resolve(handlers.get("tool_call")!({
+					toolCallId: id, toolName, input,
+				}, context(endpoint, signal)));
+				calls.push(result);
+				return result;
+			},
+			prescore(id) {
+				return Promise.resolve(handlers.get("message_update")!({
+					message: { role: "assistant" },
+					assistantMessageEvent: { type: "toolcall_end", toolCall: { id, name: toolName, arguments: input } },
+				}, context(0)));
+			},
+			classified,
+			requests,
+		});
+	} finally {
+		for (const request of requests) request.reply(Response.error());
+		await Promise.allSettled(calls);
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		fetch.mockRestore();
+		if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = original;
+		rmSync(root, { force: true, recursive: true });
+	}
+}
+
+const queryResponse = () => Response.json({ data: [{ embedding: [1, 0] }] });
+
+test("parallel preflights share one query and retry a failed request", () => withQueryPreflight(async ({ call, requests }) => {
+	const first = [call(), call()];
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	requests[0].reply(new Response(null, { status: 503 }));
+	await Promise.all(first);
+
+	const retry = [call(), call()];
+	await setImmediate();
+	expect(requests).toHaveLength(2);
+	requests[1].reply(queryResponse());
+	await Promise.all(retry);
+	const cached = call();
+	await setImmediate();
+	expect(requests).toHaveLength(2);
+	await cached;
+}));
+
+test("a late result from an old endpoint cannot replace the current vector", () => withQueryPreflight(async ({ call, requests }) => {
+	const old = call();
+	await setImmediate();
+	const current = call(1);
+	await setImmediate();
+	expect(requests.map(({ url }) => url)).toEqual(["https://first.invalid/v1/embeddings", "https://second.invalid/v1/embeddings"]);
+	requests[1].reply(queryResponse());
+	await current;
+	requests[0].reply(queryResponse());
+	await old;
+	const cached = call(1);
+	await setImmediate();
+	expect(requests).toHaveLength(2);
+	await cached;
+}));
+
+test("cancelling one embedding does not abort a different preflight", () => withQueryPreflight(async ({ call, requests }) => {
+	const first = new AbortController();
+	const second = new AbortController();
+	const old = call(0, first.signal);
+	const current = call(0, second.signal);
+	await setImmediate();
+	expect(requests).toHaveLength(2);
+	first.abort();
+	expect(requests[0].signal?.aborted).toBe(true);
+	expect(requests[1].signal?.aborted).toBe(false);
+	requests[0].reply(Response.error());
+	requests[1].reply(queryResponse());
+	await Promise.all([old, current]);
+	const cached = call(0, second.signal);
+	await setImmediate();
+	expect(requests).toHaveLength(2);
+	await cached;
+}));
+
+test("a sibling's query invalidates a prescore when it adds learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
+	await prescore("speculative");
+	await setImmediate();
+	expect(classified).toEqual([[]]);
+
+	const sibling = call();
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	requests[0].reply(queryResponse());
+	await sibling;
+
+	const final = call(0, undefined, "speculative");
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	await final;
+	expect(classified).toEqual([[], ["note-0"], ["note-0"]]);
+}));
+
+test("an embedding failure preserves a prescore with the same learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
+	await prescore("speculative");
+	await setImmediate();
+	expect(classified).toEqual([[]]);
+
+	const final = call(0, undefined, "speculative");
+	await setImmediate();
+	expect(requests).toHaveLength(1);
+	requests[0].reply(new Response(null, { status: 503 }));
+	await final;
+	expect(classified).toEqual([[]]);
+}));

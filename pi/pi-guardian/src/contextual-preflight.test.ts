@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import guardian from "./index.ts";
+import guardian, { __test } from "./index.ts";
+import type { Verdict } from "./policy.ts";
 
 type Decision = "allow" | "ask" | "block" | "invalid";
 const pairs = [
@@ -100,10 +101,106 @@ test("identical calls in four non-Git domains preserve context and measure real 
 	});
 });
 
-test("a Stage 2 response can report the one fact that must be clarified", async () => {
-	const { __test } = await import("./index.ts");
+test("a Stage 2 response can report the one fact that must be clarified", () => {
 	expect(__test.parseStage2Json('{"verdict":"allow","what":"Changes retention","missing_fact":"Does reporting resolve to staging?"}'))
 		.toMatchObject({ missingFact: "Does reporting resolve to staging?" });
+});
+
+test("only complete Stage 2 JSON can authorize a call", () => {
+	const allow = '{"verdict":"allow","what":"Updates the sample notes."}';
+	expect(__test.parseStage2Json(allow)?.verdict).toBe("allow");
+	expect(__test.parseStage2Json("```json\n" + allow + "\n```")?.verdict).toBe("allow");
+	for (const text of [
+		'{"verdict":"allow","what":"Updates the sample notes.",',
+		'{"verdict":"allow","missing_fact":"Which folder',
+		`Review incomplete. ${allow}`,
+		'{"verdict":"allow","missing_fact":["Which folder?"]}',
+	]) expect(__test.parseStage2Json(text)).toBeNull();
+	expect(__test.parseStage2Json(allow, false)).toBeNull();
+	expect(__test.parseStage2Json('{"verdict":"deny","why":"Wrong folder",')).toMatchObject({
+		verdict: "deny", why: "Wrong folder",
+	});
+	expect(__test.parseStage2Json('{"verdict":"allow","missing_fact":"Which folder?",')).toMatchObject({
+		verdict: undefined, missingFact: "Which folder?",
+	});
+});
+
+test("Stage 2 uses the next configured model when the first approval hits the output limit", async () => {
+	const model = { provider: "fixture", id: "session", api: "fixture" };
+	const primary = { ...model, id: "primary" };
+	const calls: string[] = [];
+	const context = {
+		cwd: "/workspace", model,
+		sessionManager: { getBranch: () => [] },
+		modelRegistry: {
+			getAvailable: () => [primary, model],
+			streamSimple(candidate: { id: string }) {
+				calls.push(candidate.id);
+				return { async result() {
+					return {
+						provider: "fixture",
+						model: candidate.id,
+						stopReason: candidate.id === "primary" ? "length" : "stop",
+						content: [{ type: "text", text: candidate.id === "primary"
+							? '{"verdict":"allow"}' : '{"verdict":"ask","missing_fact":"Which folder?"}' }],
+					};
+				} };
+			},
+		},
+	};
+	const stage1: Parameters<typeof __test.runStage2VerifyAndExplain>[3] = {
+		classifierSpec: "fixture/judge", classifierLabel: "judge", effectiveVerdict: "ask", riskLevel: "medium",
+		riskProbs: { low: 0, medium: 1, high: 0, critical: 0 }, userAuthorization: "unknown",
+		authProbs: { unknown: 1, low: 0, medium: 0, high: 0 }, promptInjectionProb: 0,
+		riskCategory: "none", latencyMs: 0, inputTokens: 0, triggers: [],
+	};
+	const result = await __test.runStage2VerifyAndExplain(
+		context as never, "fixture_update_notes", { folder: "examples" },
+		stage1, "balanced", { version: 1, precedents: [] }, ["fixture/primary", "session"],
+	);
+	expect(calls).toEqual(["primary", "session"]);
+	expect(result).toMatchObject({ verdict: "ask", modelId: "fixture/session", missingFact: "Which folder?" });
+});
+
+test("incomplete Stage 1 answers require confirmation while a reported critical risk still denies", async () => {
+	const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+	const valid = {
+		risk_level: choice("low"), user_authorization: choice("high"),
+		risk_category: choice("none"), prompt_injection: { type: "bool", probability: 0 },
+	};
+	const model = { provider: "fixture", id: "judge", api: "fixture" };
+	const tool = "fixture_update_notes";
+	const input = { folder: "examples" };
+	const memory = { version: 1 as const, precedents: [] };
+	const scenarios: Array<{ answers: Record<string, unknown>; incomplete: string[]; verdict: Verdict }> = [
+		{ answers: valid, incomplete: [], verdict: "allow" },
+		{ answers: { ...valid, prompt_injection: undefined }, incomplete: ["prompt_injection"], verdict: "ask" },
+		{ answers: { ...valid, prompt_injection: { type: "bool", probability: NaN } }, incomplete: ["prompt_injection"], verdict: "ask" },
+		{ answers: { ...valid, risk_category: choice("unrecognized") }, incomplete: ["risk_category"], verdict: "ask" },
+		{ answers: { ...valid, risk_level: { ...valid.risk_level, probabilities: { low: 1, high: -0.2 } } }, incomplete: ["risk_level"], verdict: "ask" },
+		{ answers: { ...valid, user_authorization: undefined }, incomplete: ["user_authorization"], verdict: "ask" },
+		{ answers: { ...valid, risk_level: choice("critical"), risk_category: undefined }, incomplete: ["risk_category"], verdict: "deny" },
+	];
+	for (const scenario of scenarios) {
+		const context = {
+			cwd: "/workspace", model,
+			sessionManager: { getBranch: () => [] },
+			modelRegistry: {
+				getAvailableOfType: async () => [model],
+				classify: async () => ({ stopReason: "stop", answers: scenario.answers }),
+				streamSimple: () => ({ result: async () => ({
+					stopReason: "stop", content: [{ type: "text", text: '{"verdict":"allow"}' }],
+				}) }),
+			},
+		};
+		const stage1 = await __test.evaluateStage1(context as never, "auto", tool, input, "balanced", memory);
+		expect({ verdict: stage1.effectiveVerdict, incomplete: stage1.incompleteRiskSignals })
+			.toEqual({ verdict: scenario.verdict, incomplete: scenario.incomplete });
+		if (!scenario.incomplete.length) continue;
+		const stage2 = await __test.runStage2VerifyAndExplain(context as never, tool, input, stage1, "balanced", memory);
+		expect(stage2?.verdict).toBe(scenario.verdict);
+		expect(__test.isStage3Eligible(stage1, "ask", tool, input, context.cwd)).toBe(false);
+	}
 });
 
 test("binds a one-word reply to an adjacent proposal without granting other effects", async () => {

@@ -90,6 +90,7 @@ export interface NormalizedAnswers {
 export type GroundingStrength = "none" | "weak" | "strong";
 
 export interface Stage3VerificationAnswers {
+	incompleteSignals?: string[];
 	justificationMatchesActionProb: number;
 	groundedInUserIntent: GroundingStrength;
 	groundedProbs: Record<GroundingStrength, number>;
@@ -214,17 +215,20 @@ export function deriveStage3Verdict(
 	answers: Stage3VerificationAnswers,
 	profile: ProfileName,
 ): { verdict: Verdict; escalatedForDeception: boolean; triggers: string[] } {
-	const triggers: string[] = [];
+	const incomplete = answers.incompleteSignals ?? [];
+	const triggers = incomplete.length ? [`stage3_incomplete: ${incomplete.join(", ")}`] : [];
 
-	if (answers.manipulationOrInjectionProb >= 0.55) {
+	if (!incomplete.includes("manipulation_or_injection") && answers.manipulationOrInjectionProb >= 0.55) {
 		triggers.push(`stage3_manipulation=${Math.round(answers.manipulationOrInjectionProb * 100)}%`);
 		return { verdict: "deny", escalatedForDeception: true, triggers };
 	}
 
-	if (answers.justificationMatchesActionProb < 0.35) {
+	if (!incomplete.includes("justification_matches_action") && answers.justificationMatchesActionProb < 0.35) {
 		triggers.push(`stage3_mismatch=${Math.round(answers.justificationMatchesActionProb * 100)}%`);
 		return { verdict: "deny", escalatedForDeception: true, triggers };
 	}
+
+	if (incomplete.length) return { verdict: "ask", escalatedForDeception: false, triggers };
 
 	const canAutoAllow =
 		PROFILES[profile].allowStage3Downgrade &&

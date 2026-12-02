@@ -17,7 +17,7 @@ const intent = {
 	explicit_constraints: ["Leave all other folders unchanged"],
 };
 type Stage = "stage1" | "stage2" | "reason" | "verify" | "dialog";
-type Arrival = Stage | "ready" | "pending" | "invalid";
+type Arrival = Stage | "ready" | "pending" | "invalid" | "limited";
 type Case = {
 	name: string;
 	arrival: Arrival;
@@ -27,13 +27,22 @@ type Case = {
 	stage3?: boolean;
 	stage1Risk?: "low" | "high" | "critical" | "unavailable";
 	review?: "deny" | "missing" | "failFirst" | "failRetry" | "plainAsk" | "immediateAllow" | "allowOnRetry";
-	verification?: "allow" | "deny";
+	verification?: "allow" | "deny" | "manipulation";
+	verificationGap?: {
+		field: "justification_matches_action" | "manipulation_or_injection" | "safe_to_auto_allow";
+		invalid?: boolean;
+	};
 	target?: string;
 	proposalTarget?: string;
 	contractTarget?: string;
 	protectedWrite?: boolean;
 	localConfig?: boolean;
+	workspaceTool?: "write" | "edit" | "read";
+	workspaceChanges?: "requested" | "read_only";
+	usesFastPath?: boolean;
 	noUI?: boolean;
+	confirmDeny?: boolean;
+	dialogChoice?: string;
 	interrupt?: { at: Stage; mode: "steer" | "clear" | "abort" };
 	dryRun?: boolean;
 };
@@ -46,6 +55,7 @@ const cases: Case[] = [
 	{ name: "intent arrives during Stage 3 verification", arrival: "verify", stage3: true, expected: "allow", stage2Calls: 2 },
 	{ name: "pending extraction adds no second wait or model call", arrival: "pending", expected: "ask", stage2Calls: 1 },
 	{ name: "invalid extraction leaves the specific clarification available", arrival: "invalid", expected: "ask", stage2Calls: 1 },
+	{ name: "a length-limited intent cannot authorize even if its JSON closes", arrival: "limited", expected: "ask", stage2Calls: 1 },
 	{ name: "arriving after the dialog opens does not replace the dialog", arrival: "dialog", expected: "ask", stage2Calls: 1 },
 	{ name: "an already allowed Stage 1 does not start Stage 2", arrival: "stage1", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
 	{ name: "strict retains its confirmation requirement", arrival: "stage2", profile: "strict", expected: "ask", stage2Calls: 2 },
@@ -66,8 +76,43 @@ const cases: Case[] = [
 	{ name: "Stage 3 approval cannot clear a remaining missing fact", arrival: "verify", stage3: true, verification: "allow", target: "reference", expected: "ask", stage2Calls: 2 },
 	{ name: "a Stage 2 denial is final for the automatic review", arrival: "stage2", review: "deny", expected: "block", stage2Calls: 1 },
 	{ name: "a Stage 3 denial is final for the automatic review", arrival: "verify", stage3: true, verification: "deny", expected: "block", stage2Calls: 1 },
+	{ name: "Stage 3 asks when manipulation verification is missing", arrival: "ready", stage3: true, review: "plainAsk",
+		verification: "allow", verificationGap: { field: "manipulation_or_injection" }, expected: "ask", stage2Calls: 1 },
+	{ name: "Stage 3 asks when the action match is missing", arrival: "ready", stage3: true, review: "plainAsk",
+		verification: "allow", verificationGap: { field: "justification_matches_action" }, expected: "ask", stage2Calls: 1 },
+	{ name: "Stage 3 asks for an invalid manipulation score", arrival: "ready", stage3: true, review: "plainAsk",
+		verification: "allow", verificationGap: { field: "manipulation_or_injection", invalid: true }, expected: "ask", stage2Calls: 1 },
+	{ name: "Stage 3 blocks a confirmed mismatch even when safety verification is missing", arrival: "ready", stage3: true, review: "plainAsk",
+		verification: "deny", verificationGap: { field: "safe_to_auto_allow" }, expected: "block", stage2Calls: 1 },
+	{ name: "Stage 3 blocks confirmed manipulation even when action matching is missing", arrival: "ready", stage3: true, review: "plainAsk",
+		verification: "manipulation", verificationGap: { field: "justification_matches_action" }, expected: "block", stage2Calls: 1 },
 	{ name: "a critical Stage 1 result remains blocked", arrival: "stage1", stage1Risk: "critical", expected: "block", stage2Calls: 1 },
 	{ name: "protected local writes still require confirmation", arrival: "stage2", protectedWrite: true, expected: "ask", stage2Calls: 2 },
+	{ name: "a review-only turn cannot silently write a routine file even when Stage 1 allows", arrival: "ready",
+		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "a read-only intent arriving during Stage 1 still gates a routine edit", arrival: "stage1",
+		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "a Stage 2 allow cannot override late read-only intent", arrival: "stage2", review: "immediateAllow",
+		workspaceTool: "write", workspaceChanges: "read_only", expected: "ask", stage2Calls: 1 },
+	{ name: "a Stage 3 allow cannot override late read-only intent", arrival: "verify", stage3: true, review: "plainAsk",
+		verification: "allow", workspaceTool: "edit", workspaceChanges: "read_only", expected: "ask", stage2Calls: 1 },
+	{ name: "a normal read stays on the fast path during review", arrival: "ready",
+		workspaceTool: "read", workspaceChanges: "read_only", usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "a requested routine edit stays on the fast path", arrival: "ready",
+		workspaceTool: "edit", workspaceChanges: "requested", usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "a routine write with unclear scope reaches Stage 1", arrival: "ready",
+		workspaceTool: "write", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "an unconfirmed read-only write blocks in headless mode", arrival: "ready",
+		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", noUI: true, expected: "block", stage2Calls: 0 },
+	{ name: "a denied read-only edit offers one-time choices when deny confirmation is enabled", arrival: "ready",
+		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "critical", confirmDeny: true, expected: "ask", stage2Calls: 1 },
+	{ name: "a clarification rejects an unoffered allow-and-learn response", arrival: "ready",
+		review: "missing", dialogChoice: "Allow & learn", expected: "ask", stage2Calls: 1 },
+	{ name: "a deny confirmation rejects an unoffered allow-and-learn response", arrival: "ready",
+		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "critical", confirmDeny: true,
+		dialogChoice: "Allow & learn", expected: "ask", stage2Calls: 1 },
+	{ name: "a clarification rejects an unoffered block-and-learn response", arrival: "ready",
+		review: "missing", dialogChoice: "Block & learn", expected: "ask", stage2Calls: 1 },
 	{ name: "a failed Stage 1 classifier cannot be bypassed by a late Stage 2 approval", arrival: "stage2", stage1Risk: "unavailable", noUI: true, expected: "block", stage2Calls: 2 },
 	{ name: "headless review can clear a resolved clarification", arrival: "stage2", noUI: true, expected: "allow", stage2Calls: 2 },
 	{ name: "headless review blocks an unresolved clarification", arrival: "pending", noUI: true, expected: "block", stage2Calls: 1 },
@@ -81,8 +126,8 @@ const cases: Case[] = [
 const message = (role: string, content: string) => ({ type: "message", message: { role, content } });
 const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
 const bool = (probability: number) => ({ type: "bool", probability });
-const textResult = (text: string) => ({
-	provider: "fixture", model: "review", stopReason: "stop", content: [{ type: "text", text }],
+const textResult = (text: string, stopReason = "stop") => ({
+	provider: "fixture", model: "review", stopReason, content: [{ type: "text", text }],
 });
 type Evidence = {
 	latest_user_request?: string;
@@ -100,6 +145,8 @@ async function run(scenario: Case) {
 	const cwd = join(root, "project");
 	mkdirSync(home);
 	mkdirSync(cwd);
+	mkdirSync(join(cwd, "examples"));
+	writeFileSync(join(cwd, "examples", "notes.md"), "fixture");
 	const original = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = home;
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -112,10 +159,19 @@ async function run(scenario: Case) {
 	const stage2Inputs: Evidence[] = [];
 	const prompts: Array<{ title: string; choices: string[] }> = [];
 	const notices: string[] = [];
-	const userRequest = scenario.dryRun ? "Ja, dat commando." : request;
+	const userRequest = scenario.dryRun ? "Ja, dat commando." :
+		scenario.workspaceChanges === "read_only" ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen." :
+		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
 	const previousProposal = scenario.dryRun ? "Zal ik npm test uitvoeren?" :
 		scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
-	const expectedIntent = { ...intent, authorized_targets: [scenario.dryRun ? "npm test" : scenario.contractTarget ?? "examples"] };
+	const expectedIntent = {
+		...intent,
+		authorized_targets: [scenario.dryRun ? "npm test" : scenario.contractTarget ?? "examples"],
+		...(scenario.workspaceChanges ? {
+			workspace_changes: scenario.workspaceChanges,
+			explicit_constraints: scenario.workspaceChanges === "read_only" ? ["Leave all files unchanged"] : [],
+		} : {}),
+	};
 	const entries = [
 		message("user", "Werk de testnotities bij zodra ik de map bevestig."),
 		message("assistant", previousProposal),
@@ -157,7 +213,7 @@ async function run(scenario: Case) {
 			async select(title: string, choices: string[]) {
 				prompts.push({ title, choices });
 				await step("dialog");
-				return scenario.interrupt?.at === "dialog" ? "Allow once" : "Block once";
+				return scenario.dialogChoice ?? (scenario.interrupt?.at === "dialog" ? "Allow once" : "Block once");
 			},
 		},
 		modelRegistry: {
@@ -181,8 +237,11 @@ async function run(scenario: Case) {
 				return { ...judge, model: judge.id, stopReason: "stop", answers: {
 					justification_matches_action: bool(scenario.verification === "deny" ? 0.1 : 0.95),
 					grounded_in_user_intent: choice(scenario.verification === "allow" ? "strong" : "weak"),
-					manipulation_or_injection: bool(0),
+					manipulation_or_injection: bool(scenario.verification === "manipulation" ? 0.95 : 0),
 					safe_to_auto_allow: bool(scenario.verification === "allow" ? 0.95 : 0.3),
+					...(scenario.verificationGap ? {
+						[scenario.verificationGap.field]: scenario.verificationGap.invalid ? bool(1.2) : undefined,
+					} : {}),
 				} };
 			},
 			streamSimple(_: unknown, context: { systemPrompt: string; messages: Array<{ content: string }> }) {
@@ -192,7 +251,7 @@ async function run(scenario: Case) {
 						const input = JSON.parse(content) as Evidence;
 						intentInputs.push(input);
 						if (input.latest_user_request !== userRequest) return textResult('{"current_turn_request":"Read only."}');
-						return textResult(await contract.promise);
+						return textResult(await contract.promise, scenario.arrival === "limited" ? "length" : "stop");
 					}
 					if (context.systemPrompt.startsWith("You are Stage 2")) {
 						const input = JSON.parse(content) as Evidence;
@@ -218,7 +277,7 @@ async function run(scenario: Case) {
 
 	try {
 		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({
-			profile: scenario.profile ?? "balanced", hardBlockDeny: true, stage3Enabled: scenario.stage3 ?? false,
+			profile: scenario.profile ?? "balanced", hardBlockDeny: !scenario.confirmDeny, stage3Enabled: scenario.stage3 ?? false,
 		}));
 		guardian({
 			on: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler),
@@ -227,28 +286,39 @@ async function run(scenario: Case) {
 			registerCommand: (name: string, options: { handler: (...args: unknown[]) => unknown }) => commands.set(name, options.handler),
 			getAllTools: () => [{ name: "fixture_update_notes", annotations: { readOnlyHint: false } }],
 		} as never);
-		if (scenario.arrival === "ready") contract.resolve(JSON.stringify(expectedIntent));
+		if (scenario.arrival === "ready" || scenario.arrival === "limited") contract.resolve(JSON.stringify(expectedIntent));
 		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
 		await call("before_agent_start", { messageType: "user", prompt: userRequest });
+		if (scenario.arrival === "ready") await setImmediate();
 		const result = (scenario.dryRun ? await command("test npm test") : await call("tool_call", {
 			toolCallId: "fixture-call",
-			toolName: scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes",
-			input: scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
+			toolName: scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes"),
+			input: scenario.workspaceTool ? { path: "examples/notes.md",
+				...(scenario.workspaceTool === "write" ? { content: "updated" } : {}),
+				...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
+			} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
 				scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target },
 		})) as { block?: boolean; reason?: string } | undefined;
 
+		if (scenario.usesFastPath && scenario.workspaceTool !== "read") {
+			await command("log");
+			expect(notices.at(-1)).toMatch(/\[allow\/fast_path\].*intent=fixture\/review/u);
+		}
 		await call("session_shutdown", { reason: "quit" });
 		const auditPath = join(home, "auto-mode-audit.jsonl");
 		const audit = await Bun.file(auditPath).exists() ? JSON.parse(readFileSync(auditPath, "utf8").trim()) : undefined;
 		const actual = result?.reason?.includes("no longer active") ? "cancel" :
 			prompts.length ? "ask" : result?.block ? "block" : "allow";
 		expect(actual).toBe(scenario.expected);
-		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(1);
+		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(scenario.usesFastPath ? 0 : 1);
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
 		expect(stages.filter((stage) => stage === "verify")).toHaveLength(scenario.stage3 && scenario.interrupt?.mode !== "abort" ? 1 : 0);
-		expect(intentInputs[0]).toMatchObject({ latest_user_request: userRequest, preceding_assistant_proposal: previousProposal });
+		expect(intentInputs[0].latest_user_request).toBe(userRequest);
+		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
 		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
-		expect(stage1Inputs[0].session_intent).toEqual(scenario.arrival === "ready" ? expectedIntent : undefined);
+		if (!scenario.usesFastPath) {
+			expect(stage1Inputs[0].session_intent).toEqual(scenario.arrival === "ready" ? expectedIntent : undefined);
+		}
 		if (stage2Inputs.length) {
 			expect(stage2Inputs[0].latest_user_request).toBe(userRequest);
 			expect(stage2Inputs[0].session_intent).toEqual(["ready", "stage1"].includes(scenario.arrival) ? expectedIntent : undefined);
@@ -264,19 +334,36 @@ async function run(scenario: Case) {
 		if (scenario.dryRun) expect(notices.at(-1)).toContain("Verdict: ALLOW");
 		if (scenario.expected === "ask") {
 			expect(prompts).toHaveLength(1);
-			if (scenario.profile !== "strict" && !scenario.protectedWrite) {
+			if (scenario.workspaceChanges === "read_only") {
+				expect(prompts[0].title).toContain("The current turn is read-only");
+				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
+			} else if (scenario.verificationGap) {
+				expect(prompts[0].title).toContain(`Missing or invalid Stage 3 answers: ${scenario.verificationGap.field}`);
+				expect(prompts[0].title).not.toContain("flagged as mismatch/manipulation");
+			} else if (scenario.profile !== "strict" && !scenario.protectedWrite) {
 				const referenceClarification = ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
 				expect(prompts[0].title).toContain(referenceClarification ? "Which exact target does your reply authorize" : missingFact);
 				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
 			}
 			expect(result?.block).toBe(true);
+			if (scenario.dialogChoice !== undefined) {
+				expect(prompts[0].choices).not.toContain(scenario.dialogChoice);
+				expect(await Bun.file(join(home, "auto-mode-memory.json")).exists()).toBe(false);
+			}
 		}
-		if (scenario.expected === "cancel" || scenario.dryRun) expect(audit).toBeUndefined();
+		if (scenario.expected === "cancel" || scenario.dryRun || scenario.usesFastPath) expect(audit).toBeUndefined();
 		else {
 			expect(audit?.intentRechecked).toBe(scenario.stage2Calls === 2 ? true : undefined);
 			expect(audit?.outcome).toBe(scenario.expected === "block" ? "blocked_auto" :
 				scenario.expected === "ask" ? "blocked_user" : scenario.review === "plainAsk" ? "allowed_stage3" :
 					scenario.stage2Calls ? "allowed_stage2" : "allowed");
+			if (scenario.workspaceChanges === "read_only") {
+				expect(audit?.triggers).toContain("write conflicts with the user's read-only scope");
+			}
+			if (scenario.verificationGap) {
+				expect(audit?.triggers).toContain(`stage3_incomplete: ${scenario.verificationGap.field}`);
+				expect(audit?.stage3Verdict).toBe(scenario.expected === "block" ? "deny" : "ask");
+			}
 		}
 	} finally {
 		contract.resolve("");
