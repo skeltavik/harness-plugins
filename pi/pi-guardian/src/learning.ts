@@ -270,6 +270,8 @@ export interface RankablePrecedent {
 	decision: "allow" | "block";
 	kind: string;
 	toolName?: string;
+	action?: string;
+	projectCwd?: string;
 	categoryKey?: string;
 	signature?: ActionSignature;
 	count: number;
@@ -345,11 +347,15 @@ export interface ShortcutDecision {
 /** Learned allows provide context only; a matching block can still require review. */
 export function decideFromPrecedents<T extends RankablePrecedent>(
 	ranked: RankedPrecedent<T>[],
+	action: { toolName: string; summary: string; cwd: string },
 	blockSimilarity = 0.6,
 ): ShortcutDecision {
-	const block = ranked.find((r) =>
-		r.precedent.decision === "block" &&
-		(r.categoryMatch === "exact" || r.categoryMatch === "verb" || r.score >= blockSimilarity));
+	const block = ranked.find((r) => {
+		const p = r.precedent;
+		if (p.decision !== "block") return false;
+		if (p.kind === "rule") return r.categoryMatch === "exact" || r.categoryMatch === "verb" || r.score >= blockSimilarity;
+		return p.toolName === action.toolName && p.action === action.summary && (!p.projectCwd || p.projectCwd === action.cwd);
+	});
 	return block
 		? { decision: "escalate", precedentId: block.precedent.id, reason: `matches learned block precedent ${block.precedent.id}` }
 		: { decision: "none" };

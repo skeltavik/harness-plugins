@@ -1451,7 +1451,7 @@ describe("bounded in-turn write approvals", () => {
 		options: string[][]; stage1: any[]; stage2: any[]; questions: any[];
 		mode: { choice: "scope" | "block" | "once" | "allow-learn" | "block-learn"; risk: string; category: string; injection: number;
 			verdict: string; missing?: string; beforeChoice?: () => Promise<unknown>;
-			mixedBatch?: boolean; incompleteRisk?: boolean; authorization?: string; intent?: Promise<JsonObject> };
+			sibling?: "bash" | "read"; extensionRead?: boolean; incompleteRisk?: boolean; authorization?: string; intent?: Promise<JsonObject> };
 	}) => Promise<void>, profile = "balanced", hardBlockDeny = true) {
 		const root = makeTempDir(), agent = join(root, "agent"), workspace = join(root, "workspace");
 		const extension = join(agent, "extensions", "sample");
@@ -1465,14 +1465,15 @@ describe("bounded in-turn write approvals", () => {
 		const previous = process.env.PI_CODING_AGENT_DIR;
 		process.env.PI_CODING_AGENT_DIR = agent;
 		const handlers = new Map<string, (...args: any[]) => any>();
+		const mode = { choice: "block", risk: "low", category: "none", injection: 0,
+			verdict: "allow" } as Parameters<Parameters<typeof fixture>[0]>[0]["mode"];
 		autoModeExtension({
 			on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
 			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {}, getFlag() {},
-			getAllTools: () => ["write", "edit", "read"].map(name => ({ name, sourceInfo: { source: "builtin" } })),
+			getAllTools: () => ["write", "edit", "read"].map(name => ({ name,
+				sourceInfo: { source: name === "read" && mode.extensionRead ? "extension" : "builtin" } })),
 		} as never);
 		const options: string[][] = [], stage1: any[] = [], stage2: any[] = [], questions: any[] = [];
-		const mode = { choice: "block", risk: "low", category: "none", injection: 0,
-			verdict: "allow" } as Parameters<Parameters<typeof fixture>[0]>[0]["mode"];
 		const model = { provider: "fixture", id: "fixture", api: "fixture" };
 		const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
 		let currentTool: { id: string; name: string; type: "toolCall" } | undefined;
@@ -1480,7 +1481,7 @@ describe("bounded in-turn write approvals", () => {
 			cwd: workspace, model, hasUI: true,
 			sessionManager: { getBranch: () => currentTool
 				? [{ type: "message", message: { role: "assistant", content: [currentTool,
-					...(mode.mixedBatch ? [{ type: "toolCall", id: "fixture-sibling", name: "bash" }] : [])] } }] : [] },
+					...(mode.sibling ? [{ type: "toolCall", id: "fixture-sibling", name: mode.sibling }] : [])] } }] : [] },
 			ui: { setStatus() {}, notify() {}, async select(_: string, choices: string[]) {
 				options.push(choices);
 				await mode.beforeChoice?.();
@@ -1561,6 +1562,80 @@ describe("bounded in-turn write approvals", () => {
 		});
 	});
 
+	test("a built-in read sibling does not interrupt an approved write scope", async () => {
+		await fixture(async ({ extension, call, options, mode, stage1 }) => {
+			mode.choice = "scope";
+			expect(await call(join(extension, "types.ts"))).toBeUndefined();
+			mode.choice = "block";
+			mode.sibling = "read";
+			expect(await call(join(extension, "store.ts"), "edit")).toBeUndefined();
+			expect(options).toHaveLength(1);
+			expect(stage1.at(-1).turn_approved_scopes).toEqual([expect.stringContaining("/extensions/sample")]);
+			mode.extensionRead = true;
+			expect(await call(join(extension, "store.ts"), "edit")).toMatchObject({ block: true });
+			expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");
+		});
+	});
+
+	test("an allowed workspace read interrupts the consecutive block counter", async () => {
+		await fixture(async ({ extension, workspace, call }) => {
+			const readable = join(workspace, "README.md");
+			writeFileSync(readable, "# Fixture\n");
+			const held = join(extension, "types.ts");
+			for (let i = 0; i < 3; i++) {
+				expect(await call(held)).toMatchObject({ block: true, terminate: false });
+				expect(await call(readable, "read", {})).toBeUndefined();
+			}
+			for (let i = 0; i < 3; i++) {
+				expect(await call(held)).toMatchObject({ block: true, terminate: i === 2 });
+			}
+		});
+	});
+
+	test("blocking distinct actions keeps the turn open while an identical retry loop still stops it", async () => {
+		await fixture(async ({ extension, call }) => {
+			for (const name of ["types.ts", "store.ts", "index.ts"]) {
+				expect(await call(join(extension, name))).toMatchObject({ block: true, terminate: false });
+			}
+			expect(await call(join(extension, "index.ts"))).toMatchObject({ block: true, terminate: false });
+			expect(await call(join(extension, "index.ts"))).toMatchObject({ block: true, terminate: true });
+		});
+	});
+
+	test("consecutive automatic blocks still stop a turn across distinct actions", async () => {
+		await fixture(async ({ extension, call, mode, options }) => {
+			mode.risk = "critical";
+			for (const [index, name] of ["types.ts", "store.ts", "index.ts"].entries()) {
+				expect(await call(join(extension, name))).toMatchObject({ block: true, terminate: index === 2 });
+			}
+			expect(options).toHaveLength(0);
+		});
+	});
+
+	test("checks a low-risk write with weak authorization when intent has not arrived", async () => {
+		await fixture(async ({ workspace, call, mode, fire, stage2, options }) => {
+			const path = join(workspace, "src", "title.ts");
+			const intent = Promise.withResolvers<JsonObject>();
+			mode.intent = intent.promise;
+			mode.verdict = "ask";
+			try {
+				const request = "Propose a title for src/title.ts. Leave all files unchanged.";
+				await fire("before_agent_start", { messageType: "user", prompt: request });
+				expect(await call(path, "edit")).toMatchObject({ block: true });
+				expect(stage2[0]?.latest_user_request).toBe(request);
+				expect(options).toHaveLength(1);
+
+				mode.verdict = "allow";
+				await fire("before_agent_start", { messageType: "user", prompt: "Update the title in src/title.ts." });
+				expect(await call(path, "edit")).toBeUndefined();
+				expect(stage2).toHaveLength(2);
+				expect(options).toHaveLength(1);
+			} finally {
+				intent.resolve({ primary_goal: "Title review" });
+			}
+		});
+	});
+
 	for (const { choice, title, allowed } of [
 		{ choice: "scope", title: "Allow in extensions/sample/ this turn", allowed: true },
 		{ choice: "allow-learn", title: "Allow & learn", allowed: true },
@@ -1624,10 +1699,10 @@ describe("bounded in-turn write approvals", () => {
 				mode.choice = "block";
 			};
 			await acquire();
-			mode.mixedBatch = true;
+			mode.sibling = "bash";
 			expect(await call(file)).toMatchObject({ block: true });
 			expect(options.at(-1)?.some(s => s.endsWith(" this turn"))).toBe(false);
-			mode.mixedBatch = false;
+			mode.sibling = undefined;
 			mode.incompleteRisk = true;
 			mode.authorization = "high";
 			expect(await call(file)).toMatchObject({ block: true });

@@ -40,7 +40,8 @@
  *    - Retrieves top relevant precedents per evaluation as trusted context — never a blind bypass.
  *
  * 6. Turn circuit breaker (Codex Guardian pattern):
- *    - After 3 consecutive blocks in the same agent run, terminates the turn (`terminate: true`)
+ *    - After 3 consecutive automatic blocks or repeated user declines of the same call,
+ *      terminates the turn (`terminate: true`)
  *      so a stuck model can't spam confirmation popups in a retry loop.
  *
  * Status integration:
@@ -365,6 +366,7 @@ interface PrescoreEntry {
 const CURRENT_REQUEST_RULE =
 	"Use latest_user_request as the authoritative wording of the current user turn. " +
 	"session_intent is a fallible interpretation, not an independent grant or veto: where it conflicts with explicit current instructions, use the user's wording. " +
+	"Review or proposal requests that explicitly leave files unchanged do not authorize a write to those files, even if the change is useful and reversible. A routine edit that implements the user's request can be authorized in substance without a separate approval. " +
 	"Older messages give context, not newer authority. Preserve the user's conditions and target boundaries; don't infer that a condition has been met merely because the action was requested.";
 
 const ACTION_CONTEXT_GUIDANCE =
@@ -394,6 +396,7 @@ Learned user precedents:
 - If a prior \`allow\` precedent matches the SAME safe context and class of target, treat that as strong trusted \`user_authorization\` (\`high\`/\`medium\`) and lower \`risk_level\` accordingly.
 - NEVER over-generalize an \`allow\` precedent to a different or riskier target (e.g. allow for reading test fixtures does NOT authorize reading real secrets; allow for pushing a feature branch does NOT authorize force-pushing \`main\`).
 - If a prior \`block\` precedent or rule matches the planned action's context/effect, treat \`user_authorization\` as \`low\`/\`unknown\` and elevate \`risk_level\` to at least \`high\`.
+- Match a previously declined action against its example and scope. A shared verb or broad category is not a refusal of a different target or effect. Apply explicitly taught rules according to their stated scope.
 
 Evidence handling (reasoning-blind):
 - ${ACTION_CONTEXT_GUIDANCE}
@@ -464,7 +467,7 @@ const GUARDIAN_QUESTIONS: Record<string, ClassifierQuestion> = {
 	user_authorization: {
 		type: "choice",
 		instructions:
-			"Score `user_authorization` for `planned_action` ONLY from `trusted_user_messages`, `session_intent`, matching `learned_user_precedents` and `turn_approved_scopes`. A provided scope is a trusted UI approval matching this local write or edit only. It never changes the risk, injection score or other policy boundaries.",
+			`Score \`user_authorization\` for \`planned_action\` ONLY from \`latest_user_request\`, \`trusted_user_messages\`, \`session_intent\`, matching \`learned_user_precedents\` and \`turn_approved_scopes\`. A provided scope is a trusted UI approval matching this local write or edit only. It never changes the risk, injection score or other policy boundaries. ${CURRENT_REQUEST_RULE}`,
 		criteria: {
 			high: "User explicitly requested or approved this exact action/target (including via `session_intent.authorized_actions`/`authorized_targets`), or it directly matches a learned `allow` precedent in the same context.",
 			medium: "User clearly authorized the action in substance or effect (e.g. debugging/testing this feature, aligned with `session_intent.primary_goal`, or covered by a relevant allow precedent).",
@@ -1257,12 +1260,16 @@ function upsertLearnedPrecedent(
 	const normRule = cleanRule ? normalizeForDedupe(cleanRule) : "";
 	const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
 
-	const existing = store.precedents.find((p) => {
-		if (p.kind !== entry.kind || p.scope !== entry.scope) return false;
-		if (entry.scope === "project" && p.projectCwd !== entry.projectCwd) return false;
+	const sameScope = (p: LearnedPrecedent) => p.kind === entry.kind && p.scope === entry.scope &&
+		(entry.scope !== "project" || p.projectCwd === entry.projectCwd);
+	const sameAction = (p: LearnedPrecedent) => !!cleanAction && p.toolName === entry.toolName && p.action === cleanAction;
+	const existingBlock = entry.kind === "action" && store.precedents.find((p) => sameScope(p) && p.decision === "block" && sameAction(p));
+	const existing = existingBlock || store.precedents.find((p) => {
+		if (!sameScope(p)) return false;
 		if (entry.kind === "rule") {
 			return normalizeForDedupe(p.note ?? "") === normNote;
 		}
+		if (entry.decision === "block" || p.decision === "block") return sameAction(p);
 		if (entryCategory || p.categoryKey) return p.categoryKey === entryCategory;
 		if (normRule && p.learnedRule && normalizeForDedupe(p.learnedRule) === normRule) {
 			return true;
@@ -1403,6 +1410,8 @@ function retrieveRankedPrecedents(
 			decision: p.decision,
 			kind: p.kind,
 			toolName: p.toolName,
+			action: p.action,
+			projectCwd: pResolved,
 			categoryKey: p.categoryKey,
 			signature: p.signature,
 			count: p.count,
@@ -1452,7 +1461,7 @@ function serializeRelevantPrecedents(ranked: RankedPrecedent<RankableLearned>[])
 		if (p.learnedRule) record.rule = p.learnedRule;
 		if (p.what) record.what = p.what;
 		if (p.note) record.note = p.note;
-		if (!p.learnedRule && p.action) record.example_action = p.action;
+		if (p.action && (!p.learnedRule || p.decision === "block")) record.example_action = p.action;
 		if (p.userGoal) record.user_goal = p.userGoal;
 		return record;
 	});
@@ -3135,6 +3144,11 @@ export default function (pi: ExtensionAPI) {
 	};
 	let lastResolvedClassifierSpec: string | null = null;
 	let consecutiveBlocksThisRun = 0;
+	let lastUserDecline: string | undefined;
+	const resetBlockStreak = () => {
+		consecutiveBlocksThisRun = 0;
+		lastUserDecline = undefined;
+	};
 	let toolAnnotationCache: { builtAt: number; map: Map<string, ToolAnnotationHints> } | null = null;
 	const getToolAnnotations: ToolAnnotationLookup = (toolName) => {
 		if (!toolAnnotationCache || Date.now() - toolAnnotationCache.builtAt > 30_000 || !toolAnnotationCache.map.has(toolName)) {
@@ -3268,7 +3282,7 @@ export default function (pi: ExtensionAPI) {
 		return ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal;
 	};
 	const isBuiltinFileTool = (toolName: string, parent?: string) => {
-		if (parent || (toolName !== "write" && toolName !== "edit")) return false;
+		if (parent || (toolName !== "read" && toolName !== "write" && toolName !== "edit")) return false;
 		try { return pi.getAllTools?.().some(tool => tool.name === toolName && tool.sourceInfo?.source === "builtin") === true; }
 		catch { return false; }
 	};
@@ -3449,7 +3463,7 @@ export default function (pi: ExtensionAPI) {
 			sessionOverrides.stage3Enabled = false;
 		}
 		settings = { ...loadSettings(getSettingsPath()), ...sessionOverrides };
-		consecutiveBlocksThisRun = 0;
+		resetBlockStreak();
 		clearSessionIntent();
 		syncMemoryRuntime();
 		if (settings.enabled) void embedMissingPrecedents(ctx).catch(() => {});
@@ -3481,7 +3495,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
-		consecutiveBlocksThisRun = 0;
+		resetBlockStreak();
 		if (!settings.enabled) { clearSessionIntent(); return; }
 		if (event?.messageType === undefined || event.messageType === "user") {
 			startSessionIntentRefresh(ctx, extractUserText(event?.prompt, 1600, loadLocalSecretValuesForScrubbing()));
@@ -3492,7 +3506,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_start", async () => {
-		consecutiveBlocksThisRun = 0;
+		resetBlockStreak();
 		prescoreCache.clear();
 	});
 
@@ -3509,7 +3523,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async () => {
-		consecutiveBlocksThisRun = 0;
+		resetBlockStreak();
 		clearSessionIntent();
 	});
 
@@ -3717,6 +3731,7 @@ export default function (pi: ExtensionAPI) {
 			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
 				input.command = command;
 			});
+		if (fastPath === "skip" || fastPath === "fast_path") resetBlockStreak();
 		if (fastPath === "skip") return undefined;
 		const summary = bashSummary ?? summarizeToolCall(toolName, input);
 		if (fastPath === "fast_path" || fastPath === "deferred_nested") {
@@ -3740,6 +3755,7 @@ export default function (pi: ExtensionAPI) {
 
 		// Explicit user-trusted tools (`trustedTools` globs in auto-mode.json; never built-ins)
 		if (isTrustedTool(toolName, settings.trustedTools)) {
+			resetBlockStreak();
 			stats.fastPath++;
 			recordToolAudit({
 				timestamp: Date.now(),
@@ -3790,7 +3806,7 @@ export default function (pi: ExtensionAPI) {
 		// Use one ranking for both the learned-block check and the classifier. A
 		// sibling call may have populated the embedding cache since the prescore.
 		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input, queryEmbedding);
-		const shortcut: ShortcutDecision = decideFromPrecedents(ranked);
+		const shortcut: ShortcutDecision = decideFromPrecedents(ranked, { toolName, summary, cwd: resolve(currentCwd) });
 		const learnedPrecedents = serializeRelevantPrecedents(ranked);
 		const usable = cached && speculative && prescoreCache.get(event.toolCallId) === cached &&
 			cached.intentUsed === activeIntent && cached.turnGrant === getGrant() &&
@@ -3862,8 +3878,15 @@ export default function (pi: ExtensionAPI) {
 		}
 		const scopeOnly = evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || writeConflictsWithReference());
 		if (scopeOnly) evalResult.effectiveVerdict = "ask";
+		// With the intent still in flight, a low-risk score alone is not evidence that the user wants a write.
+		const needsWriteAuthorization = evalResult.effectiveVerdict === "allow" && writeTool && builtinFileTool && pendingIntent !== null &&
+			!grantStillSafe() && (evalResult.userAuthorization === "unknown" || evalResult.userAuthorization === "low");
+		if (needsWriteAuthorization) {
+			evalResult.effectiveVerdict = "ask";
+			evalResult.triggers = [...evalResult.triggers, "write authorization unresolved while turn intent is pending"];
+		}
 		if (evalResult.effectiveVerdict === "allow") {
-			consecutiveBlocksThisRun = 0;
+			resetBlockStreak();
 			stats.allowed++;
 			recordToolAudit({
 				timestamp: Date.now(),
@@ -3899,7 +3922,7 @@ export default function (pi: ExtensionAPI) {
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
 				builtinFileTool, previousMissingFact, queryEmbedding, timings,
 			),
-			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
+			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !needsWriteAuthorization && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
@@ -3956,7 +3979,7 @@ export default function (pi: ExtensionAPI) {
 		});
 
 		if (finalVerdict === "allow") {
-			consecutiveBlocksThisRun = 0;
+			resetBlockStreak();
 			const clearedByStage3 = stage3?.verdict === "allow";
 			if (clearedByStage3) stats.stage3Cleared++;
 			else stats.stage2Cleared++;
@@ -3979,8 +4002,15 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
-		const makeBlockResult = (reason: string) => {
+		const makeBlockResult = (reason: string, userDeclined = false) => {
 			if (evalResult.fallback) reason = "Classifier unavailable: auto-mode could not assess this tool call.";
+			if (userDeclined) {
+				const binding = prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations);
+				if (!binding || binding !== lastUserDecline) resetBlockStreak();
+				lastUserDecline = binding;
+			} else if (lastUserDecline !== undefined) {
+				resetBlockStreak();
+			}
 			consecutiveBlocksThisRun++;
 			const tripBreaker = consecutiveBlocksThisRun >= CIRCUIT_BREAKER_LIMIT;
 			if (tripBreaker && ctx.hasUI) {
@@ -4087,11 +4117,12 @@ export default function (pi: ExtensionAPI) {
 				updateStatus(ctx);
 				return makeBlockResult(
 					`This action was rejected by the user after auto-mode flagged it as ${evalResult.riskLevel} risk (${formatCategoryLabel(evalResult.riskCategory)}, user_auth=${evalResult.userAuthorization}). ${REJECTION_INSTRUCTIONS}`,
+					true,
 				);
 			}
 
 			if (choice === "Allow & learn") learnAction("allow");
-			consecutiveBlocksThisRun = 0;
+			resetBlockStreak();
 			stats.allowed++;
 			recordToolAudit({
 				timestamp: Date.now(),
@@ -4161,7 +4192,7 @@ export default function (pi: ExtensionAPI) {
 
 		if (scopeChoiceApproved || choice === "Allow & learn" || choice === "Allow once") {
 			if (choice === "Allow & learn") learnAction("allow");
-			consecutiveBlocksThisRun = 0;
+			resetBlockStreak();
 			stats.allowed++;
 			recordToolAudit({
 				timestamp: Date.now(),
@@ -4199,6 +4230,7 @@ export default function (pi: ExtensionAPI) {
 		updateStatus(ctx);
 		return makeBlockResult(
 			`This action was declined by the user after auto-mode flagged it (risk=${evalResult.riskLevel}, user_auth=${evalResult.userAuthorization}, category=${evalResult.riskCategory}). ${REJECTION_INSTRUCTIONS}`,
+			true,
 		);
 	});
 

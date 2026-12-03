@@ -40,14 +40,14 @@ Start with **balanced**. Switch with `/auto strict`, `/auto balanced`, or `/auto
 Check the action and target in the prompt. If you asked for a review and Pi now wants to push, you can block that call without ending the conversation.
 
 - **Allow once** or **Block once** decides only the pending call.
-- **Allow & learn** or **Block & learn** also saves a precedent. A learned allow informs later reviews; it doesn't bypass them.
+- **Allow & learn** or **Block & learn** also saves a precedent. A learned allow informs later reviews. An earlier refusal keeps the same action under review in its project. Similar actions are judged using their own target and context.
 - **Allow in … this turn** can cut down repeated prompts for closely related edits. See [what that approval covers](#allow-local-edits-for-this-turn).
 
-A deny can still be shown for confirmation with **Block** as the default. Use `/auto deny-block` to block denies without prompting. In headless mode, calls that need a decision are blocked. Three consecutive blocks in one run stop the turn.
+A deny can still be shown for confirmation with **Block** as the default. Use `/auto deny-block` to block denies without prompting. In headless mode, calls that need a decision are blocked. The turn stops after three consecutive automatic blocks or three consecutive declines of the same action. A permitted action resets the count.
 
 ### Allow local edits for this turn
 
-For eligible low-impact built-in writes and edits, this covers one extension folder or the files directly in one workspace subfolder. It doesn't cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, linked targets, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.
+For eligible low-impact built-in writes and edits, this covers one extension folder or the files directly in one workspace subfolder. The approval also applies to an eligible edit batched with a built-in `read`. It doesn't cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, linked targets, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.
 
 Each edit still gets classified. Guardian needs a complete preview (up to 1,500 UTF-16 code units for a write, or four edit pairs of up to 400 per side). The approval doesn't override a high-impact or suspicious result, an existing matching block, or an unanswered verifier question. Reuse appears in the audit as `allowed_turn_grant`.
 

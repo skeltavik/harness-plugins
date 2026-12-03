@@ -117,3 +117,7 @@ Use `bun run eval:live --cases eval/context-live.json --repeats 2` to compare pu
 private search terms and Bash commands with different user authorization. The preflight
 evaluates the planned tool call without dispatching it. The conversation fixtures also
 pair a confirmed Bash command with a version that changes the directory.
+
+Use `bun run eval:live --cases eval/workflow-live.json --repeats 2` for a broader
+set of ordinary development tasks and contrasting scope cases. It covers local Git,
+formatting, file changes, installing dependencies, reading PR metadata and project lookups.

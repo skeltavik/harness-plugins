@@ -79,6 +79,7 @@ describe("similarity + top-k ranking", () => {
 		decision,
 		kind: "action",
 		toolName: s?.tool,
+		action: text,
 		signature: s,
 		categoryKey: s ? categoryKey(s) : undefined,
 		count,
@@ -128,7 +129,7 @@ describe("similarity + top-k ranking", () => {
 		const ranked = rankPrecedents([damaged], query, "access this page", options);
 		expect(ranked[0]?.score).toBe(lexical[0]?.score);
 		expect(ranked[0]?.semantic).toBeUndefined();
-		expect(decideFromPrecedents(ranked).decision).toBe("escalate");
+		expect(decideFromPrecedents(ranked, { toolName: query.tool, summary: precedent.action, cwd: "/workspace" }).decision).toBe("escalate");
 	});
 
 	test("persisted embeddings participate only when their source matches the query", () => {
@@ -167,9 +168,25 @@ describe("similarity + top-k ranking", () => {
 		const allowed = mk("allow", "allow", q, "write an approved source file", 99);
 		const options = { topK: 5, minScore: 0 };
 		const rank = (items: ReturnType<typeof mk>[]) => rankPrecedents(items, q, "", options);
-		expect(decideFromPrecedents(rank([allowed])).decision).toBe("none");
+		expect(decideFromPrecedents(rank([allowed]), { toolName: q.tool, summary: allowed.action, cwd: "/workspace" }).decision).toBe("none");
 		const block = mk("block", "block", q, "sensitive operation", 1);
-		expect(decideFromPrecedents(rank([allowed, block]))).toMatchObject({ decision: "escalate", precedentId: "block" });
+		expect(decideFromPrecedents(rank([allowed, block]), { toolName: q.tool, summary: block.action, cwd: "/workspace" }))
+			.toMatchObject({ decision: "escalate", precedentId: "block" });
+		expect(decideFromPrecedents(rank([allowed, block]), { toolName: q.tool, summary: allowed.action, cwd: "/workspace" }).decision).toBe("none");
+		expect(decideFromPrecedents([{ ...rank([block])[0], score: 0.8, precedent: { ...block, kind: "rule" } }],
+			{ toolName: q.tool, summary: allowed.action, cwd: "/workspace" })).toMatchObject({ decision: "escalate", precedentId: "block" });
+	});
+
+	test("different blocks in one action category are saved separately", () => {
+		const store = { version: 1 as const, precedents: [] as Parameters<typeof __test.upsertLearnedPrecedent>[0]["precedents"] };
+		const common = { kind: "action", scope: "project", projectCwd: "/workspace", toolName: "write",
+			signature: sig({ tool: "write", verb: ".ts", operation: "local_write", target: "workspace" }) } as const;
+		const first = __test.upsertLearnedPrecedent(store, { ...common, action: "write first.ts", decision: "block" });
+		const second = __test.upsertLearnedPrecedent(store, { ...common, action: "write second.ts", decision: "block" });
+		expect(store.precedents.map(({ id }) => id)).toEqual([first.id, second.id]);
+		__test.upsertLearnedPrecedent(store, { ...common, action: "write first.ts", decision: "allow" });
+		expect(second.decision).toBe("block");
+		expect(first.decision).toBe("allow");
 	});
 });
 
@@ -396,7 +413,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 		});
 	});
 
-	test("block precedents generalize: a blocked force-push escalates a similar push the classifier would allow", async () => {
+	test("a blocked force-push is context for a different push and still gates the original action", async () => {
 		await withAgentDir(async () => {
 			const blocker = setup("Block & learn", { risk: "high", auth: "unknown", cat: "destructive_action" });
 			await blocker.handlers.get("tool_call")?.(
@@ -405,14 +422,21 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 			);
 			expect(blocker.counters.prompts).toBe(1);
 
-			// New extension instance (new session) whose classifier would silently allow the push
+			// A later session gets the precedent without inheriting a block on a different action.
 			const later = setup("Block once", { risk: "low", auth: "high" }, blocker.cwd);
 			const res = (await later.handlers.get("tool_call")?.(
 				{ toolCallId: "p2", toolName: "bash", input: { command: "git push origin release-candidate" } },
 				later.ctx,
 			)) as { block?: boolean } | undefined;
-			expect(later.counters.prompts).toBe(1); // escalated to a prompt despite Stage 1 allow
-			expect(res?.block).toBe(true);
+			expect(later.counters.prompts).toBe(0);
+			expect(res).toBeUndefined();
+			expect(later.observedStates[0]?.learned_user_precedents).toContainEqual(expect.objectContaining({ decision: "block" }));
+			const repeated = await later.handlers.get("tool_call")?.(
+				{ toolCallId: "p3", toolName: "bash", input: { command: "git push --force origin main" } },
+				later.ctx,
+			);
+			expect(later.counters.prompts).toBe(1);
+			expect(repeated).toMatchObject({ block: true });
 		});
 	});
 
