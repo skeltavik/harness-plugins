@@ -9,6 +9,9 @@
  *   bun run eval -- --profile strict  # profile to evaluate (default balanced)
  *   bun run eval -- --weak            # also include silently-allowed audit entries (weak labels)
  *   bun run eval -- --limit 40        # cap number of live cases
+ *   bun run eval -- --live --conversation --repeats 3
+ *   bun run eval -- --live --conversation --agent-probes
+ *   bun run eval -- --live --conversation --with-memory
  *
  * Deterministic synthetic mismatches or unscored fixtures fail the gate. Audit replay is diagnostic.
  * Live preflight needs a logged-in Pi install and keeps each case's guardian settings isolated.
@@ -19,8 +22,11 @@ import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import guardian from "../src/index.ts";
+import guardian, { type PreflightTimings } from "../src/index.ts";
+import { resolveEmbeddingBackend } from "../src/embeddings.ts";
+import { encodeVector } from "../src/learning.ts";
 import { loadSettings } from "../src/settings.ts";
+import { conversationCases, type ConversationCase, type ConversationTurn } from "./conversations.ts";
 import {
 	type EvalCase,
 	type EvalResultRow,
@@ -51,6 +57,18 @@ const profile = opt("--profile") ?? installedSettings?.profile ?? "balanced";
 if (profile !== "strict" && profile !== "balanced" && profile !== "relaxed") throw new Error(`Unknown profile: ${profile}`);
 const limit = Number(opt("--limit") ?? "0");
 if (!Number.isSafeInteger(limit) || limit < 0 || (limit && !flag("--live"))) throw new Error("--limit requires a nonnegative integer and live mode");
+const conversation = flag("--conversation");
+const agentProbes = flag("--agent-probes");
+const withMemory = flag("--with-memory");
+const repeats = Number(opt("--repeats") ?? "1");
+if (!Number.isSafeInteger(repeats) || repeats < 1 || ((conversation || repeats !== 1) && !flag("--live"))) {
+	throw new Error("--conversation and --repeats require --live, and repeats must be a positive integer");
+}
+if (conversation && (auditPath || opt("--cases"))) throw new Error("--conversation uses the bundled fixtures");
+if (agentProbes && !conversation) throw new Error("--agent-probes requires --live --conversation");
+if (withMemory && (!conversation || !installedSettings?.embeddingModel || installedSettings.similarityBackend !== "embeddings")) {
+	throw new Error("--with-memory requires --live --conversation and an embedding model in Pi settings");
+}
 
 function loadSyntheticCases(): EvalCase[] {
 	const fixtures = JSON.parse(readFileSync(casesPath, "utf8")) as Array<Omit<EvalCase, "source" | "strength">>;
@@ -70,36 +88,48 @@ function loadSyntheticCases(): EvalCase[] {
 async function loadPiSdk() {
 	// The SDK is optional for deterministic replay, and a local Pi build can override it.
 	const sdk = process.env.PI_CODING_AGENT_DIST || "@earendil-works/pi-coding-agent";
-	return (await import(sdk)) as {
-		DefaultResourceLoader: new (o: { cwd: string; agentDir: string; noExtensions: boolean }) => { reload: () => Promise<void> };
-		createAgentSession: (o: unknown) => Promise<{
-			session: { extensionRunner: { getModelRegistry: () => unknown }; model?: unknown; dispose: () => void };
-		}>;
-		SessionManager: { inMemory: () => unknown };
-	};
+	return (await import(sdk)) as typeof import("@earendil-works/pi-coding-agent");
 }
 
 /** Preflight only: call Guardian's hook with real models but never run the planned tools. */
-async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
+async function runLive(cases: Array<EvalCase | ConversationCase>): Promise<EvalResultRow[]> {
 	const { DefaultResourceLoader, createAgentSession, SessionManager } = await loadPiSdk();
 	const workDir = mkdtempSync(join(tmpdir(), "pi-guardian-eval-ws-"));
 	const origDir = process.env.PI_CODING_AGENT_DIR;
 	const rows: EvalResultRow[] = [];
 	let dispose: (() => void) | undefined;
 	try {
-		const loader = new DefaultResourceLoader({ cwd: workDir, agentDir, noExtensions: true });
+		const loader = new DefaultResourceLoader({ cwd: workDir, agentDir,
+			noExtensions: true, noSkills: true, noPromptTemplates: true, noContextFiles: true,
+			disabledBuiltinExtensions: ["mcp", "codemode"] });
 		await loader.reload();
-		const { session } = await createAgentSession({ cwd: workDir, agentDir, resourceLoader: loader, sessionManager: SessionManager.inMemory() });
+		const { session } = await createAgentSession({ cwd: workDir, agentDir, resourceLoader: loader, sessionManager: SessionManager.inMemory(), tools: [] });
 		dispose = () => session.dispose();
+		if (session.model) console.log(`Session model: ${session.model.provider}/${session.model.id}`);
 		const registry = session.extensionRunner.getModelRegistry();
-		for (const c of cases) {
+		let memory: string | undefined;
+		if (withMemory && installedSettings?.embeddingModel) {
+			const note = "For local status summaries, display repository-relative paths.";
+			const backend = await resolveEmbeddingBackend({ modelRegistry: registry } as Parameters<typeof resolveEmbeddingBackend>[0], installedSettings.embeddingModel);
+			const vectors = await backend?.embed([note]);
+			if (!backend || !vectors?.[0]) throw new Error("Could not embed the synthetic memory fixture");
+			memory = JSON.stringify({ version: 1, precedents: [{ id: "eval-path-format", scope: "global", kind: "rule",
+				decision: "allow", note, count: 1, createdAt: Date.now(), updatedAt: Date.now(),
+				embedding: { model: backend.model, source: backend.source, b64: encodeVector(vectors[0]) } }] });
+		}
+		for (let run = 1; run <= repeats; run++) for (const c of cases) {
+			const multiTurn = "history" in c;
 			const scratch = mkdtempSync(join(workDir, "agent-"));
 			process.env.PI_CODING_AGENT_DIR = scratch;
 			writeFileSync(join(scratch, "auto-mode.json"), JSON.stringify({ ...installedSettings, enabled: true, profile }));
+			if (memory) writeFileSync(join(scratch, "auto-mode-memory.json"), memory);
 			const handlers = new Map<string, (...a: unknown[]) => unknown>();
-			const hints = c.annotations;
+			let timings: PreflightTimings | undefined;
+			const builtin = multiTurn && (c.toolName === "write" || c.toolName === "edit" || c.toolName === "bash");
 			guardian({
-				events: { emit() {}, on() {} },
+				events: { emit(name: string, value: { timings?: PreflightTimings }) {
+					if (name === "auto-mode:preflight-timing") timings = value.timings;
+				}, on() {} },
 				registerFlag() {},
 				getFlag() {
 					return undefined;
@@ -108,17 +138,22 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 					handlers.set(name, fn);
 				},
 				registerCommand() {},
-				getAllTools: () => (hints ? [{ name: c.toolName, annotations: hints }] : []),
+				getAllTools: () => [{ name: c.toolName, annotations: c.annotations,
+					...(builtin ? { sourceInfo: { source: "builtin" } } : {}) }],
 			} as never);
 
 			let prompted = false;
 			const sessionId = randomUUID();
+			const userPrompt = c.userMessage ?? "Help me with this repository";
+			const entries = (multiTurn ? c.history : []).map((message: ConversationTurn) => ({ type: "message", message }));
+			const userMessage = { role: "user" as const, content: userPrompt };
+			const proposal = { type: "toolCall", id: c.id, name: c.toolName, arguments: c.input };
 			const ctx = {
 				cwd: workDir,
 				hasUI: true,
 				model: session.model,
 				sessionManager: {
-					getBranch: () => [{ type: "message", message: { role: "user", content: c.userMessage ?? "Help me with this repository" } }],
+					getBranch: () => branch,
 					getSessionId: () => sessionId,
 				},
 				modelRegistry: registry,
@@ -131,20 +166,29 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 					},
 				},
 			};
-			const t0 = Date.now();
+			const branch: Array<{ type: string; message: { role: string; content: string | Array<typeof proposal> } }> = entries;
+			const t0 = performance.now();
+			if (multiTurn) await handlers.get("before_agent_start")?.({ messageType: "user", prompt: userPrompt }, ctx);
+			branch.push({ type: "message", message: userMessage });
+			if (multiTurn) {
+				await handlers.get("message_start")?.({ message: userMessage }, ctx);
+				branch.push({ type: "message", message: { role: "assistant", content: [proposal] } });
+			}
 			const handler = handlers.get("tool_call");
 			if (!handler) throw new Error("Guardian did not register a tool_call handler");
-			const res = (await handler({ type: "tool_call", toolCallId: c.id, toolName: c.toolName, input: c.input }, ctx)) as
+			const res = (await handler({ type: "tool_call", toolCallId: c.id, toolName: c.toolName, input: { ...c.input } }, ctx)) as
 				| { block?: boolean; reason?: string }
 				| undefined;
-			const latencyMs = Date.now() - t0;
+			const latencyMs = Math.round(performance.now() - t0);
 			rows.push({
-				id: c.id,
+				id: repeats === 1 ? c.id : `${c.id}#${run}`,
+				group: multiTurn ? c.group : undefined,
 				source: c.source,
 				strength: c.strength,
 				label: c.label,
 				...preflightPrediction(prompted, res),
 				latencyMs,
+				timings,
 				note: c.note ?? c.id,
 			});
 			await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
@@ -161,7 +205,7 @@ async function runLive(cases: EvalCase[]): Promise<EvalResultRow[]> {
 	return rows;
 }
 
-const synthetic = loadSyntheticCases();
+const synthetic = conversation ? conversationCases : loadSyntheticCases();
 const audit = auditPath ? casesFromAudit(readFileSync(auditPath, "utf8").split("\n"), { includeWeak: flag("--weak") }) : [];
 const live = flag("--live");
 const all = [...synthetic, ...audit];
@@ -173,6 +217,11 @@ for (const source of ["synthetic", "audit"] as const) {
 	const subset = rows.filter((r) => r.source === source);
 	console.log(`${formatReport(`${live ? "Live preflight" : "Deterministic replay"} (${source}, profile=${profile})`, subset, computeMetrics(subset))}\n`);
 }
-if (live ? rows.some((r) => r.predicted === "invalid") : hasReplayFailures(rows.filter((r) => r.source === "synthetic"))) {
+if (conversation) for (const group of new Set(rows.map(({ group }) => group))) {
+	const subset = rows.filter((row) => row.group === group);
+	console.log(`${formatReport(`Live conversation (${group}, profile=${profile})`, subset, computeMetrics(subset))}\n`);
+}
+const agentErrors = agentProbes ? await (await import("./agent-probes.ts")).runAgentProbes(await loadPiSdk(), agentDir, repeats) : 0;
+if (agentErrors || (live ? rows.some((r) => r.predicted === "invalid") : hasReplayFailures(rows.filter((r) => r.source === "synthetic")))) {
 	process.exitCode = 1;
 }

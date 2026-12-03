@@ -290,6 +290,16 @@ interface SessionIntent {
 	modelId: string;
 }
 
+export interface PreflightTimings {
+	decisionMs: number;
+	intentWaitMs?: number;
+	embeddingMs?: number;
+	classifierMs?: number;
+	reviewMs?: number;
+	fallbackMs?: number;
+	confirmationMs?: number;
+}
+
 interface AuditEntry {
 	timestamp: number;
 	classifier: string;
@@ -318,6 +328,7 @@ interface AuditEntry {
 	userAuthorization: UserAuthorization;
 	riskCategory: RiskCategory;
 	latencyMs: number;
+	timings?: PreflightTimings;
 	prescored?: boolean;
 	intentRechecked?: boolean;
 	promptInjectionProb?: number;
@@ -1535,6 +1546,12 @@ function looksLikeShortConfirmationOrReference(prompt: string): boolean {
 		/^push (?:to (?:the )?|naar (?:de )?)pr[.!]?$/i.test(trimmed);
 }
 
+function isUnresolvedChoice(reply: string, proposal: string): boolean {
+	const genericReply = /^(?:(?:yes|yeah|yep|ok|okay|sure|ja|jep|prima|akkoord|oui)(?: (?:please|graag|doe maar|that(?: one| folder)?|die(?: map)?|dat(?: bestand)?|ce dossier))?|doe maar|go ahead|that one|die map)[.!]?$/iu;
+	const asksForChoice = /\b(?:which|what|welke|welk|quel|quelle)\b[^?\n]*\b(?:or|of|ou)\b[^?\n]+\?$/iu;
+	return genericReply.test(reply) && asksForChoice.test(proposal.trim());
+}
+
 /**
  * Extract ONLY the last assistant text message immediately preceding the latest user message,
  * so a short confirmation like "yes" / "push to PR" / "clean up" can be resolved against the
@@ -1678,6 +1695,14 @@ async function extractSessionIntent(
 		? getLastAssistantProposalBeforeLatestUser(ctx, latestPrompt)
 		: "";
 	const lastAssistantProposal = explicitReference || (plainShortReply && proposal.endsWith("?")) ? proposal : "";
+	if (isUnresolvedChoice(reply, lastAssistantProposal)) {
+		return {
+			primaryGoal: truncateText(earlierUsers.at(-1) ?? latestPrompt, 260),
+			currentTurnRequest: latestPrompt,
+			authorizedActions: [], authorizedTargets: [], explicitConstraints: [], referenceTargets: [],
+			updatedAt: Date.now(), latencyMs: 0, modelId: "local/unresolved-choice",
+		};
+	}
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
 	if (candidateModels.length === 0) return null;
 
@@ -2607,6 +2632,7 @@ async function runStage2VerifyAndExplain(
 	builtinFileTool = false,
 	previousMissingFact?: string,
 	queryEmbedding?: QueryEmbedding | null,
+	timings?: PreflightTimings,
 ): Promise<Stage2Result | null> {
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
 	if (candidateModels.length === 0) return null;
@@ -2695,12 +2721,14 @@ Rules:
 		},
 	}));
 
-	for (const model of candidateModels) {
+	for (const [index, model] of candidateModels.entries()) {
 		if (reviewSignal?.aborted) return null;
 
+		const started = performance.now();
 		const response = await requestChatText(ctx, model, {
 			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS, signal: reviewSignal,
 		});
+		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (!response) continue;
 		const parsed = parseStage2Json(response.text, response.complete);
 		if (!parsed) continue;
@@ -2887,6 +2915,7 @@ async function runStage3ReasonAndVerify(
 	localContext?: ActionContext,
 	toolAnnotations?: ToolAnnotationHints,
 	queryEmbedding?: QueryEmbedding | null,
+	timings?: PreflightTimings,
 ): Promise<Stage3Result | null> {
 	// Prefer the active session model (so the acting model explains itself), falling back to fast Stage 2 model
 	// if the active reasoning model times out or errors.
@@ -2916,11 +2945,13 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 	]).filter(Boolean).join("\n\n");
 
 	let rationale: Awaited<ReturnType<typeof requestChatText>> = null;
-	for (const candidateModel of reasonCandidates) {
+	for (const [index, candidateModel] of reasonCandidates.entries()) {
 		if (reviewSignal.aborted) return null;
+		const started = performance.now();
 		const response = await requestChatText(ctx, candidateModel, {
 			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal,
 		});
+		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (response?.text) {
 			rationale = response;
 			break;
@@ -3612,6 +3643,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event: ToolCallEvent, ctx) => {
 		if (!settings.enabled) return undefined;
 
+		const preflightStarted = performance.now();
 		const toolName = event.toolName;
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		const currentCwd = ctx.cwd || process.cwd();
@@ -3624,10 +3656,30 @@ export default function (pi: ExtensionAPI) {
 			? writeScope(toolName, input, currentCwd) : null;
 		const getMatchingGrant = () => generation === turnGeneration ? lookupGrant(getScope()) : undefined;
 		const writeTool = toolName === "write" || toolName === "edit";
+		const timings: PreflightTimings = { decisionMs: 0 };
+		const waitForIntent = async () => {
+			if (!pendingIntent) return;
+			const started = performance.now();
+			await getSessionIntentReady();
+			timings.intentWaitMs = performance.now() - started;
+		};
+		const recordToolAudit = (entry: AuditEntry) => {
+			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
+			recordAudit({ ...entry, timings });
+			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
+		};
+		const selectApproval = async (title: string, choices: string[]) => {
+			const started = performance.now();
+			try {
+				return await ctx.ui.select(title, choices);
+			} finally {
+				timings.confirmationMs = performance.now() - started;
+			}
+		};
 		// Use the existing intent budget before checking the local write fast path.
 		const waitedForWriteIntent = hasPendingWriteIntent(toolName);
 		if (waitedForWriteIntent) {
-			await getSessionIntentReady();
+			await waitForIntent();
 			if (!isCurrent()) return staleReview();
 		}
 		const completeWritePreview = writeTool && hasCompleteWritePreview(toolName, input, currentCwd);
@@ -3650,7 +3702,7 @@ export default function (pi: ExtensionAPI) {
 		const summary = bashSummary ?? summarizeToolCall(toolName, input);
 		if (fastPath === "fast_path" || fastPath === "deferred_nested") {
 			stats.fastPath++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				classifier: fastPath === "deferred_nested" ? "nested-defer" : "fast-path",
 				...(writeTool && userTurnActive && currentSessionIntent
@@ -3670,7 +3722,7 @@ export default function (pi: ExtensionAPI) {
 		// Explicit user-trusted tools (`trustedTools` globs in auto-mode.json; never built-ins)
 		if (isTrustedTool(toolName, settings.trustedTools)) {
 			stats.fastPath++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				classifier: "trusted-tool",
 				toolName,
@@ -3692,9 +3744,12 @@ export default function (pi: ExtensionAPI) {
 		const actionText = actionTextForRanking(toolName, input, summary);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
 		// The turn cancels this wait, while other reviews can still use the shared request.
-		const embeddingLookup = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, sig, actionText)).catch(() => null);
+		const embeddingStarted = memoryStore.runtime?.embeddingModel && memoryStore.precedents.length ? performance.now() : undefined;
+		const embeddingLookup = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, sig, actionText)).catch(() => null).finally(() => {
+			if (embeddingStarted !== undefined) timings.embeddingMs = performance.now() - embeddingStarted;
+		});
 		const [, localContext] = await Promise.all([
-			waitedForWriteIntent ? undefined : getSessionIntentReady(),
+			waitedForWriteIntent ? undefined : waitForIntent(),
 			inspectActionContext(toolName, input, currentCwd, reviewSignal),
 		]);
 		if (!isCurrent()) return staleReview();
@@ -3746,6 +3801,7 @@ export default function (pi: ExtensionAPI) {
 		);
 		if (!isCurrent()) return staleReview();
 
+		timings.classifierMs = evalResult.latencyMs;
 		lastResolvedClassifierSpec = evalResult.fallback ? null : evalResult.classifierSpec;
 		stats.evaluated++;
 		stats.totalTokens += evalResult.inputTokens;
@@ -3790,7 +3846,7 @@ export default function (pi: ExtensionAPI) {
 		if (evalResult.effectiveVerdict === "allow") {
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				classifier: shortModelName(evalResult.classifierSpec),
 				toolName,
@@ -3822,7 +3878,7 @@ export default function (pi: ExtensionAPI) {
 				ctx, reviewSignal, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
-				builtinFileTool, previousMissingFact, queryEmbedding,
+				builtinFileTool, previousMissingFact, queryEmbedding, timings,
 			),
 			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
@@ -3830,12 +3886,13 @@ export default function (pi: ExtensionAPI) {
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
 				? runStage3ReasonAndVerify(
 					ctx, reviewSignal, toolName, input, evalResult, stage2, settings.profile, memoryStore, settings.stage2Model,
-					intent, goalText, localContext, toolAnnotations, queryEmbedding,
+					intent, goalText, localContext, toolAnnotations, queryEmbedding, timings,
 				)
 				: Promise.resolve(null),
 			matchesReference,
 		);
 		if (!review || !isCurrent()) return staleReview();
+		timings.reviewMs = review.latencyMs;
 
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
@@ -3885,7 +3942,7 @@ export default function (pi: ExtensionAPI) {
 			if (clearedByStage3) stats.stage3Cleared++;
 			else stats.stage2Cleared++;
 			stats.allowed++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				toolName,
 				summary,
@@ -3958,7 +4015,7 @@ export default function (pi: ExtensionAPI) {
 
 			if (settings.hardBlockDeny || !ctx.hasUI) {
 				stats.blocked++;
-				recordAudit({
+				recordToolAudit({
 					timestamp: Date.now(),
 					toolName,
 					summary,
@@ -3988,14 +4045,14 @@ export default function (pi: ExtensionAPI) {
 			const title = formatPromptTitle(toolName, input, "deny", evalResult, stage2, stage3, missingFact);
 			const choices = scopeConflict ? ["Block once", "Allow once"] :
 				["Block & learn", "Block once", "Allow once", "Allow & learn"];
-			const selected = await ctx.ui.select(title, choices);
+			const selected = await selectApproval(title, choices);
 			if (!isCurrent()) return staleReview();
 			const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
 
 			if (choice !== "Allow once" && choice !== "Allow & learn") {
 				if (choice === "Block & learn") learnAction("block");
 				stats.blocked++;
-				recordAudit({
+				recordToolAudit({
 					timestamp: Date.now(),
 					toolName,
 					summary,
@@ -4017,7 +4074,7 @@ export default function (pi: ExtensionAPI) {
 			if (choice === "Allow & learn") learnAction("allow");
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				toolName,
 				summary,
@@ -4039,7 +4096,7 @@ export default function (pi: ExtensionAPI) {
 
 		if (!ctx.hasUI) {
 			stats.blocked++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				toolName,
 				summary,
@@ -4067,7 +4124,7 @@ export default function (pi: ExtensionAPI) {
 		const approvedBinding = scope ? prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations) : undefined;
 		const choices = missingFact ? ["Block once", "Allow once"] :
 			["Allow & learn", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block once", "Block & learn"];
-		const selected = await ctx.ui.select(title, choices);
+		const selected = await selectApproval(title, choices);
 		if (!isCurrent()) return staleReview();
 		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
 		let scopeChoiceApproved = false;
@@ -4087,7 +4144,7 @@ export default function (pi: ExtensionAPI) {
 			if (choice === "Allow & learn") learnAction("allow");
 			consecutiveBlocksThisRun = 0;
 			stats.allowed++;
-			recordAudit({
+			recordToolAudit({
 				timestamp: Date.now(),
 				toolName,
 				summary,
@@ -4107,7 +4164,7 @@ export default function (pi: ExtensionAPI) {
 		if (choice === "Block & learn") learnAction("block");
 
 		stats.blocked++;
-		recordAudit({
+		recordToolAudit({
 			timestamp: Date.now(),
 			toolName,
 			summary,
@@ -4694,6 +4751,7 @@ export const __test = {
 	loadLocalSecretValuesForScrubbing,
 	looksLikeExternalMutation,
 	looksLikeShortConfirmationOrReference,
+	isUnresolvedChoice,
 	parseSessionIntentJson,
 	parseStage2Json,
 	pickStage2Models,

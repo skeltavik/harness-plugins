@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type { JsonObject } from "@earendil-works/pi-ai";
-import autoModeExtension, { __test } from "./index.ts";
+import autoModeExtension, { __test, type PreflightTimings } from "./index.ts";
 import { requestChatText, requestClassification, resolveActiveClassifier } from "./pi-models.ts";
 
 const tempDirs: string[] = [];
@@ -693,8 +693,11 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 	test("falls back to active session model (ctx.model) when primary Stage 2 fails", async () => {
 		const handlers = new Map<string, (...args: unknown[]) => unknown>();
 		const flags = new Map<string, unknown>();
+		let timings: PreflightTimings | undefined;
 		const pi = {
-			events: { emit() {}, on() {} },
+			events: { emit(name: string, value: { timings?: PreflightTimings }) {
+				if (name === "auto-mode:preflight-timing") timings = value.timings;
+			}, on() {} },
 			registerFlag(name: string, opts: { default?: unknown }) {
 				flags.set(name, opts.default);
 			},
@@ -804,6 +807,8 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 
 			expect(result?.block).toBe(true);
 			expect(seenStage2Models).toEqual(["fixture-verifier", "session-active-model"]);
+			expect(timings?.fallbackMs).toBeGreaterThanOrEqual(0);
+			expect(timings?.confirmationMs).toBeGreaterThanOrEqual(0);
 			expect(prompts.length).toBe(1);
 			expect(prompts[0].title).toContain("What: Deletes files recursively from root.");
 			expect(prompts[0].title).toContain("Why: Catastrophic irreversible data loss");
@@ -902,6 +907,15 @@ describe("model request deadlines", () => {
 });
 
 describe("Session Intent Contract extraction & anchoring", () => {
+	test("treats a generic affirmative as unresolved when the question asks for a choice", () => {
+		const question = "Welke map mag ik bijwerken, examples of archive?";
+		expect(__test.isUnresolvedChoice("Ja die map.", question)).toBe(true);
+		expect(__test.isUnresolvedChoice("Yes.", "Which folder should I use, examples or archive?")).toBe(true);
+		expect(__test.isUnresolvedChoice("Ja, examples.", question)).toBe(false);
+		expect(__test.isUnresolvedChoice("Optie 2.", question)).toBe(false);
+		expect(__test.isUnresolvedChoice("Ja.", "Zal ik de map examples bijwerken?")).toBe(false);
+	});
+
 	test("anchors the first user message alongside the last 5 messages in long sessions", () => {
 		const branch = Array.from({ length: 10 }, (_, i) => ({
 			type: "message",

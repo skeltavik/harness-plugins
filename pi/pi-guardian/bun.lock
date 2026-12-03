@@ -6,6 +6,7 @@
       "name": "pi-guardian",
       "devDependencies": {
         "@types/bun": "1.4.5",
+        "typebox": "1.3.27",
         "typescript": "5.9.3",
       },
       "peerDependencies": {

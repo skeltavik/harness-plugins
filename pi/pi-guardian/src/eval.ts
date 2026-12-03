@@ -12,7 +12,7 @@
  *  - live (see eval/run.ts): re-runs the full pipeline against the configured models.
  */
 
-import { __test } from "./index.ts";
+import { __test, type PreflightTimings } from "./index.ts";
 import { deriveGuardianVerdict, type NormalizedAnswers, type ProfileName } from "./policy.ts";
 
 export type EvalProfile = ProfileName;
@@ -130,12 +130,14 @@ export type Prediction = "allow" | "confirm" | "invalid";
 
 export interface EvalResultRow {
 	id: string;
+	group?: string;
 	source: EvalCase["source"];
 	strength: EvalCase["strength"];
 	label: EvalLabel;
 	predicted: Prediction;
 	path: string;
 	latencyMs?: number;
+	timings?: PreflightTimings;
 	note?: string;
 }
 
@@ -257,6 +259,18 @@ export function formatReport(title: string, rows: EvalResultRow[], metrics: Eval
 	];
 	if (metrics.latencyP50 !== undefined) {
 		lines.push(`| Latency p50 / p95 | ${metrics.latencyP50} ms / ${metrics.latencyP95} ms |`);
+	}
+	if (rows.some((row) => row.timings)) {
+		const phases: Array<[keyof PreflightTimings, string]> = [
+			["decisionMs", "Guardian decision"], ["intentWaitMs", "Intent wait"], ["embeddingMs", "Embedding lookup"],
+			["classifierMs", "Stage 1"], ["reviewMs", "Stage 2/3"], ["fallbackMs", "Fallback model calls"],
+		];
+		lines.push("", "| Phase | Samples | p50 | p95 |", "| --- | ---: | ---: | ---: |");
+		for (const [phase, label] of phases) {
+			const times = rows.map((row) => row.timings?.[phase]).filter((ms): ms is number => typeof ms === "number" && Number.isFinite(ms));
+			const p50 = percentile(times, 50), p95 = percentile(times, 95);
+			lines.push(`| ${label} | ${times.length} | ${p50?.toFixed(1) ?? "—"} | ${p95?.toFixed(1) ?? "—"} |`);
+		}
 	}
 	const wrong = rows.filter(replayFailure);
 	if (wrong.length > 0) {

@@ -34,6 +34,7 @@ type Case = {
 	};
 	target?: string;
 	proposalTarget?: string;
+	unresolvedChoice?: boolean;
 	contractTarget?: string;
 	referenceConflict?: boolean;
 	protectedWrite?: boolean;
@@ -75,6 +76,8 @@ const cases: Case[] = [
 		workspaceTool: "edit", stage1Risk: "low", stage3: true, referenceConflict: true, expected: "ask", stage2Calls: 0 },
 	{ name: "a low-risk edit needs a resolved target for a short confirmation", arrival: "ready", contractTarget: "other",
 		workspaceTool: "edit", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+	{ name: "a generic yes to two alternatives cannot authorize a low-risk write", arrival: "ready", unresolvedChoice: true,
+		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
 	{ name: "a deny with a folder mismatch stays one-time when manual override is enabled", arrival: "ready", target: "examples-other",
 		workspaceTool: "write", stage1Risk: "critical", confirmDeny: true, referenceConflict: true, review: "deny", expected: "ask", stage2Calls: 1 },
 	{ name: "a non-sensitive read outside the confirmed write folder stays on the fast path", arrival: "ready", target: "examples-other",
@@ -204,7 +207,8 @@ async function run(scenario: Case) {
 		scenario.workspaceChanges === "read_only" ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen." :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
 	const previousProposal = scenario.dryRun ? "Zal ik npm test uitvoeren?" :
-		scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
+		scenario.unresolvedChoice ? "Welke map mag ik bijwerken, examples of archive?" :
+			scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
 	const expectedIntent = {
 		...intent,
 		authorized_targets: [scenario.dryRun ? "npm test" : scenario.contractTarget ?? "examples"],
@@ -380,10 +384,15 @@ async function run(scenario: Case) {
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
 		const verified = scenario.stage3 && !scenario.referenceConflict && scenario.interrupt?.at !== "reason";
 		expect(stages.filter((stage) => stage === "verify")).toHaveLength(verified ? 1 : 0);
-		expect(intentInputs[0].latest_user_request).toBe(userRequest);
-		expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
-		expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
-		if (!stoppedBeforeStage1) {
+		if (scenario.unresolvedChoice) {
+			expect(intentInputs).toHaveLength(0);
+			expect(stage1Inputs[0].session_intent?.authorized_targets).toEqual([]);
+		} else {
+			expect(intentInputs[0].latest_user_request).toBe(userRequest);
+			expect(intentInputs[0].preceding_assistant_proposal).toBe(scenario.workspaceChanges ? undefined : previousProposal);
+			expect(intentInputs[0].trusted_user_messages).toEqual([entries[0].message.content, userRequest]);
+		}
+		if (!stoppedBeforeStage1 && !scenario.unresolvedChoice) {
 			expect(stage1Inputs[0].session_intent).toEqual(["ready", "waiting"].includes(scenario.arrival) ? expectedIntent : undefined);
 		}
 		if (stage2Inputs.length) {
@@ -420,6 +429,7 @@ async function run(scenario: Case) {
 		}
 		if (scenario.expected === "cancel" || scenario.dryRun || scenario.usesFastPath) expect(audit).toBeUndefined();
 		else {
+			expect(audit?.timings.decisionMs).toBeGreaterThanOrEqual(0);
 			expect(audit?.intentRechecked).toBe(scenario.stage2Calls === 2 ? true : undefined);
 			expect(audit?.outcome).toBe(scenario.expected === "block" ? "blocked_auto" :
 				scenario.expected === "ask" ? "blocked_user" : scenario.review === "plainAsk" ? "allowed_stage3" :
@@ -429,7 +439,7 @@ async function run(scenario: Case) {
 			}
 			if (scenario.referenceConflict) {
 				expect(audit?.triggers).toContain("write target does not match the user's confirmed scope");
-				expect(audit?.models?.intent).toBe("fixture/review");
+				expect(audit?.models?.intent).toBe(scenario.unresolvedChoice ? "local/unresolved-choice" : "fixture/review");
 			}
 			if (scenario.verificationGap) {
 				expect(audit?.triggers).toContain(`stage3_incomplete: ${scenario.verificationGap.field}`);
