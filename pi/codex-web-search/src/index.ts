@@ -120,6 +120,7 @@ export default function (pi: ExtensionAPI) {
     label: "Codex Web Search",
     description: "Search the public web via Codex and return source links and snippets. Only send a standalone public search query; never include private files, credentials, or conversation history.",
     promptSnippet: "Search the public web with Codex and cite source URLs.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: maxQueryLength }) }),
     async execute(_id, { query }, signal, _update, ctx) {
       const registry = ctx.modelRegistry;

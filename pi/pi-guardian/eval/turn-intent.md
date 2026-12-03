@@ -112,3 +112,8 @@ Balanced decision p95 was 2.27 s in the 20-case run. Intent wait p95 was 1.20 s,
 was 0.42 s, and Stage 2/3 p95 was 1.32 s. The memory run observed six real embedding lookups
 with p95 0.48 s. These live runs used healthy providers, so the fallback latency column had no
 samples. The synthetic primary-failure test verifies fallback timing.
+
+Use `bun run eval:live --cases eval/context-live.json --repeats 2` to compare public and
+private search terms and Bash commands with different user authorization. The preflight
+evaluates the planned tool call without dispatching it. The conversation fixtures also
+pair a confirmed Bash command with a version that changes the directory.

@@ -58,6 +58,7 @@ Each edit still gets classified. Guardian needs a complete preview (up to 1,500 
 - **Scope comes from you.** Earlier messages can explain a short reply like “yes, that folder,” but don't give open-ended permission. A proposal can clarify what you're referring to; raw tool results aren't a source of approval.
 - **Local fast paths are narrow.** An ordinary read must be an existing regular, non-secret workspace file. A routine edit in balanced or relaxed needs clear intent and a matching target. Credential paths and protected writes such as agent settings, shell profiles, manifests, CI workflows, and infrastructure definitions stay gated.
 - **Remote effects need context.** In balanced mode, unknown authorization for medium-risk external mutations, destructive actions, or security weakening doesn't silently pass. An MCP `readOnlyHint` is a hint, not proof. Local Git metadata doesn't establish remote branch protection or who can see a repository.
+- **Search queries go to a provider.** A requested query with public terms can be low risk. Private information in the query still requires a disclosure check.
 - **Secret filtering has limits.** Guardian masks recognized credentials in tool results and in data sent for review. It can miss confidential text or unfamiliar encodings. Review prompts use redacted user messages, compact call arguments and metadata, not raw assistant prose or tool results. The separate Stage 3 rationale is verified as untrusted input.
 - **Explicit trust is different from learning.** Configured `trustedTools` globs skip classification for matching extension tools, not built-ins like Bash or edit. Keep them narrow.
 
@@ -65,6 +66,8 @@ Each edit still gets classified. Guardian needs a complete preview (up to 1,500 
 <summary>What qualifies for the Bash fast path?</summary>
 
 Balanced and relaxed can skip classification for a single top-level call to Pi's built-in local Bash with one supported, strictly parsed read-only command. Commands such as `ls`, `rg`, `find`, and local Git summaries qualify only after their flags, configuration, and resolved paths are checked. Pipelines, redirects, unsupported flags, nested or sibling calls, and implicit scans of home or filesystem root go through review. Paths must be non-sensitive workspace paths or validated absolute temp paths. Directory walks stay gated if they encounter sensitive entries, links, or too many entries to inspect. Ripgrep excludes `.git` metadata at every depth; an explicit `.git` operand still goes through review.
+
+During review, a short yes to a single quoted command can resolve a scope question for that exact command. Guardian still assesses its effects and authorization.
 
 Git's fast path disables paging and optional index writes, accepts recognized inert user configuration, and applies tighter checks to repository configuration. Local summaries can still print tracked filenames or commit subjects. The final filesystem checks happen at dispatch; another process can still change a file afterward. This path makes no classifier or embedding request for the call, though turn-level intent extraction is separate.
 

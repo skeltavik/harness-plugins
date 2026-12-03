@@ -48,6 +48,8 @@ type Case = {
 	dialogChoice?: string;
 	interrupt?: { at: Stage; mode: "steer" | "clear" | "abort" };
 	stalledStage?: "stage1" | "stage2" | "reason" | "verify";
+	bashCommand?: string;
+	bashProposal?: string;
 	dryRun?: boolean;
 };
 
@@ -142,6 +144,8 @@ const cases: Case[] = [
 	{ name: "a clarification rejects an unoffered block-and-learn response", arrival: "ready",
 		review: "missing", dialogChoice: "Block & learn", expected: "ask", stage2Calls: 1 },
 	{ name: "a failed Stage 1 classifier cannot be bypassed by a late Stage 2 approval", arrival: "stage2", stage1Risk: "unavailable", noUI: true, expected: "block", stage2Calls: 2 },
+	{ name: "an unavailable classifier is identified in the confirmation title", arrival: "ready", stage1Risk: "unavailable",
+		review: "missing", expected: "ask", stage2Calls: 1 },
 	{ name: "headless review can clear a resolved clarification", arrival: "stage2", noUI: true, expected: "allow", stage2Calls: 2 },
 	{ name: "headless review blocks an unresolved clarification", arrival: "pending", noUI: true, expected: "block", stage2Calls: 1 },
 	{ name: "steering cancels a preflight waiting for intent", arrival: "pending", interrupt: { at: "waiting", mode: "steer" }, expected: "cancel", stage2Calls: 0 },
@@ -160,6 +164,13 @@ const cases: Case[] = [
 	{ name: "clearing intent aborts a stalled Stage 3 verifier", arrival: "ready", stalledStage: "verify",
 		stage3: true, review: "plainAsk", interrupt: { at: "verify", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "the dry-run command uses the same late-context review", arrival: "stage2", dryRun: true, expected: "allow", stage2Calls: 2 },
+	{ name: "balanced clears a high-scored Bash call when the confirmed command matches", arrival: "ready",
+		bashCommand: "npm --prefix examples test", review: "immediateAllow", expected: "allow", stage2Calls: 1 },
+	{ name: "a high-scored Bash call with a different target still requires clarification", arrival: "ready",
+		bashCommand: "npm --prefix archive test", review: "immediateAllow", expected: "ask", stage2Calls: 1 },
+	{ name: "an extracted Bash command prefix cannot replace the exact confirmed command", arrival: "ready",
+		bashCommand: "npm --prefix examples test", bashProposal: "npm --prefix examples test -- --runInBand", contractTarget: "npm --prefix examples test",
+		review: "immediateAllow", expected: "ask", stage2Calls: 1 },
 ];
 
 const message = (role: string, content: string) => ({ type: "message", message: { role, content } });
@@ -203,12 +214,13 @@ async function run(scenario: Case) {
 	const stage2Inputs: Evidence[] = [];
 	const prompts: Array<{ title: string; choices: string[] }> = [];
 	const notices: string[] = [];
-	const userRequest = scenario.dryRun ? "Ja, dat commando." :
+	const userRequest = scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
 		scenario.workspaceChanges === "read_only" ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen." :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
 	const previousProposal = scenario.dryRun ? "Zal ik npm test uitvoeren?" :
-		scenario.unresolvedChoice ? "Welke map mag ik bijwerken, examples of archive?" :
-			scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
+		scenario.bashCommand ? `Zal ik \`${scenario.bashProposal ?? "npm --prefix examples test"}\` uitvoeren?` :
+			scenario.unresolvedChoice ? "Welke map mag ik bijwerken, examples of archive?" :
+				scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
 	const expectedIntent = {
 		...intent,
 		authorized_targets: [scenario.dryRun ? "npm test" : scenario.contractTarget ?? "examples"],
@@ -343,8 +355,8 @@ async function run(scenario: Case) {
 		await call("before_agent_start", { messageType: "user", prompt: userRequest });
 		if (scenario.arrival === "ready") await setImmediate();
 		const toolCallId = "fixture-call";
-		const toolName = scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes");
-		const input = scenario.workspaceTool ? { path: join(target, "notes.md"),
+		const toolName = scenario.bashCommand ? "bash" : scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes");
+		const input = scenario.bashCommand ? { command: scenario.bashCommand } : scenario.workspaceTool ? { path: join(target, "notes.md"),
 			...(scenario.workspaceTool === "write" ? { content: "updated" } : {}),
 			...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
 		} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
@@ -410,6 +422,10 @@ async function run(scenario: Case) {
 		if (scenario.dryRun) expect(notices.at(-1)).toContain("Verdict: ALLOW");
 		if (scenario.expected === "ask") {
 			expect(prompts).toHaveLength(1);
+			if (scenario.stage1Risk === "unavailable") {
+				expect(prompts[0].title).toContain("(classifier unavailable)");
+				expect(prompts[0].title).not.toContain("(high)");
+			}
 			if (scenario.workspaceChanges === "read_only") {
 				expect(prompts[0].title).toContain("The current turn is read-only");
 				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
