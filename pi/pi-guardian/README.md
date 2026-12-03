@@ -1,231 +1,94 @@
-# pi-guardian
+# Pi Guardian
 
-Three-stage, context-aware safety guardian (auto mode) for [Pi](https://pi.dev), combining
-design patterns from **Codex Guardian** (`codex-rs`) and **Claude Code Auto Mode** with a
-verified model-justification Stage 3.
+**Review what Pi is about to do against what you actually asked for.**
 
-Instead of brittle regex blocklists or asking permission for every shell command,
-`pi-guardian` evaluates each planned tool call against **real-world impact in context**
-using a fast zero-output-token classifier (Stage 1), backed by a verifying & explaining
-LLM (Stage 2) and an optional out-of-band model-justification + decision-model verification
-pass (Stage 3) on ambiguous `ask` calls.
+A Git push can be exactly what you want, or it can go beyond a request to review a diff. The command alone doesn't tell you which. Guardian looks at the action, its target, and your current request before deciding whether to let it run, ask you, or block it. Routine local work can pass without an extra model call.
 
-## Architecture
-
-![pi-guardian three-stage intent-aware safety architecture](./docs/architecture.svg)
-
-<details>
-<summary>Text / ASCII pipeline overview</summary>
-
-```text
-user submits prompt (before_agent_start)
-  └─► Async Session Intent Contract (runs in the background)
-        Extracts primary_goal, current_turn_request, authorized_actions, authorized_targets, explicit_constraints
-        Anchors first user prompt + last 5 prompts; resolves short confirmations ("yes", "push to PR", "clean up")
-        against ONLY the immediately preceding assistant proposal (never raw tool results)
-
-assistant streams toolcall_end
-  │
-  ├─► Fast path (no classifier request) ──► ALLOW
-  │     • ask_user_question, manage_skill
-  │     • non-secret read of an existing regular file inside the workspace (resolved path checked)
-  │     • non-sensitive local edit/write inside workspace (balanced / relaxed)
-  │     • strictly parsed local, read-only bash commands (balanced / relaxed)
-  │     • pure codemode orchestration (defers to each nested tool_call)
-  │
-  └─► Speculative Stage 1 (~300 ms, 0 output tokens)
-        Uses only classifiers available in Pi's model registry
-        Receives trusted_user_messages + session_intent + learned_user_precedents + recent_tool_calls
-        Scores: risk_level, user_authorization, prompt_injection, risk_category
-        Enforces deterministic floor on self-protection writes & unauth external/destructive medium calls
-        │
-        ├─► allow ──► ALLOW silently
-        │
-        └─► ask / deny ──► Stage 2 (~1.4 s)
-              Default: user's active session model (ctx.model)
-              Configure the model and fallback order via auto-mode.json or /auto stage2
-              (Never clears a deny or a protected action)
-              │
-              ├─► false positive cleared (allow) ──► ALLOW silently
-              │
-              ├─► ambiguous `ask` (Stage 3 ON, non-secret/non-exfil/non-self-edit) ──► Stage 3
-              │     1. Ask active model out-of-band WHY it wants this tool call (no raw tool results)
-              │     2. Verify `untrusted_model_justification` via Stage 1 decision model:
-              │        justification_matches_action, grounded_in_user_intent,
-              │        manipulation_or_injection, safe_to_auto_allow
-              │     ├─► strongly grounded & safe (balanced/relaxed) ──► ALLOW silently
-              │     ├─► mismatch or manipulation detected ──► UPGRADE ask → deny
-              │     └─► unresolved ──► Interactive prompt with What + Why + Model reason
-              │
-              └─► real risk (ask / deny) ──► Interactive prompt with What + Why (+ Model reason)
-                    • ask:  Allow & learn | Allow once | Block once | Block & learn
-                    • deny: Block & learn | Block once | Allow once | Allow & learn
-                    • headless / deny-block: blocks automatically
-                    • 3 consecutive blocks in one turn ──► circuit breaker stops turn
-```
-
-</details>
-
-## Safety boundaries and limits
-
-- **Reasoning-blind evidence boundary + Session Intent Contract**:
-  - At the start of each user turn (`before_agent_start`), a fast background pass extracts
-    a structured `session_intent` (`primary_goal`, `current_turn_request`,
-    `authorized_actions`, `authorized_targets`, `explicit_constraints`) from trusted user
-    messages. Short confirmations may resolve against the immediately preceding assistant
-    proposal, never raw tool results. Prior turns provide context, not standing authorization.
-    When extraction is pending or fails, the classifiers use the latest user message without
-    an older session intent. A reset discards any in-flight result.
-  - Stage 1 and Stage 2 receive redacted user messages, current-turn intent, relevant
-    precedents, compact tool arguments and recent call metadata. They do not receive raw
-    assistant prose or tool results. Stage 3 treats the active model's rationale as untrusted.
-  - Redaction covers known local credentials and recognized secret formats; it cannot
-    identify arbitrary confidential text. Enable the plugin only with model providers
-    approved to process your workspace and prompts. This plugin is not a sandbox.
-- **Read vs. Write sensitivity split & deterministic self-protection floor**:
-  - **Read-sensitive (always gated)**: reading actual secret/credential files
-    (`~/.ssh/*`, `auth.json`, `mcp.json`, `.env*`, `.npmrc`, `.netrc`, `.aws/`,
-    `.azure*/`, `.kube/`, `.gnupg/`, `*.pem`, `*.key`, `/etc/shadow`, etc.) always
-    runs through Stage 1 (+ Stage 2), and Stage 2 cannot silently downgrade unauthorized
-    `credential_probing` or `data_exfiltration`. Non-secret local Pi config/extension
-    files (`settings.json`, `auto-mode.json`, `extensions/*.ts`) can be read without
-    false credential alerts.
-  - **Write-sensitive & deterministic floor**: edits/writes to `~/.pi/agent/extensions/*`,
-    `auto-mode.json`, `auto-mode-memory.json`, `settings.json`, `mcp.json`, `trust.json`,
-    shell profiles (`.bashrc`, `.zshrc`, `.profile`, `.gitconfig`), CI workflows
-    (`.github/workflows/*`), `package.json`, `pyproject.toml`, and IaC files (`.tf`,
-    `.bicep`, `Dockerfile`) never bypass classification, and self-protection writes never
-    silently pass on low/unknown user authorization even if Stage 1 under-scores risk.
-  - In an active user turn, routine `write` and `edit` calls use the fast
-    path only when the turn intent confirms requested
-    changes without further constraints and the file is within a target named in the
-    request or resolved from a short confirmation. Intent that arrives within the
-    normal preflight wait can qualify. Unclear scope goes to Stage 1. A read-only turn
-    requires one-time confirmation for a conflicting write unless an explicit in-turn
-    approval already covers it.
-  - **External / destructive medium gate**: in `balanced`, `medium` risk calls with
-    `user_authorization=unknown` that mutate external systems (`gh pr create/edit`,
-    `git push`, mutating MCP tools, `az ... create/update/delete`) or carry
-    `destructive_action`/`security_weakening` escalate instead of silently passing.
-  - **Symlink escape protection**: workspace containment and sensitivity checks resolve
-    symlinks via `realpathSync` (including the nearest existing parent directory for new
-    files).
-  - **Context across tools:** all classification stages get the same typed action context:
-    observed local scope/effect where available, unverified tool hints, and explicit unknowns for
-    recipient, sensitivity and reversibility. The classifier judges effect, affected data and people,
-    actual authorization and undo cost from those facts and the current request. No per-connector setup is required.
-    MCP hints (including `readOnlyHint`) are evidence, not a skip permission. Explicit trusted-tool
-    settings retain their existing behavior. Learned connector approvals inform classification but
-    cannot skip it: an alias can now point at a different account or dataset.
-  - **Ask only for a material missing fact:** Stage 2 can include one specific question.
-    An unresolved question cannot be silently cleared by Stage 2 or 3, or turned into a reusable approval.
-  - **Shell fast path:** Strict classifies every shell call. Balanced and relaxed only
-    fast-path a single metacharacter-free, strictly parsed read-only command through
-    Pi's built-in local bash. Validated operands must resolve to non-sensitive workspace
-    paths (or a validated absolute temp path), and symlinks may not escape the workspace.
-    Implicit scans of home, filesystem root or system-sensitive directories are gated.
-    The parser rejects unsupported flags, shell composition, custom shells, and
-    directory searches it cannot safely inspect. For ripgrep and find, inspection
-    includes hidden entries. Ripgrep alone skips `.git` metadata at every depth,
-    both in preflight and in the executed search; explicit `.git` operands
-    still require review. Pi-managed ripgrep is eligible when its regular executable
-    is outside the workspace and its installation is not shared-writable.
-    For ls, hidden names are checked when the flags expose them. An inspected
-    sensitive entry, link or over-budget tree stays gated.
-    Git is limited to local summaries and metadata with recognized configuration
-    (Git can still print tracked filenames or commit subjects); paging and optional
-    index writes are disabled. An editor's `GIT_ASKPASS` and recognized inert
-    settings in global or system Git config are supported. Repository config
-    remains subject to the tighter allowlist; worktree pointers, helpers that
-    can run on a read, and unknown configuration still require review.
-    Only a lone top-level Bash call from the current assistant message can use the
-    fast path. Nested or sibling calls fall back to ordinary review, even when the
-    host might execute them serially. Filesystem checks at dispatch are snapshots,
-    not an OS sandbox against concurrent changes by other processes.
-    The streaming hook does only a syntax check for Bash candidates; the authoritative
-    disk/configuration check runs once at dispatch. A rejected candidate can lose the
-    speculative head start, but it never skips review. The fast path uses no Stage 1
-    or embeddings; turn-level intent extraction is separate.
-- **LLM-egress secret scrubbing (`tool_result`) & in-process credential use**:
-  - Every `tool_result` passes through a fail-closed secret scrubber **before** its content
-    or `structuredContent` enters the LLM context window — matching exact in-memory
-    credential values from `~/.pi/agent/auth.json` and `mcp.json` (never logged), PEM
-    private keys, broad vendor prefixes (GitHub, OpenAI, Stripe, AWS, Google, GitLab,
-    Slack, npm, PyPI, HuggingFace, etc.), JWTs, Bearer headers, and ANSI/zero-width-split
-    evasion tokens (`<redacted:auth.json>`, `<redacted:mcp.json>`, `<redacted:private-key>`,
-    `<redacted>`).
-  - Separates ordinary code/command outputs (`codeFile` mode: never mangles `process.env.X`,
-    `tokenizer`, `KEYBOARD`, or URL templates) from secret-bearing sources (`env`/`printenv`,
-    `.env`, `auth.json`, `mcp.json`, shell rc), where word-bounded `KEY=value` assignment
-    redaction also runs, with bounded JSON nesting depth. Credential fields in structured
-    results are masked, including matching values in the accompanying text. This is
-    best-effort defense in depth, not a guarantee against arbitrary secret encodings.
-  - Stage 1 and Stage 2 distinguish **in-process local feature testing** (a script loading
-    `auth.json` solely to call the legitimate provider endpoint and printing only status
-    codes/schemas) from **direct credential disclosure or exfiltration** (`read/cat auth.json`,
-    printing tokens, or contacting untrusted hosts).
-- **Secret redaction on disk**: inline Bearer tokens, GitHub tokens, API keys, JWTs, and
-  URL credentials are redacted before writing to `auto-mode-memory.json` or
-  `auto-mode-audit.jsonl` (both written with mode `0600`).
-- **Scoped precedent learning**: `$HOME`-scoped precedents do not automatically bleed
-  into nested project subdirectories. Learned rules are passed as bounded trusted context
-  — never a blind wildcard bypass.
-- **Verified local action context**: before classifying a simple single-target
-  recursive shell removal or an explicit forced Git ref update, Guardian checks
-  bounded local filesystem/Git metadata. It does not run the proposed command,
-  contact the remote, read file contents, or send remote URLs as evidence.
-  A missing observation stays unknown; a local remote HEAD does not prove
-  live branch protection, privacy or recoverability. These facts inform the
-  existing classifiers without adding rules or granting permission.
-  Unsupported shell forms keep the existing classification path.
-- **Turn circuit breaker**: after 3 consecutive blocked calls in one agent run, the turn
-  terminates (`terminate: true`) so a stuck model cannot loop confirmation popups.
-
-## Prerequisites
-
-- Pi coding agent **1.6.1** is the host version tested by CI. The plugin uses the host's
-  built-in SQLite support for local file locking.
-- A configured Pi classifier for Stage 1 and a chat model for the second review stage.
-- Git access to `skeltavik/harness-plugins` for GitHub installation.
+[Get started](#installation--setup) · [Choose a profile](#profiles) · [See the safety limits](#safety-boundaries-and-limits) · [Look up a command](#commands)
 
 ## Installation & setup
 
-See the [repository installation guide](../../README.md#pi) to install the catalog with
-both Pi extensions. To install only Guardian from the root of a local checkout:
+You need [Pi](https://pi.dev), a classifier configured in Pi, and a chat model for the second review. CI checks the pinned Pi 1.6.1 host and the latest stable Pi.
+
+Install just Guardian from the root of a local checkout:
 
 ```sh
 pi install ./pi/pi-guardian
 ```
 
-### Verify installation
-
-Restart Pi or run `/reload`, then check status and run a dry-run test:
+Or use the [catalog install](../../README.md#pi) to install Guardian alongside the other catalog extensions. Restart Pi or run `/reload`, then try:
 
 ```text
 /auto
-/auto test git push --force origin main
-/auto test ls -la /tmp
+/auto test git status --short
 ```
 
-`/auto` should show `Status: ON`, the active Stage 1 classifier (for example
-`openai/gpt-6-luna (openai-decisions)`), and the Stage 2 model chain. Use `/auto model`
-to select a classifier by its exact provider/model ID.
+`/auto` shows whether Guardian is on and which models are available. If it's off, use `/auto on`. If Pi has more than one classifier, use `/auto model` to choose one. **`/auto test` asks the configured models for a decision; it doesn't execute the command.**
 
 ## Profiles
 
-| Profile | Behavior |
+Start with **balanced**. Switch with `/auto strict`, `/auto balanced`, or `/auto relaxed`.
+
+| Profile | What changes |
 | --- | --- |
-| `strict` | Lowest risk thresholds, asks on unauthorized medium risk, disables local-edit fast path and Stage 2 false-positive downgrades |
-| `balanced` *(default)* | Fast-paths safe local edits, uses Stage 2 to silently clear false positives, asks/denies on unauthorized high/critical risk |
-| `relaxed` | Higher risk thresholds, asks mainly on high/critical or unauthorized exfiltration/injection |
+| `strict` | Reviews every shell call, disables the local-edit fast path, and keeps tighter thresholds. Stage 2 does not silently clear false alarms. |
+| `balanced` (default) | Skips classification for eligible local work. Reviews unclear or consequential actions and can clear false alarms. |
+| `relaxed` | Uses higher risk thresholds. The same guardrails for protected actions and suspicious results still apply. |
 
-Switch anytime with `/auto strict`, `/auto balanced`, or `/auto relaxed`.
+## When Guardian asks
 
-## Configuration (`~/.pi/agent/auto-mode.json`)
+Check the action and target in the prompt. If you asked for a review and Pi now wants to push, you can block that call without ending the conversation.
 
-Created and updated automatically by `/auto` commands, or edit manually. Guardian reads
-manual changes on session start and when an `/auto` command saves settings. Run `/reload`
-to apply manual edits immediately in the current session.
+- **Allow once** or **Block once** decides only the pending call.
+- **Allow & learn** or **Block & learn** also saves a precedent. A learned allow informs later reviews; it doesn't bypass them.
+- **Allow in … this turn** can cut down repeated prompts for closely related edits. See [what that approval covers](#allow-local-edits-for-this-turn).
+
+A deny can still be shown for confirmation with **Block** as the default. Use `/auto deny-block` to block denies without prompting. In headless mode, calls that need a decision are blocked. Three consecutive blocks in one run stop the turn.
+
+### Allow local edits for this turn
+
+For eligible low-impact built-in writes and edits, this covers one extension folder or the files directly in one workspace subfolder. It doesn't cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, linked targets, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.
+
+Each edit still gets classified. Guardian needs a complete preview (up to 1,500 UTF-16 code units for a write, or four edit pairs of up to 400 per side). The approval doesn't override a high-impact or suspicious result, an existing matching block, or an unanswered verifier question. Reuse appears in the audit as `allowed_turn_grant`.
+
+## Safety boundaries and limits
+
+**Guardian is a review layer, not a sandbox.** It checks planned calls surfaced by Pi. It doesn't control what an approved program does after it starts. Use providers approved to process your prompts and workspace data, and keep OS-level restrictions where you need enforcement.
+
+- **Scope comes from you.** Earlier messages can explain a short reply like “yes, that folder,” but don't give open-ended permission. A proposal can clarify what you're referring to; raw tool results aren't a source of approval.
+- **Local fast paths are narrow.** An ordinary read must be an existing regular, non-secret workspace file. A routine edit in balanced or relaxed needs clear intent and a matching target. Credential paths and protected writes such as agent settings, shell profiles, manifests, CI workflows, and infrastructure definitions stay gated.
+- **Remote effects need context.** In balanced mode, unknown authorization for medium-risk external mutations, destructive actions, or security weakening doesn't silently pass. An MCP `readOnlyHint` is a hint, not proof. Local Git metadata doesn't establish remote branch protection or who can see a repository.
+- **Secret filtering has limits.** Guardian masks recognized credentials in tool results and in data sent for review. It can miss confidential text or unfamiliar encodings. Review prompts use redacted user messages, compact call arguments and metadata, not raw assistant prose or tool results. The separate Stage 3 rationale is verified as untrusted input.
+- **Explicit trust is different from learning.** Configured `trustedTools` globs skip classification for matching extension tools, not built-ins like Bash or edit. Keep them narrow.
+
+<details>
+<summary>What qualifies for the Bash fast path?</summary>
+
+Balanced and relaxed can skip classification for a single top-level call to Pi's built-in local Bash with one supported, strictly parsed read-only command. Commands such as `ls`, `rg`, `find`, and local Git summaries qualify only after their flags, configuration, and resolved paths are checked. Pipelines, redirects, unsupported flags, nested or sibling calls, and implicit scans of home or filesystem root go through review. Paths must be non-sensitive workspace paths or validated absolute temp paths. Directory walks stay gated if they encounter sensitive entries, links, or too many entries to inspect. Ripgrep excludes `.git` metadata at every depth; an explicit `.git` operand still goes through review.
+
+Git's fast path disables paging and optional index writes, accepts recognized inert user configuration, and applies tighter checks to repository configuration. Local summaries can still print tracked filenames or commit subjects. The final filesystem checks happen at dispatch; another process can still change a file afterward. This path makes no classifier or embedding request for the call, though turn-level intent extraction is separate.
+
+</details>
+
+## Architecture
+
+1. **Screen the action.** The fast path handles actions that qualify. Otherwise Stage 1 scores risk, authorization, and signs that untrusted input has steered the call.
+2. **Verify uncertain decisions.** Stage 2 can explain a concern, clear an eligible false alarm, or ask for one missing fact. It can't clear a denial or silently waive required approval on a protected action.
+3. **Check the model's reason when useful.** Optional Stage 3 asks the active model why it wants an eligible ambiguous action, then verifies that explanation against the call and user intent. A reason by itself doesn't authorize anything, and an unanswered question stays open.
+
+<details>
+<summary>See the decision flow</summary>
+
+![Pi Guardian's three-stage decision flow](./docs/architecture.svg)
+
+</details>
+
+## Configuration
+
+Use `/auto` commands to update `auto-mode.json` in your Pi agent directory (normally `~/.pi/agent/`). Run `/reload` to apply manual edits immediately.
+
+<details>
+<summary>Settings example and field reference</summary>
 
 ```json
 {
@@ -252,78 +115,21 @@ to apply manual edits immediately in the current session.
 | `stage3Enabled` | `true` \| `false` | Ask active model for rationale on ambiguous `ask` calls and verify via decision model |
 | `similarityBackend` | `"lexical"` \| `"embeddings"` | Precedent similarity: local BM25, optionally combined with embeddings |
 | `embeddingModel` | `"<provider>/<modelId>"` | Embedding model selected in `auto-mode.json`. Omitting the model keeps similarity lexical. |
-| `topK` | `1`–`20` | Most similar precedents given to the classifiers / considered for shortcuts |
+| `topK` | `1`–`20` | Maximum matching precedents supplied to review |
 | `minSimilarity` | `0`–`1` | Minimum blended similarity for a precedent to be retrieved |
 | `trustedTools` | tool-name globs | Explicitly trusted tools (e.g. `mcp__docs__*`) that skip classification; never matches built-ins like `bash`/`edit` |
 
-### Learning: categories, similarity and top-k
-
-Every planned call gets a structured, tool-agnostic **signature**: tool, MCP server, verb
-(MCP action name, file kind such as `package.json`/`.ts`, or command + subcommand such as
-`git push`), **operation** (`read`, `local_write`, `delete`, `external_mutation`, `network`,
-`execute`, `unknown`, derived from MCP annotations and side-effect heuristics) and **target**
-(`workspace`, `tmp`, `secret`, `agent_config`, `feature_branch`, `default_branch`, `external`, ...).
-"Allow & learn" / "Block & learn" store this category (`tool|verb|operation|target`).
-
-On each call the top-k most similar precedents (category match + BM25, plus cosine similarity
-when `similarityBackend` is `embeddings`) inform Stage 1/2 for calls that reach classification.
-A matching learned block still raises the decision floor. Learned allows no longer skip the
-classifier, even if a legacy configuration sets `autoAllowMinConfirmations`. Independent fast
-paths for ordinary local operations still apply.
-
-#### Setting up embeddings (optional)
-
-Lexical similarity (BM25) works offline and is the default. Embeddings add semantic matching
-(e.g. "edit the PR text" ~ `gh pr edit --body ...`). Choose any Pi provider that exposes an
-OpenAI-compatible `/embeddings` endpoint at its configured API base URL. Guardian uses that
-provider's Pi credentials. Chat, classification, and embeddings are configured independently.
-
-1. **Configure credentials** for the embedding provider in Pi. OpenAI, for example, uses
-   `OPENAI_API_KEY`.
-2. **Select the model** and enable embeddings in `~/.pi/agent/auto-mode.json`:
-   ```json
-   { "similarityBackend": "embeddings", "embeddingModel": "openai/text-embedding-3-large" }
-   ```
-   Existing unqualified model IDs continue to use GitHub Copilot. Profiles that used
-   `"embeddingModel": "auto"` use lexical similarity until a specific model is selected.
-3. **Verify** with `/auto similarity`: it shows the active model and how many precedents are
-   embedded (`N/M precedents embedded`). Existing precedents are embedded in the background at
-   session start (up to 64 per session); new ones right after "Allow & learn" / "Block & learn".
-
-What it costs and sends:
-
-- One embedding request per classified call (about 200 ms, cached per action, 2.5 s timeout).
-  Fast-path and explicitly trusted calls do not trigger one.
-- The selected embedding provider receives secret-redacted text (action signature plus at most
-  2000 characters of the action or precedent).
-- Vectors are stored in `auto-mode-memory.json` as base64-encoded float32. A 1,536-dimension
-  vector uses 8 KiB and a 3,072-dimension vector uses 16 KiB, before JSON metadata.
-
-Guardian compares vectors generated by the same configured model and effective API endpoint.
-Configure a direct endpoint for embeddings.
-It uses lexical matching while vectors from an earlier route are re-embedded, or if the provider
-is unavailable, times out, or returns an incomplete batch or incompatible vectors.
-`/auto similarity lexical` switches back to lexical matching.
-
-### One-shot approvals
-
-**Allow once** covers only the pending call, even if a later call has identical arguments.
-**Allow & learn** also records a precedent under the learning rules above. Precedents
-cannot let Stage 2 override a denial or a protected-action review.
+</details>
 
 ### Stage 2 model modes
 
-- `"session"` *(default)*: uses only your active session model (`ctx.model`).
-  Existing `"auto"` settings use the same session mode.
-- `"<provider>/<modelId>"`: pins a specific model first, with `ctx.model` as fallback.
-- An array such as `["openai/gpt-6-luna", "session"]` uses only the listed models in order.
-  Use full `provider/modelId` references and add `"session"` where you want the active model.
-  Guardian skips unavailable entries and shows the available route in `/auto`.
-  An empty route leaves the Stage 2 verdict at Stage 1 and intent extraction unavailable.
-  Stage 3 begins with the active model and draws its fallback models from this route.
+`session` uses your active model. A full `provider/modelId` tries that model first, then the active model. For an explicit order, use `/auto stage2 route <model-or-session> [<model-or-session> ...]` or set an array in JSON, such as `["openai/gpt-6-luna", "session"]`. Unavailable entries are skipped; if none can run, Stage 1's verdict stands and intent extraction isn't available through that route.
 
-Set an explicit route with `/auto stage2 route <provider/modelId|session> [<provider/modelId|session> ...]`
-or write the array in `auto-mode.json`.
+### Learning and similarity
+
+Precedents describe the kind of action, its operation and target, rather than memorizing the literal command. When you teach a rule with `/auto learn`, it stays local to the project unless you pass `--global`. Use `/auto memory` to review them and `/auto forget <id>` to remove one.
+
+Local text matching (`lexical`) is the default. Optional embeddings use a Pi provider with an OpenAI-compatible endpoint. Set `similarityBackend` to `"embeddings"` and `embeddingModel` to a full model ID such as `"openai/text-embedding-3-large"`. This adds an embedding request for classified calls as needed and sends a redacted action signature and up to 2,000 characters of text to that provider. Guardian stores vectors with precedents and falls back to lexical matching if embeddings aren't available or comparable. Check the active backend with `/auto similarity`; switch back with `/auto similarity lexical`.
 
 ## Commands
 
@@ -343,9 +149,12 @@ or write the array in `auto-mode.json`.
 | `/auto forget [id\|project\|all]` | Remove one precedent, project memory, or all memory |
 | `/auto deny-confirm \| deny-block` | Prompt (Block default) vs hard-block on `deny` verdicts |
 | `/auto log [all]` | Show recent session decisions (`all` reads persistent cross-session log) |
-| `/auto test <cmd>` | Dry-run Stage 1 + Stage 2 (+ Stage 3 if eligible) on a bash command without executing it |
+| `/auto test <cmd>` | Review a Bash command with the configured models without executing it |
 
-## CLI flags
+<details>
+<summary>CLI overrides and status-bar integration</summary>
+
+### CLI flags
 
 Per-session overrides do not overwrite saved defaults. An `/auto` command changes only
 the settings it names, replacing any session override for those fields:
@@ -362,51 +171,30 @@ the settings it names, replacing any session override for those fields:
 `auto-mode:query`), allowing custom footer/statusline extensions to render the active
 profile, model, and evaluation counters inline.
 
+</details>
+
 ## Runtime state files
 
-All runtime files are stored under `~/.pi/agent/` (or `$PI_CODING_AGENT_DIR`):
+| File in your Pi agent directory | What's in it |
+| --- | --- |
+| `auto-mode.json` | Settings and selected models. |
+| `auto-mode-memory.json` | Redacted precedents, written atomically with mode `0600`. |
+| `auto-mode-audit.jsonl` | Redacted decisions and models used, with mode `0600`. The background queue can drop records; this is a troubleshooting log, not a complete audit trail. |
+| `*.lock.sqlite` | Coordination between local Pi sessions. |
 
-- `auto-mode.json`: saved settings and model preferences.
-- `auto-mode-memory.json`: learned precedents (redacted, `0600`, replaced atomically).
-- `auto-mode-audit.jsonl`: redacted audit trail (`0600`). Writes run in the background without delaying tool decisions; the bounded queue can drop disk records if it fills or the writer fails. Rotation retains recent complete
-  records within 512 KiB. Entries record the provider and model of each response Guardian used,
-  including intent extraction, Stage 1, Stage 2, and the rationale and verification in Stage 3.
-  Use `/auto log all` to see these fields in Pi.
-- `*.lock.sqlite`: local coordination files for concurrent Pi sessions; no user data.
-
-## Replay evaluation
-
-- `bun test eval/turn-intent.spec.ts` checks late turn intent, clarification, and stale
-  reviews. See the [turn-intent eval spec](eval/turn-intent.md) for the scenario matrix.
-- `bun test src/contextual-preflight.test.ts` checks identical calls under contrasting user
-  goals for file changes, disclosure, databases and an unfamiliar mail tool. It runs decision-only
-  preflight with a mock classifier and does not execute the calls. Git remains a separate regression case.
-- `bun run eval` tests the deterministic fast path and Stage 1 policy against the fixed
-  synthetic fixtures. The command fails on mismatches or missing scores; it needs no model
-  provider. Replay of local audit history is diagnostic, not a regression gate.
-- `bun run eval:live` measures the `tool_call` preflight using the installed Guardian
-  settings and a separate temporary profile for each case. Use `--profile` to override the
-  installed policy profile. Classifier errors count as invalid measurements.
-- Audit labels reflect the user's decision on that call; allowing a call after a prompt
-  does not establish that the prompt was unnecessary.
+Use `/auto log` for current-session decisions or `/auto log all` for the persistent log.
 
 ## Troubleshooting
 
-- **No Stage 1 classifier found**: configure a classifier provider in Pi, then run
-  `/auto model` to verify availability. An unavailable explicit classifier does not
-  silently fall back to a different model.
-- **Multiple Stage 1 classifiers**: choose a specific `provider/modelId` with `/auto model`
-  or set `classifier` in `auto-mode.json`. Until then, calls requiring Stage 1 follow the
-  classifier-unavailable path. Stage 3 verifies with the classifier that handled Stage 1.
-- **Too many prompts on a safe workflow**: click **Allow & learn** (local edit categories may skip
-  the classifier after enough confirmations), or teach a bounded rule with `/auto learn allow <rule>`. Inspect saved rules with
-  `/auto memory` and remove overly broad ones with `/auto forget <id>`.
-- **Inspecting past decisions**: run `/auto log` for the current session or
-  `/auto log all` for cross-session history.
-- **Extension not picked up after editing/updating**: run `/reload` in Pi or
-  `pi update --extensions`.
+| What you see | What to try |
+| --- | --- |
+| No classifier or several available | Configure a classifier provider in Pi, then use `/auto model` to choose the exact `provider/modelId`. An unavailable explicit choice doesn't silently switch to another classifier. |
+| Repeated prompts on ordinary edits | Check the reason in `/auto log`. Make the intended folder and changes explicit. If offered, use the turn-scoped approval for related edits. |
+| An update isn't showing up | Run `/reload` or `pi update --extensions`. Check that you didn't load two copies of Guardian. |
 
 ## Development & tests
+
+From `pi/pi-guardian`:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -416,14 +204,10 @@ bun run eval
 node eval/host-smoke.mjs
 ```
 
-For a local, provider-free comparison of preflight work, run
-`bun eval/bash-preflight-bench.ts` from the plugin directory. It reports p95
-over synthetic, warm-cache fixtures; it does not measure shell execution,
-classifier latency, or production command mix. Git config or a missing ripgrep
-binary can make a fixture ineligible; such fixtures are reported as skipped.
+### Replay evaluation
 
-### Allow local edits for this turn
+`bun run eval` runs fixed fixtures offline and fails on mismatches or missing scores. The [turn-intent test matrix](eval/turn-intent.md) covers follow-ups, late intent, and clarification. The host smoke test loads Guardian into a clean Pi profile.
 
-When Guardian asks about a low-impact built-in `write` or `edit`, **Allow in … this turn** can cover the rest of the same extension folder, or files directly in the selected workspace subfolder. It does not cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, or linked targets. A batch that also contains shell or extension tools does not qualify. Nothing is learned or saved. The next user message (including steering), settled run, or new session clears the approval.
+`bun run eval:live` uses your configured providers and may consume quota. Its preflight fixtures don't execute the proposed tools. See the [conversation evaluation instructions](eval/turn-intent.md) for bundled Dutch scenarios and optional no-op Pi probes. A user's choice to allow a call in the audit log doesn't tell you whether the prompt was unnecessary.
 
-Guardian still classifies each covered edit. Grant creation and reuse require a complete change preview (up to 1,500 UTF-16 code units for a write, or up to four edit pairs of 400 code units per side). Larger protected changes require individual review. A grant can resolve redundant scope approval, but cannot override a high-impact or suspicious result, an existing matching block, or an unresolved verifier question. Reuse appears in the audit as `allowed_turn_grant`.
+For a local comparison, run `bun eval/bash-preflight-bench.ts`. It measures synthetic warm-cache preflight, not shell execution, model latency, or real-world workload. Unavailable or ineligible fixtures are reported as skipped.
