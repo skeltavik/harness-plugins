@@ -45,6 +45,8 @@ Check the action and target in the prompt. If you asked for a review and Pi now 
 
 A deny can still be shown for confirmation with **Block** as the default. Use `/auto deny-block` to block denies without prompting. In headless mode, calls that need a decision are blocked. The turn stops after three consecutive automatic blocks or three consecutive declines of the same action. A permitted action resets the count.
 
+For `edit` and `write`, Guardian matches learned refusals to the path and the complete proposed change using a fingerprint. Older path-only entries remain in memory as history.
+
 ### Allow local edits for this turn
 
 For eligible low-impact built-in writes and edits, this covers one extension folder or the files directly in one workspace subfolder. The approval also applies to an eligible edit batched with a built-in `read`. It doesn't cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, linked targets, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.

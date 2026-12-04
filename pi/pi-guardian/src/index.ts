@@ -171,6 +171,7 @@ interface LearnedPrecedent {
 	projectName?: string;
 	toolName?: string;
 	action?: string;
+	fileChangeDigest?: string;
 	userGoal?: string;
 	riskCategory?: RiskCategory;
 	/** Distilled human-readable semantic rule describing WHAT was approved/blocked and its safe boundary. */
@@ -1242,6 +1243,7 @@ function upsertLearnedPrecedent(
 		projectCwd?: string;
 		toolName?: string;
 		action?: string;
+		fileChangeDigest?: string;
 		userGoal?: string;
 		riskCategory?: RiskCategory;
 		learnedRule?: string;
@@ -1257,12 +1259,19 @@ function upsertLearnedPrecedent(
 
 	const now = Date.now();
 	const normAction = cleanAction ? normalizeForDedupe(cleanAction) : "";
+	const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
 	const normRule = cleanRule ? normalizeForDedupe(cleanRule) : "";
 	const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
 
 	const sameScope = (p: LearnedPrecedent) => p.kind === entry.kind && p.scope === entry.scope &&
 		(entry.scope !== "project" || p.projectCwd === entry.projectCwd);
-	const sameAction = (p: LearnedPrecedent) => !!cleanAction && p.toolName === entry.toolName && p.action === cleanAction;
+	const fileChange = isFileChangeTool(entry.toolName);
+	const sameAction = (p: LearnedPrecedent) => {
+		if (p.toolName !== entry.toolName) return false;
+		if (!fileChange) return !!savedAction && p.action === savedAction;
+		if (entry.fileChangeDigest) return p.fileChangeDigest === entry.fileChangeDigest;
+		return !p.fileChangeDigest && p.decision === entry.decision && !!savedAction && p.action === savedAction;
+	};
 	const existingBlock = entry.kind === "action" && store.precedents.find((p) => sameScope(p) && p.decision === "block" && sameAction(p));
 	const existing = existingBlock || store.precedents.find((p) => {
 		if (!sameScope(p)) return false;
@@ -1282,6 +1291,10 @@ function upsertLearnedPrecedent(
 		// A decision flip (allow <-> block) restarts the confirmation count.
 		existing.count = existing.decision === entry.decision ? existing.count + 1 : 1;
 		existing.decision = entry.decision;
+		if (fileChange) {
+			existing.action = savedAction;
+			existing.fileChangeDigest = entry.fileChangeDigest;
+		}
 		if (entry.signature) {
 			existing.signature = entry.signature;
 			existing.categoryKey = entryCategory;
@@ -1304,7 +1317,8 @@ function upsertLearnedPrecedent(
 		projectCwd: entry.scope === "project" ? entry.projectCwd : undefined,
 		projectName: entry.scope === "project" && entry.projectCwd ? basename(entry.projectCwd) : undefined,
 		toolName: entry.toolName,
-		action: cleanAction ? truncateText(cleanAction, 260) : undefined,
+		action: savedAction,
+		fileChangeDigest: entry.fileChangeDigest,
 		userGoal: cleanGoal ? truncateText(cleanGoal, 240) : undefined,
 		riskCategory: entry.riskCategory,
 		learnedRule: cleanRule ? truncateText(cleanRule, 320) : undefined,
@@ -1335,6 +1349,42 @@ function precedentRankText(p: LearnedPrecedent): string {
 	return [p.toolName, p.signature ? signatureText(p.signature) : "", p.learnedRule, p.what, p.action, p.note]
 		.filter(Boolean)
 		.join(" ");
+}
+
+function isFileChangeTool(toolName: string | undefined): boolean {
+	return toolName === "write" || toolName === "edit";
+}
+
+function digestFileChange(toolName: string, input: Record<string, unknown>, cwd: string): string | undefined {
+	if (!isFileChangeTool(toolName) || typeof input.path !== "string") return undefined;
+	const path = grantTargetPath(input.path, cwd) ?? input.path;
+	if (isReadSensitivePath(path, cwd)) return undefined;
+	let change: JsonValue;
+	if (toolName === "write" && typeof input.content === "string") {
+		change = input.content;
+	} else if (toolName === "edit" && Array.isArray(input.edits) && input.edits.length > 0) {
+		const edits: string[][] = [];
+		for (const edit of input.edits) {
+			if (typeof edit?.oldText !== "string" || typeof edit?.newText !== "string") return undefined;
+			edits.push([edit.oldText, edit.newText]);
+		}
+		change = edits;
+	} else {
+		return undefined;
+	}
+	const payload = [toolName, path, change];
+	// Avoid recording fingerprints for redacted content. Different secrets can have the same redacted form.
+	if (redactEvidence(payload) !== payload) return undefined;
+	return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
+
+function isLearnedFileBlock(p: LearnedPrecedent): boolean {
+	return p.kind === "action" && p.decision === "block" && isFileChangeTool(p.toolName);
+}
+
+function matchesFileBlock(p: LearnedPrecedent, toolName: string, cwd: string, digest: string | null | undefined): boolean {
+	return !!digest && p.fileChangeDigest === digest && p.toolName === toolName &&
+		(p.scope === "global" || (!!p.projectCwd && resolve(p.projectCwd) === cwd));
 }
 
 function queryEmbeddingKey(sig: ActionSignature, fullActionText: string): string {
@@ -1373,6 +1423,7 @@ function retrieveRankedPrecedents(
 	latestUserGoal: string,
 	input?: Record<string, unknown>,
 	preparedQuery?: QueryEmbedding | null,
+	preparedFileDigest?: string | null,
 ): { signature: ActionSignature; ranked: RankedPrecedent<RankableLearned>[] } {
 	const runtime = store.runtime;
 	const signature: ActionSignature = input
@@ -1386,8 +1437,12 @@ function retrieveRankedPrecedents(
 	const query = candidateQuery?.model === runtime?.embeddingModel ? candidateQuery : undefined;
 	const resolvedCwd = resolve(cwd);
 	const resolvedHome = resolve(homedir());
+	const fileDigest = preparedFileDigest === undefined && input && store.precedents.some(isLearnedFileBlock)
+		? digestFileChange(toolName, input, cwd) : preparedFileDigest;
 	const candidates: RankableLearned[] = [];
 	for (const p of store.precedents) {
+		// A path-only historical refusal cannot identify the contents of a planned write.
+		if (isLearnedFileBlock(p) && !matchesFileBlock(p, toolName, resolvedCwd, fileDigest)) continue;
 		const pResolved = p.scope === "project" && p.projectCwd ? resolve(p.projectCwd) : undefined;
 		const sameProject = pResolved ? pResolved === resolvedCwd : false;
 		// Do NOT let precedents stored at `$HOME` automatically bleed into every sub-project directory.
@@ -3688,7 +3743,16 @@ export default function (pi: ExtensionAPI) {
 			isBuiltinWriteBatch(ctx, event.toolCallId, toolName)
 			? writeScope(toolName, input, currentCwd) : null;
 		const getMatchingGrant = () => generation === turnGeneration ? lookupGrant(getScope()) : undefined;
-		const writeTool = toolName === "write" || toolName === "edit";
+		const writeTool = isFileChangeTool(toolName);
+		const resolvedCwd = resolve(currentCwd);
+		let fileDigest: string | null | undefined;
+		const getFileDigest = () => {
+			if (fileDigest === undefined) fileDigest = digestFileChange(toolName, input, currentCwd) ?? null;
+			return fileDigest;
+		};
+		const getFileBlock = () => writeTool ? memoryStore.precedents.find(p =>
+			isLearnedFileBlock(p) && p.toolName === toolName && p.fileChangeDigest &&
+			matchesFileBlock(p, toolName, resolvedCwd, getFileDigest())) : undefined;
 		const timings: PreflightTimings = { decisionMs: 0 };
 		const waitForIntent = async () => {
 			if (!pendingIntent) return;
@@ -3720,11 +3784,12 @@ export default function (pi: ExtensionAPI) {
 		const initialGrant = getMatchingGrant();
 		const requiresCompleteWriteReview = writeTool && !completeWritePreview
 			&& (!!initialGrant || getToolPathAnalysis(toolName, input, currentCwd)?.self_protection_write === true);
+		if (writeTool && syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 
 		// Bash's fast path rewrites the command for dispatch. Audit the original.
 		const bashSummary = toolName === "bash" ? summarizeToolCall(toolName, input) : undefined;
 		const fastPathStarted = performance.now();
-		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFastPathForTurn(toolName, input, currentCwd) ||
+		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFastPathForTurn(toolName, input, currentCwd) || getFileBlock() ||
 			(toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
@@ -3803,10 +3868,12 @@ export default function (pi: ExtensionAPI) {
 		if (!isCurrent()) return staleReview();
 		goalText = getGoal();
 		const activeIntent = currentSessionIntent;
-		// Use one ranking for both the learned-block check and the classifier. A
-		// sibling call may have populated the embedding cache since the prescore.
-		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input, queryEmbedding);
-		const shortcut: ShortcutDecision = decideFromPrecedents(ranked, { toolName, summary, cwd: resolve(currentCwd) });
+		// File refusals are matched directly, even when other precedents have higher similarity.
+		const fileBlock = getFileBlock();
+		const { ranked } = retrieveRankedPrecedents(memoryStore, currentCwd, toolName, actionText, goalText, input, queryEmbedding, fileDigest);
+		const shortcut: ShortcutDecision = fileBlock
+			? { decision: "escalate", precedentId: fileBlock.id, reason: `matches learned block precedent ${fileBlock.id}` }
+			: decideFromPrecedents(ranked, { toolName, summary, cwd: resolvedCwd });
 		const learnedPrecedents = serializeRelevantPrecedents(ranked);
 		const usable = cached && speculative && prescoreCache.get(event.toolCallId) === cached &&
 			cached.intentUsed === activeIntent && cached.turnGrant === getGrant() &&
@@ -4045,6 +4112,7 @@ export default function (pi: ExtensionAPI) {
 				projectCwd: currentCwd,
 				toolName,
 				action: summary,
+				fileChangeDigest: writeTool ? getFileDigest() ?? undefined : undefined,
 				userGoal: goalText,
 				riskCategory: evalResult.riskCategory,
 				learnedRule: decision === "allow" ? stage2?.allowRule : stage2?.blockRule,

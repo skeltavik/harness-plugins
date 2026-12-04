@@ -177,14 +177,14 @@ describe("similarity + top-k ranking", () => {
 			{ toolName: q.tool, summary: allowed.action, cwd: "/workspace" })).toMatchObject({ decision: "escalate", precedentId: "block" });
 	});
 
-	test("different blocks in one action category are saved separately", () => {
+	test("different file changes at the same path are saved and updated separately", () => {
 		const store = { version: 1 as const, precedents: [] as Parameters<typeof __test.upsertLearnedPrecedent>[0]["precedents"] };
-		const common = { kind: "action", scope: "project", projectCwd: "/workspace", toolName: "write",
+		const common = { kind: "action", scope: "project", projectCwd: "/workspace", toolName: "write", action: "write first.ts",
 			signature: sig({ tool: "write", verb: ".ts", operation: "local_write", target: "workspace" }) } as const;
-		const first = __test.upsertLearnedPrecedent(store, { ...common, action: "write first.ts", decision: "block" });
-		const second = __test.upsertLearnedPrecedent(store, { ...common, action: "write second.ts", decision: "block" });
+		const first = __test.upsertLearnedPrecedent(store, { ...common, fileChangeDigest: "first", decision: "block" });
+		const second = __test.upsertLearnedPrecedent(store, { ...common, fileChangeDigest: "second", decision: "block" });
 		expect(store.precedents.map(({ id }) => id)).toEqual([first.id, second.id]);
-		__test.upsertLearnedPrecedent(store, { ...common, action: "write first.ts", decision: "allow" });
+		__test.upsertLearnedPrecedent(store, { ...common, fileChangeDigest: "first", decision: "allow" });
 		expect(second.decision).toBe("block");
 		expect(first.decision).toBe("allow");
 	});

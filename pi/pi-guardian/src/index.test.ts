@@ -1612,6 +1612,63 @@ describe("bounded in-turn write approvals", () => {
 		});
 	});
 
+	test("a learned edit refusal matches the replacement text and survives an authorized write fast path", async () => {
+		await fixture(async ({ agent, workspace, call, mode, options, fire, stage1 }) => {
+			const path = join(workspace, "src", "title.ts");
+			const edit = (value: string) => ({ edits: [{ oldText: '"Draft"', newText: JSON.stringify(value) }] });
+			mode.choice = "block-learn";
+			mode.risk = "high";
+			mode.verdict = "ask";
+			expect(await call(path, "edit", edit("Archived"))).toMatchObject({ block: true });
+
+			mode.choice = "block";
+			mode.risk = "low";
+			mode.verdict = "allow";
+			expect(await call(path, "edit", edit("Report"))).toBeUndefined();
+			expect(stage1.at(-1)?.learned_user_precedents).toEqual([]);
+			expect(options).toHaveLength(1);
+
+			mode.intent = Promise.resolve({ primary_goal: "Update the title", workspace_changes: "requested", authorized_targets: ["src/title.ts"] });
+			await fire("before_agent_start", { messageType: "user", prompt: "Update the title in src/title.ts." });
+			expect(await call("src/title.ts", "edit", edit("Archived"))).toMatchObject({ block: true });
+			expect(stage1.at(-1)?.learned_user_precedents).toContainEqual(expect.objectContaining({ decision: "block" }));
+			expect(options).toHaveLength(2);
+			const memory = await Bun.file(join(agent, "auto-mode-memory.json")).text();
+			expect(memory).not.toContain('"newText"');
+		});
+	});
+
+	test("learned write refusals distinguish complete contents and leave older path-only records in memory", async () => {
+		await fixture(async ({ agent, workspace, call, mode, options, stage1 }) => {
+			const path = join(workspace, "src", "title.ts");
+			const memoryPath = join(agent, "auto-mode-memory.json");
+			const now = Date.now();
+			writeFileSync(memoryPath, JSON.stringify({ version: 1, precedents: [{
+				id: "legacy-write", kind: "action", scope: "project", projectCwd: workspace,
+				toolName: "write", action: `write ${path}`, decision: "block", count: 1, createdAt: now, updatedAt: now,
+			}] }));
+			const prefix = " ".repeat(1600);
+			const write = (title: string) => call(path, "write", { content: `${prefix}${title}` });
+			expect(await write("Draft")).toBeUndefined();
+			expect(stage1.at(-1)?.learned_user_precedents).toEqual([]);
+
+			mode.choice = "block-learn";
+			mode.risk = "high";
+			mode.verdict = "ask";
+			expect(await write("Archived")).toMatchObject({ block: true });
+			mode.choice = "block";
+			mode.risk = "low";
+			mode.verdict = "allow";
+			expect(await write("Report")).toBeUndefined();
+			expect(await write("Archived")).toMatchObject({ block: true });
+			expect(options).toHaveLength(2);
+			const { precedents } = await Bun.file(memoryPath).json();
+			expect(precedents).toHaveLength(2);
+			expect(precedents[0].id).toBe("legacy-write");
+			expect(precedents[1].fileChangeDigest).toMatch(/^[a-f0-9]{64}$/);
+		});
+	});
+
 	test("checks a low-risk write with weak authorization when intent has not arrived", async () => {
 		await fixture(async ({ workspace, call, mode, fire, stage2, options }) => {
 			const path = join(workspace, "src", "title.ts");
