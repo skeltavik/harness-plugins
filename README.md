@@ -79,6 +79,6 @@ Disable an old package or local copy before enabling its replacement to prevent 
 
 ### Pi compatibility checks
 
-CI tests all four Pi extensions in two lanes: a locked install with the Pi 1.6.1 host smoke test, and the current stable Pi from the official npm registry. The stable lane runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Tests run offline after dependency installation. Host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
+CI tests all four Pi extensions on Linux against the latest stable Pi from the official npm registry. This runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Guardian also gets a macOS smoke test on PRs, pushes and manual runs. The Linux tests run offline after dependency installation. The host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
 
 The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a plugin, include it in the [shared package inventory](pi/compat/repo-inventory.mjs).

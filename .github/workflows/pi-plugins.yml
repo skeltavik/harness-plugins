@@ -31,25 +31,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.5'
-      - name: Install locked dependencies
-        run: |
-          dirs="$(node pi/compat/plugin-dirs.mjs)"
-          for dir in $dirs; do
-            bun install --cwd "$dir" --frozen-lockfile --ignore-scripts
-          done
-      - name: Typecheck and test Pi extensions (offline)
-        run: |
-          dirs="$(node pi/compat/plugin-dirs.mjs)"
-          for dir in $dirs; do
-            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" typecheck
-            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" test
-          done
-      - name: Deterministic synthetic replay (offline)
-        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd pi/pi-guardian eval
-      - name: Pi 1.6.1 clean catalog install and preflight (offline)
-        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs
-      - name: Pi 1.6.1 clean standalone Codex Web Search install (offline)
-        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" pi/pi-guardian/eval/host-smoke.mjs --web-search
       - name: Validate Pi package manifest
         run: |
           bun -e '
@@ -117,14 +98,10 @@ jobs:
           done
 
   guardian-macos:
-    name: Guardian dispatch / macOS / ${{ matrix.pi }}
+    name: Guardian dispatch / macOS / latest
     runs-on: macos-latest
     if: github.event_name != 'schedule'
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        pi: [pinned, latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -135,11 +112,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.5'
-      - name: Install pinned Pi
-        if: matrix.pi == 'pinned'
-        run: bun install --cwd pi/pi-guardian --frozen-lockfile --ignore-scripts
       - name: Install latest stable Pi
-        if: matrix.pi == 'latest'
         run: |
           metadata="$(mktemp)"
           trap 'rm -f "$metadata"' EXIT
@@ -149,4 +122,4 @@ jobs:
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           bun install --cwd pi/pi-guardian --registry https://registry.npmjs.org --ignore-scripts
       - name: Exercise the built-in Bash dispatch with a synthetic provider
-        run: node pi/pi-guardian/eval/host-smoke.mjs "--pi-version=${PI_COMPAT_VERSION:-1.6.1}"
+        run: node pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"
