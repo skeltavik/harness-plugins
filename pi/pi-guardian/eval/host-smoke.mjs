@@ -12,8 +12,8 @@ const systemRg = ["/usr/bin/rg", "/usr/local/bin/rg", "/opt/homebrew/bin/rg", "/
 });
 const webSearchOnly = process.argv.includes("--web-search");
 const argumentsForVersion = process.argv.filter((arg) => arg.startsWith("--pi-version="));
-assert(argumentsForVersion.length <= 1, "Pass only one expected Pi version");
-const expectedVersion = argumentsForVersion[0]?.slice("--pi-version=".length) ?? "1.6.1";
+assert.equal(argumentsForVersion.length, 1, "Pass the expected Pi SDK version with --pi-version=X.Y.Z");
+const expectedVersion = argumentsForVersion[0].slice("--pi-version=".length);
 assert.match(expectedVersion, /^\d+\.\d+\.\d+$/);
 
 // The SDK subprocess must not inherit developer/provider credentials or local Pi resources.

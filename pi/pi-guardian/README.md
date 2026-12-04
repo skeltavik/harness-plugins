@@ -8,7 +8,7 @@ A Git push can be exactly what you want, or it can go beyond a request to review
 
 ## Installation & setup
 
-You need [Pi](https://pi.dev), a classifier configured in Pi, and a chat model for the second review. CI checks the pinned Pi 1.6.1 host and the latest stable Pi.
+You need [Pi](https://pi.dev), a classifier configured in Pi, and a chat model for the second review. CI checks the latest stable Pi on Linux and macOS.
 
 Install just Guardian from the root of a local checkout:
 
@@ -204,8 +204,9 @@ bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
 bun run test
 bun run eval
-node eval/host-smoke.mjs
 ```
+
+For the host smoke test, use `node eval/host-smoke.mjs --pi-version=X.Y.Z`, replacing `X.Y.Z` with the expected version of the Pi SDK installed in this checkout.
 
 ### Replay evaluation
 
