@@ -1758,6 +1758,7 @@ async function extractSessionIntent(
 	stage2Spec: Stage2ModelSpec,
 	latestPrompt: string,
 	signal: AbortSignal,
+	confirmedBashCommand: string | undefined,
 ): Promise<SessionIntent | null> {
 	if (signal.aborted) return null;
 	// Snapshot the user turn and any preceding proposal before awaiting model discovery.
@@ -1778,7 +1779,6 @@ async function extractSessionIntent(
 		? getLastAssistantProposalBeforeLatestUser(ctx, latestPrompt)
 		: "";
 	const lastAssistantProposal = explicitReference || (plainShortReply && proposal.endsWith("?")) ? proposal : "";
-	const confirmedBashCommand = getConfirmedBashCommand(reply, lastAssistantProposal);
 	if (isUnresolvedChoice(reply, lastAssistantProposal)) {
 		return {
 			primaryGoal: truncateText(earlierUsers.at(-1) ?? latestPrompt, 260),
@@ -3319,6 +3319,10 @@ export default function (pi: ExtensionAPI) {
 	let currentSessionIntent: SessionIntent | null = null;
 	let pendingIntent: { controller: AbortController; promise: Promise<SessionIntent | null> } | null = null;
 	let currentUserRequest: string | undefined;
+	// Exact confirmations come from the transcript, not the asynchronous intent model.
+	let confirmedBashCommand: string | undefined;
+	const conflictsWithConfirmedBash = (toolName: string, input: Record<string, unknown>) =>
+		toolName === "bash" && confirmedBashCommand !== undefined && input.command !== confirmedBashCommand;
 	let awaitingInitialUserMessage = false;
 	let turnGeneration = 0;
 	let turnReviewController = new AbortController();
@@ -3353,6 +3357,7 @@ export default function (pi: ExtensionAPI) {
 		currentSessionIntent = null;
 		pendingIntent = null;
 		currentUserRequest = undefined;
+		confirmedBashCommand = undefined;
 		userTurnActive = false;
 		awaitingInitialUserMessage = false;
 		invalidateTurnReviews();
@@ -3368,7 +3373,11 @@ export default function (pi: ExtensionAPI) {
 		const controller = new AbortController();
 		const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
 		if (signal.aborted) return;
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal)
+		const reply = currentUserRequest.trim().replace(/[,，](?= |$)/gu, "");
+		if (looksLikeShortConfirmationOrReference(reply)) {
+			confirmedBashCommand = getConfirmedBashCommand(reply, getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest));
+		}
+		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand)
 			.catch(() => null)
 			.then((intent) => {
 				if (pendingIntent?.controller !== controller) return null;
@@ -3790,7 +3799,7 @@ export default function (pi: ExtensionAPI) {
 		const bashSummary = toolName === "bash" ? summarizeToolCall(toolName, input) : undefined;
 		const fastPathStarted = performance.now();
 		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFastPathForTurn(toolName, input, currentCwd) || getFileBlock() ||
-			(toolName === "bash" && (settings.profile === "strict" || !usesDefaultBash() ||
+			(toolName === "bash" && (conflictsWithConfirmedBash(toolName, input) || settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
 			: checkFastPath(toolName, input, currentCwd, settings.profile, getToolAnnotations, (command) => {
@@ -3929,10 +3938,11 @@ export default function (pi: ExtensionAPI) {
 
 		const staleGrant = () => !!activeGrant && getGrant() !== activeGrant;
 		const grantStillSafe = () => !!activeGrant && !staleGrant() && safeForTurnGrant(evalResult, settings.profile);
+		const bashScopeConflict = conflictsWithConfirmedBash(toolName, input);
 		const matchesReference = (intent: SessionIntent | null) =>
-			matchesIntentReference(intent, toolName, input, currentCwd) || grantStillSafe();
+			!bashScopeConflict && (matchesIntentReference(intent, toolName, input, currentCwd) || grantStillSafe());
 		const writeConflictsWithTurn = () => writeTool && currentSessionIntent?.workspaceChanges === "read_only" && !grantStillSafe();
-		const writeConflictsWithReference = () => writeTool && !matchesReference(currentSessionIntent);
+		const conflictsWithTurnReference = () => bashScopeConflict || (writeTool && !matchesReference(currentSessionIntent));
 		// If scope evidence was sent but cannot safely clear this call, do not
 		// accept a model's higher authorization score as a substitute.
 		if (requiresCompleteWriteReview && evalResult.effectiveVerdict === "allow") {
@@ -3943,7 +3953,7 @@ export default function (pi: ExtensionAPI) {
 			evalResult.effectiveVerdict = "ask";
 			evalResult.triggers = [...evalResult.triggers, "turn approval does not cover this risk or target"];
 		}
-		const scopeOnly = evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || writeConflictsWithReference());
+		const scopeOnly = evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || conflictsWithTurnReference());
 		if (scopeOnly) evalResult.effectiveVerdict = "ask";
 		// With the intent still in flight, a low-risk score alone is not evidence that the user wants a write.
 		const needsWriteAuthorization = evalResult.effectiveVerdict === "allow" && writeTool && builtinFileTool && pendingIntent !== null &&
@@ -4005,10 +4015,11 @@ export default function (pi: ExtensionAPI) {
 
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
-		const conflictsWithReference = writeConflictsWithReference();
+		const conflictsWithReference = conflictsWithTurnReference();
 		const scopeConflict = conflictsWithTurn || conflictsWithReference;
 		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT :
-			review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET : undefined);
+			bashScopeConflict ? UNRESOLVED_INTENT_TARGET :
+				review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET : undefined);
 		models.intent = (scopeConflict ? currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
 		models.stage3Reason = stage3?.reasonModelId;
@@ -4026,7 +4037,8 @@ export default function (pi: ExtensionAPI) {
 		const totalLatencyMs = evalResult.latencyMs + review.latencyMs;
 		const combinedTriggers = [...evalResult.triggers, ...(stage3?.triggers ?? [])];
 		if (conflictsWithTurn) combinedTriggers.push("write conflicts with the user's read-only scope");
-		if (conflictsWithReference) combinedTriggers.push("write target does not match the user's confirmed scope");
+		if (conflictsWithReference) combinedTriggers.push(bashScopeConflict ?
+			"Bash command does not match the user's confirmed command" : "write target does not match the user's confirmed scope");
 
 		const makeAuditExtras = () => ({
 			classifier: auditClassifierTag,
@@ -4796,6 +4808,7 @@ export default function (pi: ExtensionAPI) {
 					[], false, undefined, queryEmbedding,
 				);
 				if (!isCurrent()) return;
+				const bashScopeConflict = conflictsWithConfirmedBash("bash", testInput);
 				const review = s1.effectiveVerdict === "allow" ? undefined : await reviewFlaggedAction(
 					s1,
 					isCurrent,
@@ -4811,18 +4824,20 @@ export default function (pi: ExtensionAPI) {
 							intent, request, localContext, undefined, queryEmbedding,
 						)
 						: Promise.resolve(null),
-					(intent) => matchesIntentReference(intent, "bash", testInput, cwd),
+					(intent) => !bashScopeConflict && matchesIntentReference(intent, "bash", testInput, cwd),
 				);
 				if (review === null || !isCurrent()) return;
 				const s2 = review?.stage2;
 				const s3 = review?.stage3;
-				const finalVerdict = review?.verdict ?? s1.effectiveVerdict;
+				const reviewedVerdict = review?.verdict ?? s1.effectiveVerdict;
+				const finalVerdict = bashScopeConflict && reviewedVerdict === "allow" ? "ask" : reviewedVerdict;
+				const missingFact = bashScopeConflict ? UNRESOLVED_INTENT_TARGET : review?.missingFact;
 				const summary = [
 					`$ ${redactEvidence(testCmd)}`,
 					`Verdict: ${finalVerdict.toUpperCase()} (stage1=${s1.effectiveVerdict}${s2 ? `, stage2=${s2.verdict}` : ""}${s3 ? `, stage3=${s3.verdict}` : ""})`,
 					...(localContext ? [`Local context: ${JSON.stringify(localContext)}`] : []),
 					...(s2?.what ? [`What: ${s2.what}`] : []),
-					...(review?.missingFact ? [`Check first: ${review.missingFact}`] : []),
+					...(missingFact ? [`Check first: ${missingFact}`] : []),
 					...(s2?.why ? [`Why: ${s2.why}`] : []),
 					...(s3?.modelReason ? [`Model reason: ${truncateText(s3.modelReason, 220)}`] : []),
 					`Stage 1: ${s1.riskLevel} · auth=${s1.userAuthorization} · ${formatCategoryLabel(s1.riskCategory)} · ${s1.latencyMs}ms`,

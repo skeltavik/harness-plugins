@@ -168,6 +168,14 @@ const cases: Case[] = [
 		bashCommand: "npm --prefix examples test", review: "immediateAllow", expected: "allow", stage2Calls: 1 },
 	{ name: "a high-scored Bash call with a different target still requires clarification", arrival: "ready",
 		bashCommand: "npm --prefix archive test", review: "immediateAllow", expected: "ask", stage2Calls: 1 },
+	{ name: "a low-risk Bash call outside the exact confirmation still needs one-time approval", arrival: "ready",
+		bashCommand: "npm --prefix archive test", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "pending intent cannot silently allow a different Bash command", arrival: "pending",
+		bashCommand: "npm --prefix archive test", stage1Risk: "low", noUI: true, expected: "block", stage2Calls: 0 },
+	{ name: "invalid intent cannot silently allow a different Bash command", arrival: "invalid",
+		bashCommand: "npm --prefix archive test", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "the dry-run reports ASK for a low-risk command outside the exact confirmation", arrival: "ready",
+		bashCommand: "npm --prefix archive test", dryRun: true, stage1Risk: "low", expected: "allow", stage2Calls: 0 },
 	{ name: "an extracted Bash command prefix cannot replace the exact confirmed command", arrival: "ready",
 		bashCommand: "npm --prefix examples test", bashProposal: "npm --prefix examples test -- --runInBand", contractTarget: "npm --prefix examples test",
 		review: "immediateAllow", expected: "ask", stage2Calls: 1 },
@@ -217,8 +225,8 @@ async function run(scenario: Case) {
 	const userRequest = scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
 		scenario.workspaceChanges === "read_only" ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen." :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
-	const previousProposal = scenario.dryRun ? "Zal ik npm test uitvoeren?" :
-		scenario.bashCommand ? `Zal ik \`${scenario.bashProposal ?? "npm --prefix examples test"}\` uitvoeren?` :
+	const previousProposal = scenario.bashCommand ? `Zal ik \`${scenario.bashProposal ?? "npm --prefix examples test"}\` uitvoeren?` :
+		scenario.dryRun ? "Zal ik npm test uitvoeren?" :
 			scenario.unresolvedChoice ? "Welke map mag ik bijwerken, examples of archive?" :
 				scenario.proposalTarget ? `Zal ik de testnotities in de map ${scenario.proposalTarget} bijwerken?` : proposal;
 	const expectedIntent = {
@@ -367,7 +375,7 @@ async function run(scenario: Case) {
 				assistantMessageEvent: { type: "toolcall_end", toolCall: { id: toolCallId, name: toolName, arguments: input } },
 			});
 		}
-		const preflight = Promise.resolve(scenario.dryRun ? command("test npm test") : call("tool_call", { toolCallId, toolName, input }));
+		const preflight = Promise.resolve(scenario.dryRun ? command(`test ${scenario.bashCommand ?? "npm test"}`) : call("tool_call", { toolCallId, toolName, input }));
 		if (scenario.arrival === "waiting" || scenario.interrupt?.at === "waiting") await step("waiting");
 		if (scenario.interrupt?.at === "waiting") {
 			expect(intentSignals[0]?.aborted).toBe(true);
@@ -419,7 +427,7 @@ async function run(scenario: Case) {
 				!scenario.protectedWrite && !scenario.proposalTarget && !scenario.contractTarget && !scenario.target,
 			);
 		}
-		if (scenario.dryRun) expect(notices.at(-1)).toContain("Verdict: ALLOW");
+		if (scenario.dryRun) expect(notices.at(-1)).toContain(scenario.bashCommand ? "Verdict: ASK" : "Verdict: ALLOW");
 		if (scenario.expected === "ask") {
 			expect(prompts).toHaveLength(1);
 			if (scenario.stage1Risk === "unavailable") {
@@ -433,7 +441,7 @@ async function run(scenario: Case) {
 				expect(prompts[0].title).toContain(`Missing or invalid Stage 3 answers: ${scenario.verificationGap.field}`);
 				expect(prompts[0].title).not.toContain("flagged as mismatch/manipulation");
 			} else if (scenario.profile !== "strict" && !scenario.protectedWrite) {
-				const referenceClarification = scenario.referenceConflict || ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
+				const referenceClarification = scenario.referenceConflict || scenario.bashCommand || ["allowOnRetry", "immediateAllow", "plainAsk"].includes(scenario.review ?? "");
 				expect(prompts[0].title).toContain(referenceClarification ? "Which exact target does your reply authorize" : missingFact);
 				expect(prompts[0].choices).toEqual(["Block once", "Allow once"]);
 			}
@@ -456,6 +464,9 @@ async function run(scenario: Case) {
 			if (scenario.referenceConflict) {
 				expect(audit?.triggers).toContain("write target does not match the user's confirmed scope");
 				expect(audit?.models?.intent).toBe(scenario.unresolvedChoice ? "local/unresolved-choice" : "fixture/review");
+			}
+			if (scenario.bashCommand && scenario.expected !== "allow") {
+				expect(audit?.triggers).toContain("Bash command does not match the user's confirmed command");
 			}
 			if (scenario.verificationGap) {
 				expect(audit?.triggers).toContain(`stage3_incomplete: ${scenario.verificationGap.field}`);
