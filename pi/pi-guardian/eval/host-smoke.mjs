@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -34,18 +34,6 @@ if (process.argv[2] !== "--isolated") {
 		}
 		execFileSync("git", ["archive", "--output", archive, "HEAD", "package.json", "pi"], { cwd: repository });
 		execFileSync("tar", ["-xf", archive, "-C", installedSource]);
-		if (webSearchOnly) {
-			// Pi's local-path installer registers a source; provision the standalone
-			// package's sole private runtime dependency from the locked install.
-			const addon = "pi/codex-web-search";
-			const manifest = JSON.parse(readFileSync(join(installedSource, addon, "package.json"), "utf8"));
-			assert.deepEqual(Object.keys(manifest.dependencies), ["typebox"], "Update clean-install dependency staging");
-			const dependency = realpathSync(join(repository, addon, "node_modules/typebox"));
-			const box = JSON.parse(readFileSync(join(dependency, "package.json"), "utf8"));
-			assert.equal(box.version, manifest.dependencies.typebox);
-			assert.equal(Object.keys(box.dependencies ?? {}).length, 0, "Stage TypeBox's runtime dependencies too");
-			cpSync(dependency, join(installedSource, addon, "node_modules/typebox"), { recursive: true, dereference: true });
-		}
 		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...argumentsForVersion, ...(webSearchOnly ? ["--web-search"] : [])], {
 			cwd,
 			env: {
@@ -106,7 +94,8 @@ if (process.argv[2] !== "--isolated") {
 		const shipped = manifest.pi.extensions.map((path) => resolve(source, path)).sort();
 		assert.deepEqual(runner.getExtensionPaths().sort(), shipped, "Pi did not load exactly the staged manifest entries");
 		if (webSearchOnly) {
-			const require = createRequire(join(source, "package.json"));
+			assert.deepEqual(extensionsResult.warnings?.filter(({ path }) => path === join(source, "package.json")) ?? [], [], "Unexpected standalone package warning");
+			const require = createRequire(sdkEntry);
 			const { Check } = await import(require.resolve("typebox/value"));
 			const tools = runner.getAllRegisteredTools().filter(({ definition }) => definition.name === "web_search");
 			assert.equal(tools.length, 1);

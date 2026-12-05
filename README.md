@@ -35,7 +35,7 @@ pi install "$HOME/src/harness-plugins"
 pi install "$HOME/src/harness-plugins/pi/next-prompt"
 ```
 
-Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md#prerequisites).
+Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
 
 ### Codex Web Search
 
@@ -63,22 +63,6 @@ If you are migrating from `omp-harness-plugins`, remove the old link or plugin r
 
 Native Codex adds a **separate preset** for native Codex compaction on unmodified DSH `0.2.2-rc.1` and `0.2.2-rc.5`. Follow the [local bundle setup](dsh/native-codex-plugin/README.md#installatie-en-gebruik), then start a new session with the **Native Codex** preset. Existing presets keep their compaction behavior.
 
-## Repository layout
+## Updating and contributing
 
-```text
-pi/        Pi packages, plus shared compatibility checks in pi/compat/
-omp/       Oh My Pi plugins
-dsh/       DeepSeek Harness plugins
-```
-
-The root `package.json` is the Pi install catalog. Individual plugin directories carry their own setup and compatibility requirements. Run `npm run plugins` to see the inventory or read the [contributor guide](CONTRIBUTING.md) to check a package.
-
-## Updating and testing
-
-Disable an old package or local copy before enabling its replacement to prevent duplicate handlers. Keep credentials, personal settings, sessions, and caches outside Git.
-
-### Pi compatibility checks
-
-CI tests all four Pi extensions on Linux against the latest stable Pi from the official npm registry. This runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Guardian also gets a macOS smoke test on PRs, pushes and manual runs. The Linux tests run offline after dependency installation. The host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
-
-The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a plugin, include it in the [shared package inventory](pi/compat/repo-inventory.mjs).
+Disable an old package or local copy before enabling its replacement to prevent duplicate handlers. Keep credentials, personal settings, sessions, and caches outside Git. See [Contributing](CONTRIBUTING.md) for local checks; CI tests the latest stable Pi.
