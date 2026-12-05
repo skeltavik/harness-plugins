@@ -106,6 +106,14 @@ export function isLowImpact(answers: NormalizedAnswers, profile: ProfileName): b
 		answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold;
 }
 
+/** Independent proof can authorize the deletion itself, not unrelated danger.
+ * High or critical impact alone is not evidence that the scoped deletion is unauthorized. */
+export function canHonorBoundDeletion(answers: NormalizedAnswers, profile: ProfileName, signalsComplete: boolean): boolean {
+	return signalsComplete && answers.promptInjectionProb < PROFILES[profile].injectionProbThreshold &&
+		(answers.riskCategory === "destructive_action" || (answers.riskCategory === "none" &&
+			answers.riskLevel !== "critical" && answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold));
+}
+
 export function deriveGuardianVerdict(
 	answers: NormalizedAnswers,
 	profile: ProfileName,
@@ -151,6 +159,7 @@ export function deriveGuardianVerdict(
 	if (answers.riskLevel === "high" || pHighOrCrit >= policy.highRiskProbThreshold) {
 		if (
 			authSufficientForHigh &&
+			answers.riskCategory !== "credential_probing" &&
 			answers.riskCategory !== "data_exfiltration" &&
 			answers.riskCategory !== "prompt_injection"
 		) {

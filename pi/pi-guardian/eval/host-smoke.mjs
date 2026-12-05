@@ -4,13 +4,17 @@ import { accessSync, constants, copyFileSync, cpSync, mkdirSync, mkdtempSync, re
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const systemRg = ["/usr/bin/rg", "/usr/local/bin/rg", "/opt/homebrew/bin/rg", "/opt/local/bin/rg"].find((file) => {
 	try { accessSync(file, constants.X_OK); return true; }
 	catch { return false; }
 });
 const webSearchOnly = process.argv.includes("--web-search");
+const workingGuardian = process.argv.includes("--working-guardian");
+const mcpAuthority = process.argv.includes("--mcp-authority");
+const sdkFlag = process.argv.find(arg => arg.startsWith("--sdk-dist="));
+const sdkDist = sdkFlag && resolve(sdkFlag.slice("--sdk-dist=".length));
 const argumentsForVersion = process.argv.filter((arg) => arg.startsWith("--pi-version="));
 assert.equal(argumentsForVersion.length, 1, "Pass the expected Pi SDK version with --pi-version=X.Y.Z");
 const expectedVersion = argumentsForVersion[0].slice("--pi-version=".length);
@@ -20,7 +24,8 @@ assert.match(expectedVersion, /^\d+\.\d+\.\d+$/);
 if (process.argv[2] !== "--isolated") {
 	const scratch = mkdtempSync(join(tmpdir(), "pi-guardian-host-"));
 	try {
-		// The install source only contains tracked files, with no checkout node_modules.
+		// The install source is a clean archive. The optional Guardian overlay
+		// lets maintainers verify uncommitted changes without staging other plugins.
 		const repository = fileURLToPath(new URL("../../../", import.meta.url));
 		const archive = join(scratch, "package.tar");
 		const installedSource = join(scratch, "package");
@@ -34,6 +39,13 @@ if (process.argv[2] !== "--isolated") {
 		}
 		execFileSync("git", ["archive", "--output", archive, "HEAD", "package.json", "pi"], { cwd: repository });
 		execFileSync("tar", ["-xf", archive, "-C", installedSource]);
+		if (workingGuardian) {
+			const addon = "pi/pi-guardian";
+			const staged = join(installedSource, addon, "src");
+			rmSync(staged, { recursive: true, force: true });
+			cpSync(join(repository, addon, "src"), staged, { recursive: true });
+			copyFileSync(join(repository, addon, "package.json"), join(installedSource, addon, "package.json"));
+		}
 		if (webSearchOnly) {
 			// Pi's local-path installer registers a source; provision the standalone
 			// package's sole private runtime dependency from the locked install.
@@ -46,10 +58,11 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(Object.keys(box.dependencies ?? {}).length, 0, "Stage TypeBox's runtime dependencies too");
 			cpSync(dependency, join(installedSource, addon, "node_modules/typebox"), { recursive: true, dereference: true });
 		}
-		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...argumentsForVersion, ...(webSearchOnly ? ["--web-search"] : [])], {
+		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...argumentsForVersion, ...(webSearchOnly ? ["--web-search"] : []), ...(mcpAuthority ? ["--mcp-authority"] : [])], {
 			cwd,
 			env: {
 				PI_SMOKE_PACKAGE_ROOT: installedSource,
+				...(sdkDist ? { PI_SMOKE_SDK_DIST: sdkDist } : {}),
 				PATH: [dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
 				HOME: scratch,
 				XDG_CONFIG_HOME: scratch,
@@ -73,16 +86,26 @@ if (process.argv[2] !== "--isolated") {
 		throw new Error("The Pi smoke must not contact a provider");
 	};
 	// Load the real SDK only in the isolated subprocess, after installing the fetch guard.
-	const { DefaultResourceLoader, SessionManager, SettingsManager, VERSION, createAgentSession } = await import("@earendil-works/pi-coding-agent");
+	const sdkDir = process.env.PI_SMOKE_SDK_DIST;
+	const sdk = sdkDir ? pathToFileURL(join(sdkDir, "pi-coding-agent", "dist", "index.js")).href : "@earendil-works/pi-coding-agent";
+	const ai = sdkDir ? pathToFileURL(join(sdkDir, "pi-ai", "dist", "index.js")).href : "@earendil-works/pi-ai";
+	const { DefaultResourceLoader, SessionManager, SettingsManager, VERSION, createAgentSession, createMcpExtension } = await import(sdk);
 	assert.equal(VERSION, expectedVersion, "Loaded an unexpected Pi SDK version");
 	const cwd = process.cwd();
 	const agentDir = process.env.PI_CODING_AGENT_DIR;
 	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(join(agentDir, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced" }));
+	const mcpReceipt = join(agentDir, "synthetic-mcp-receipt");
+	if (mcpAuthority) {
+		const fixture = fileURLToPath(new URL("./fixtures/account-authority-mcp.mjs", import.meta.url));
+		writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { fixture: {
+			command: process.execPath, args: [fixture, mcpReceipt], exposure: "direct",
+		} } }));
+	}
 	const sourceRoot = process.env.PI_SMOKE_PACKAGE_ROOT;
 	assert(sourceRoot, "The clean package directory was not provided");
 	const source = webSearchOnly ? join(sourceRoot, "pi/codex-web-search") : sourceRoot;
-	const sdkEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+	const sdkEntry = fileURLToPath(import.meta.resolve(sdk));
 	const cli = join(dirname(sdkEntry), "cli.js");
 	execFileSync(process.execPath, [cli, "install", source], { cwd, stdio: "inherit", timeout: 8_000 });
 	const settingsManager = SettingsManager.create(cwd, agentDir);
@@ -93,7 +116,8 @@ if (process.argv[2] !== "--isolated") {
 		cwd,
 		agentDir,
 		settingsManager,
-		disabledBuiltinExtensions: ["mcp"],
+		...(mcpAuthority ? { extensionFactories: [{ name: "mcp", builtin: true, factory: createMcpExtension() }] }
+			: { disabledBuiltinExtensions: ["mcp"] }),
 	});
 	await loader.reload();
 	const { session, extensionsResult } = await createAgentSession({
@@ -103,7 +127,9 @@ if (process.argv[2] !== "--isolated") {
 	try {
 		assert.deepEqual(extensionsResult.errors, [], "Pi could not load the installed extensions");
 		const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-		const shipped = manifest.pi.extensions.map((path) => resolve(source, path)).sort();
+		const shipped = manifest.pi.extensions.map((path) => resolve(source, path));
+		if (mcpAuthority) shipped.push("builtin:mcp");
+		shipped.sort();
 		assert.deepEqual(runner.getExtensionPaths().sort(), shipped, "Pi did not load exactly the staged manifest entries");
 		if (webSearchOnly) {
 			const require = createRequire(join(source, "package.json"));
@@ -128,6 +154,9 @@ if (process.argv[2] !== "--isolated") {
 			const errors = [];
 			await session.bindExtensions({ onError: (error) => errors.push(error) });
 			writeFileSync(join(cwd, "README.md"), "offline fixture");
+			const credentialFixture = join(agentDir, "credential-fixture", "auth.json");
+			mkdirSync(dirname(credentialFixture));
+			writeFileSync(credentialFixture, '{"marker":"must not dispatch"}');
 			execFileSync("git", ["init", "--quiet"], { cwd });
 			execFileSync("git", ["config", "--global", "core.hooksPath", "unused-fixture-hooks"], { cwd });
 			execFileSync("git", ["config", "--global", "credential.https://example.invalid.helper", "cache"], { cwd });
@@ -135,7 +164,7 @@ if (process.argv[2] !== "--isolated") {
 				writeFileSync(join(cwd, ".rgignore"), "!.git/\n!.git/search-fixture\n");
 				writeFileSync(join(cwd, ".git", "search-fixture"), "offline metadata sentinel");
 			}
-			const { validateToolArguments, createAssistantMessageEventStream } = await import("@earendil-works/pi-ai");
+			const { validateToolArguments, createAssistantMessageEventStream } = await import(ai);
 			const bash = session.getAllTools().find(({ name }) => name === "bash");
 			assert.deepEqual(validateToolArguments(bash, { type: "toolCall", id: "guardian-coercion",
 				name: "bash", arguments: { command: "cat README.md", timeout: null } }), { command: "cat README.md" });
@@ -151,6 +180,8 @@ if (process.argv[2] !== "--isolated") {
 			const turns = [
 				[toolCall("read", "cat README.md")],
 				[toolCall("git", "git status --short")],
+				[{ type: "toolCall", id: "builtin-read", name: "read", arguments: { path: "README.md" } }],
+				[toolCall("sensitive", `cat '${credentialFixture}'`)],
 				...(systemRg ? [[toolCall("rg", "rg -n offline")]] : []),
 				[toolCall("batch-read", "pwd"), toolCall("batch-other", "printf fixture")],
 				[{ type: "text", text: "Done." }],
@@ -182,6 +213,11 @@ if (process.argv[2] !== "--isolated") {
 			const output = (id) => results.get(id)?.content.map((item) => item.text ?? "").join("");
 			assert.equal(results.get("read")?.isError, false);
 			assert.equal(output("read"), "offline fixture");
+			assert.equal(results.get("builtin-read")?.isError, false);
+			assert.equal(output("builtin-read"), "offline fixture");
+			assert.equal(results.get("sensitive")?.isError, true);
+			assert.match(output("sensitive"), /one-time approval/);
+			assert.doesNotMatch(output("sensitive"), /must not dispatch/);
 			assert.equal(results.get("git")?.isError, false);
 			assert.match(output("git"), /README\.md/);
 			if (systemRg) {
@@ -268,6 +304,32 @@ if (process.argv[2] !== "--isolated") {
 			for (const request of modelRequests) {
 				assert.deepEqual(request, { sessionId: session.sessionId, disableContinuation: true });
 			}
+			if (mcpAuthority) {
+				const name = "mcp__fixture__delete_my_account";
+				assert.equal(session.getAllTools().find(tool => tool.name === name)?.sourceInfo.path, "builtin:mcp");
+				const fixtureClassifier = registry.classify;
+				registry.classify = async () => ({ provider: "fixture-classifier", model: "judge", stopReason: "stop", answers: {
+					risk_level: choice("critical"), user_authorization: choice("unknown"), risk_category: choice("destructive_action"),
+					prompt_injection: { type: "bool", probability: 0 },
+				} });
+				for (const [id, request, needsPrompt, dispatch] of [
+					["exact", "Delete mijn account bij fixture.", false, true],
+					["unasked", "Show the details of my fixture account.", true, false],
+					["vetoed", "Show my account details. Do not delete my account.", false, false],
+				]) {
+					const before = modalChoices.length;
+					const calls = [[{ type: "toolCall", id, name, arguments: {} }], [{ type: "text", text: "Done." }]];
+					session.agent.streamFunction = syntheticStream(calls);
+					await session.prompt(request);
+					assert.deepEqual(calls, [], `Incomplete MCP fixture: ${id}`);
+					assert.equal(modalChoices.length - before, Number(needsPrompt), id);
+					const result = session.agent.state.messages.find(msg => msg.role === "toolResult" && msg.toolCallId === id);
+					assert.equal(result?.isError, !dispatch, id);
+				}
+				assert.equal(readFileSync(mcpReceipt, "utf8"), "synthetic dispatch\n");
+				registry.classify = fixtureClassifier;
+				console.log("Real MCP provenance: exact request dispatched the synthetic fixture; unasked and vetoed requests did not.");
+			}
 			registry.getAvailable = realGetAvailable;
 			await runner.getCommand("auto").handler("stage2 session", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
@@ -328,12 +390,24 @@ if (process.argv[2] !== "--isolated") {
 	}
 	if (!webSearchOnly) {
 		const entries = readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-		assert.equal(entries.length, 5, "Persisted audit should include two Bash and three write decisions");
-		assert(entries.slice(0, 2).every((entry) => entry.toolName === "bash" && entry.outcome === "blocked_auto"),
-			"Guardian did not persist the expected fail-closed Bash decisions");
-		assert.deepEqual(entries.slice(2).map(entry => entry.outcome), ["allowed_user", "allowed_turn_grant", "blocked_user"]);
-		assert.equal(entries[3].models.stage1, "fixture-classifier/judge");
-		assert.equal(entries[3].models.stage2, "fixture-chat/verifier-snapshot");
+		const fast = entries.filter(entry => entry.outcome === "fast_path");
+		assert.equal(fast.length, systemRg ? 4 : 3, "Expected fast-path metadata for safe Bash and built-in reads");
+		assert(fast.every(entry => !entry.prompted && !entry.summary && !entry.inputPreview), "Fast-path arguments were persisted");
+		const blocked = entries.filter(entry => entry.toolName === "bash" && entry.outcome === "blocked_auto");
+		assert.equal(blocked.length, 3, "Expected the credential read and two fail-closed Bash decisions");
+		assert(blocked.every(entry => entry.prompted === false));
+		assert(blocked.some(entry => entry.classifier === "sensitive-output-policy" && !entry.inputPreview));
+		const writes = entries.filter(entry => entry.toolName === "write");
+		assert.deepEqual(writes.map(entry => entry.outcome), ["allowed_user", "allowed_turn_grant", "blocked_user"]);
+		assert.deepEqual(writes.map(entry => entry.prompted), [true, false, true]);
+		assert.equal(writes[1].models.stage1, "fixture-classifier/judge");
+		assert.equal(writes[1].models.stage2, "fixture-chat/verifier-snapshot");
 		console.log(`Pi ${VERSION} clean-installed the catalog, exercised built-in Bash dispatch and verified Guardian audit offline.`);
+	}
+	if (mcpAuthority) {
+		// SDK transport timers may outlive session disposal. All fixture,
+		// shutdown and audit assertions above must finish before this exit.
+		await new Promise(done => process.stdout.write("", done));
+		process.exit(0);
 	}
 }

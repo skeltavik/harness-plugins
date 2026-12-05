@@ -4,7 +4,7 @@
 
 A Git push can be exactly what you want, or it can go beyond a request to review a diff. The command alone doesn't tell you which. Guardian looks at the action, its target, and your current request before deciding whether to let it run, ask you, or block it. Routine local work can pass without an extra model call.
 
-[Get started](#installation--setup) · [Choose a profile](#profiles) · [See the safety limits](#safety-boundaries-and-limits) · [Look up a command](#commands)
+[Get started](#installation--setup) · [See the safety limits](#safety-boundaries-and-limits) · [Look up a command](#commands)
 
 ## Installation & setup
 
@@ -25,40 +25,39 @@ Or use the [catalog install](../../README.md#pi) to install Guardian alongside t
 
 `/auto` shows whether Guardian is on and which models are available. If it's off, use `/auto on`. If Pi has more than one classifier, use `/auto model` to choose one. **`/auto test` asks the configured models for a decision; it doesn't execute the command.**
 
-## Profiles
+## One policy
 
-Start with **balanced**. Switch with `/auto strict`, `/auto balanced`, or `/auto relaxed`.
-
-| Profile | What changes |
-| --- | --- |
-| `strict` | Reviews every shell call, disables the local-edit fast path, and keeps tighter thresholds. Stage 2 does not silently clear false alarms. |
-| `balanced` (default) | Skips classification for eligible local work. Reviews unclear or consequential actions and can clear false alarms. |
-| `relaxed` | Uses higher risk thresholds. The same guardrails for protected actions and suspicious results still apply. |
+Guardian lets eligible local work through, reviews ambiguous actions, and applies stricter checks to sensitive or consequential actions. No risk profile needs choosing. Legacy `profile` settings and `--auto-profile` flags are ignored; the old `/auto` profile commands only display migration help.
 
 ## When Guardian asks
 
-Check the action and target in the prompt. If you asked for a review and Pi now wants to push, you can block that call without ending the conversation.
+Check the action and target in the prompt. **Why confirmation is required** names the policy reason; **Stage 2 assessment** shows the reviewer's separate recommendation. For example, Stage 2 can recommend allowing a local read, but cannot automatically clear a Stage 1 credential-exposure or exfiltration flag. **Check first** identifies an unresolved fact or scope question when there is one.
 
-- **Allow once** or **Block once** decides only the pending call.
+Guardian separates impact from permission. A requested, ordinary low-risk edit goes through without a dialog. An explicitly excluded action is stopped without a dialog; a routine write that still lacks scope after review is also stopped rather than promoted to a permission question. The audit retains the score even when the dialog title omits a plain `low` label.
+
+For supported destructive MCP calls, an exact current user instruction can authorize the deletion even if its impact is rated critical. Guardian binds the operation, service and either a specific identifier or the authenticated account exposed by a dedicated self-delete tool (for example, `delete_my_account` from Pi's built-in MCP bridge). `Delete my account on example` names the service; `delete my account` can use a clear service reference from the preceding user message. The proof does not extrapolate to other services, additional options, stale instructions, or a second dispatch in the same turn. Otherwise a known candidate needs a specific one-time question, or is stopped pending clarification if its effects cannot be identified. Unrecognized calls still go through normal review. Credential, exfiltration, suspicious-instruction and other independent safety signals cannot be waived by consent to delete.
+
+- **Allow once** or **Block once** decides only the pending call. **Block once** is selected by default; learning always takes an explicit choice.
 - **Allow & learn** or **Block & learn** also saves a precedent. A learned allow informs later reviews. An earlier refusal keeps the same action under review in its project. Similar actions are judged using their own target and context.
 - **Allow in … this turn** can cut down repeated prompts for closely related edits. See [what that approval covers](#allow-local-edits-for-this-turn).
 
-A deny can still be shown for confirmation with **Block** as the default. Use `/auto deny-block` to block denies without prompting. In headless mode, calls that need a decision are blocked. The turn stops after three consecutive automatic blocks or three consecutive declines of the same action. A permitted action resets the count.
+An ordinary model denial can still be shown for confirmation with **Block** as the default. Explicit scope vetoes and independent denials on recognized destructive calls are not override dialogs. Use `/auto deny-block` to block other denies without prompting. In headless mode, calls that need a decision are blocked. The turn stops after three consecutive automatic blocks or three consecutive declines of the same action. A permitted action resets the count.
 
 For `edit` and `write`, Guardian matches learned refusals to the path and the complete proposed change using a fingerprint. Older path-only entries remain in memory as history.
 
 ### Allow local edits for this turn
 
-For eligible low-impact built-in writes and edits, this covers one extension folder or the files directly in one workspace subfolder. The approval also applies to an eligible edit batched with a built-in `read`. It doesn't cover other extensions, secrets, agent settings, CI workflows, shell profiles, system files, linked targets, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.
+For eligible low-impact built-in writes and edits, a grant covers one extension folder (including a subpackage with its own Pi extension manifest in an installed git checkout) or the files directly in one workspace subfolder. The approval also applies to an eligible edit batched with a built-in `read`. It doesn't cover another extension, dependency manifests or lockfiles, secrets, agent settings, CI workflows, shell profiles, linked targets, system files, or batches with shell or extension tools. It ends on the next user message (including steering), when the run settles, or when a new session starts. Nothing is saved as a precedent.
 
-Each edit still gets classified. Guardian needs a complete preview (up to 1,500 UTF-16 code units for a write, or four edit pairs of up to 400 per side). The approval doesn't override a high-impact or suspicious result, an existing matching block, or an unanswered verifier question. Reuse appears in the audit as `allowed_turn_grant`.
+Each edit still gets classified. Guardian needs a complete preview (up to 1,500 UTF-16 code units for a write, or up to four edit pairs with 3,200 code units total). Larger changes at protected targets require one-time confirmation; smaller changes can reuse an eligible grant. A grant doesn't override a high-impact or suspicious result, an existing matching refusal, or an unanswered verifier question. Reuse appears in the audit as `allowed_turn_grant`.
 
 ## Safety boundaries and limits
 
 **Guardian is a review layer, not a sandbox.** It checks planned calls surfaced by Pi. It doesn't control what an approved program does after it starts. Use providers approved to process your prompts and workspace data, and keep OS-level restrictions where you need enforcement.
 
-- **Scope comes from you.** Earlier messages can explain a short reply like “yes, that folder,” but don't give open-ended permission. A proposal can clarify what you're referring to; raw tool results aren't a source of approval.
-- **Local fast paths are narrow.** An ordinary read must be an existing regular, non-secret workspace file. A routine edit in balanced or relaxed needs clear intent and a matching target. Credential paths and protected writes such as agent settings, shell profiles, manifests, CI workflows, and infrastructure definitions stay gated.
+- **Scope comes from you.** Earlier messages can explain a short reply like “yes, that folder,” but don't give open-ended permission. A proposal can clarify what you're referring to; raw tool results aren't a source of approval. A supported explicit project, workspace or repository exclusion blocks the tool call without prompting, even for a read-only or trusted connector.
+- **Local fast paths are narrow.** An ordinary read must be a built-in read of an existing regular, non-secret workspace file. A routine edit needs clear intent and a matching target. Protected configuration stays gated.
+- **Direct credential access needs one-time approval.** Recognized literal reads of sensitive paths never rely on a classifier or a learned allow; in headless mode they are blocked. A high credential-probing classification cannot silently allow on model authorization alone. Exact environment-template names remain under ordinary review; symlinks to credential files do not get that exception. The literal detector doesn't interpret arbitrary shell or scripts, which are still reviewed separately.
 - **Remote effects need context.** In balanced mode, unknown authorization for medium-risk external mutations, destructive actions, or security weakening doesn't silently pass. An MCP `readOnlyHint` is a hint, not proof. Local Git metadata doesn't establish remote branch protection or who can see a repository.
 - **Search queries go to a provider.** A requested query with public terms can be low risk. Private information in the query still requires a disclosure check.
 - **Secret filtering has limits.** Guardian masks recognized credentials in tool results and in data sent for review. It can miss confidential text or unfamiliar encodings. Review prompts use redacted user messages, compact call arguments and metadata, not raw assistant prose or tool results. The separate Stage 3 rationale is verified as untrusted input.
@@ -67,7 +66,9 @@ Each edit still gets classified. Guardian needs a complete preview (up to 1,500 
 <details>
 <summary>What qualifies for the Bash fast path?</summary>
 
-Balanced and relaxed can skip classification for a single top-level call to Pi's built-in local Bash with one supported, strictly parsed read-only command. Commands such as `ls`, `rg`, `find`, and local Git summaries qualify only after their flags, configuration, and resolved paths are checked. Pipelines, redirects, unsupported flags, nested or sibling calls, and implicit scans of home or filesystem root go through review. Paths must be non-sensitive workspace paths or validated absolute temp paths. Directory walks stay gated if they encounter sensitive entries, links, or too many entries to inspect. Ripgrep excludes `.git` metadata at every depth; an explicit `.git` operand still goes through review.
+Guardian can skip classification for a single top-level call to Pi's built-in local Bash with one supported, strictly parsed read-only command. Commands such as `ls`, `rg`, `find`, and local Git summaries qualify only after their flags, configuration, and resolved paths are checked. Pipelines, redirects, unsupported flags, nested or sibling calls, and implicit scans of home or filesystem root go through review. Paths must be non-sensitive workspace paths or validated absolute temp paths. Directory walks stay gated if they encounter sensitive entries, links, or too many entries to inspect. Ripgrep excludes `.git` metadata at every depth; an explicit `.git` operand still goes through review.
+
+For a binary presence check, `rg --quiet --text --fixed-strings -- Identifier path/to/artifact.bin` can use this fast path. It checks one identifier in one eligible regular file and reports only exit status, not file contents. A `strings | rg` pipeline that can print entire matching lines still goes through review.
 
 During review, a short yes to a single quoted command can resolve a scope question for that exact command. Guardian still assesses its effects and authorization.
 
@@ -98,7 +99,6 @@ Use `/auto` commands to update `auto-mode.json` in your Pi agent directory (norm
 ```json
 {
   "enabled": true,
-  "profile": "balanced",
   "hardBlockDeny": false,
   "classifier": "auto",
   "stage2Model": "session",
@@ -113,7 +113,6 @@ Use `/auto` commands to update `auto-mode.json` in your Pi agent directory (norm
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` \| `false` | Toggle guardian globally |
-| `profile` | `strict` \| `balanced` \| `relaxed` | Risk policy thresholds |
 | `hardBlockDeny` | `false` \| `true` | `false`: prompt with Block default; `true`: hard-block `deny` without asking |
 | `classifier` | `"auto"` \| `"<provider>/<modelId>"` | Stage 1 classifier. `auto` works when exactly one classifier is available. |
 | `stage2Model` | `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 and intent-extraction model selection |
@@ -142,7 +141,6 @@ Local text matching (`lexical`) is the default. Optional embeddings use a Pi pro
 | --- | --- |
 | `/auto` | Show status, Stage 1 & Stage 2 models, session stats, and memory counts |
 | `/auto on \| off` | Enable or disable the guardian |
-| `/auto strict \| balanced \| relaxed` | Switch risk profile |
 | `/auto model [id]` | Pick or set the Stage 1 classifier model |
 | `/auto stage2 [id\|session\|route <models>]` | Pick the Stage 2 model or an explicit fallback route |
 | `/auto stage3 [on\|off]` | Toggle Stage 3 model-reason + decision-model verification |
@@ -165,7 +163,6 @@ Per-session overrides do not overwrite saved defaults. An `/auto` command change
 the settings it names, replacing any session override for those fields:
 
 - `--no-auto`: disable auto mode for this session
-- `--auto-profile <strict|balanced|relaxed>`: override profile
 - `--auto-model <spec>`: override Stage 1 classifier
 - `--auto-stage2-model <session|provider/modelId>`: override Stage 2 model
 - `--no-auto-stage3`: disable Stage 3 reason+verify for this session
@@ -174,7 +171,7 @@ the settings it names, replacing any session override for those fields:
 
 `pi-guardian` emits `auto-mode:state` on `pi.events` (and responds to
 `auto-mode:query`), allowing custom footer/statusline extensions to render the active
-profile, model, and evaluation counters inline.
+model and evaluation counters inline. The event retains its legacy `profile` field for footer compatibility; it is not configurable.
 
 </details>
 
@@ -187,7 +184,7 @@ profile, model, and evaluation counters inline.
 | `auto-mode-audit.jsonl` | Redacted decisions and models used, with mode `0600`. The background queue can drop records; this is a troubleshooting log, not a complete audit trail. |
 | `*.lock.sqlite` | Coordination between local Pi sessions. |
 
-Use `/auto log` for current-session decisions or `/auto log all` for the persistent log.
+Use `/auto log` for this Guardian instance or `/auto log all` for the retained log across sessions. The prompt rate counts actual dialogs over completed, in-scope decisions. It includes fast paths (stored as metadata without commands, paths or arguments) and headless blocks (no dialog), but not delegated wrapper calls, cancelled reviews, or old entries that lack coverage. The persistent rate covers only retained entries, not lifetime usage.
 
 ## Troubleshooting
 
@@ -208,7 +205,7 @@ bun run test
 bun run eval
 ```
 
-For the host smoke test, use `node eval/host-smoke.mjs --pi-version=X.Y.Z`, replacing `X.Y.Z` with the expected version of the Pi SDK installed in this checkout.
+For the host smoke test, use `node eval/host-smoke.mjs --pi-version=X.Y.Z --working-guardian`, replacing `X.Y.Z` with the expected version of the Pi SDK. Without `--working-guardian` the test uses the committed package. To test against your installed Pi, pass `--sdk-dist=/path/to/node_modules/@earendil-works`. Add `--mcp-authority` on Pi 1.8 to exercise the exact, unasked and vetoed deletion cases through a real MCP connection to a synthetic receipt-only tool.
 
 ### Replay evaluation
 
