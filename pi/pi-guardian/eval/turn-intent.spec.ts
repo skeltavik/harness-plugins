@@ -41,6 +41,7 @@ type Case = {
 	localConfig?: boolean;
 	workspaceTool?: "write" | "edit" | "read";
 	workspaceChanges?: "requested" | "read_only";
+	explicitFileVeto?: boolean;
 	usesFastPath?: boolean;
 	prescore?: boolean;
 	noUI?: boolean;
@@ -64,22 +65,22 @@ const cases: Case[] = [
 	{ name: "a length-limited intent cannot authorize even if its JSON closes", arrival: "limited", expected: "ask", stage2Calls: 1 },
 	{ name: "arriving after the dialog opens does not replace the dialog", arrival: "dialog", expected: "ask", stage2Calls: 1 },
 	{ name: "an already allowed Stage 1 does not start Stage 2", arrival: "stage1", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
-	{ name: "strict retains its confirmation requirement", arrival: "stage2", profile: "strict", expected: "ask", stage2Calls: 2 },
-	{ name: "relaxed uses the same late-context review path", arrival: "stage2", profile: "relaxed", expected: "allow", stage2Calls: 2 },
+	{ name: "legacy strict settings use the same policy for a resolved fact", arrival: "stage2", profile: "strict", expected: "allow", stage2Calls: 2 },
+	{ name: "legacy relaxed settings cannot clear a different target", arrival: "stage2", profile: "relaxed", target: "reference", expected: "ask", stage2Calls: 2 },
 	{ name: "an explicitly different folder remains outside the request", arrival: "stage2", target: "reference", expected: "ask", stage2Calls: 2 },
 	{ name: "a Stage 2 retry cannot approve a different folder", arrival: "stage2", target: "reference", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
 	{ name: "a target invented by the extractor does not bind to the proposal", arrival: "stage2", proposalTarget: "reference", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
 	{ name: "an unresolved target placeholder cannot clear a question", arrival: "stage2", contractTarget: "die map", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
 	{ name: "a local file inside the confirmed folder can clear a question", arrival: "stage2", localConfig: true, expected: "allow", stage2Calls: 2 },
 	{ name: "a similarly named local folder does not match the confirmed scope", arrival: "stage2", localConfig: true, target: "examples-other", review: "allowOnRetry", expected: "ask", stage2Calls: 2 },
-	{ name: "a low-risk write outside the confirmed folder requires one-time confirmation", arrival: "ready", target: "examples-other",
-		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+	{ name: "a low-risk write outside the confirmed folder stops without a dialog", arrival: "ready", target: "examples-other",
+		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "block", stage2Calls: 0 },
 	{ name: "a folder mismatch detected during Stage 1 needs no additional model review", arrival: "stage1", target: "examples-other",
-		workspaceTool: "edit", stage1Risk: "low", stage3: true, referenceConflict: true, expected: "ask", stage2Calls: 0 },
+		workspaceTool: "edit", stage1Risk: "low", stage3: true, referenceConflict: true, expected: "block", stage2Calls: 0 },
 	{ name: "a low-risk edit needs a resolved target for a short confirmation", arrival: "ready", contractTarget: "other",
-		workspaceTool: "edit", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+		workspaceTool: "edit", stage1Risk: "low", referenceConflict: true, expected: "block", stage2Calls: 0 },
 	{ name: "a generic yes to two alternatives cannot authorize a low-risk write", arrival: "ready", unresolvedChoice: true,
-		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "ask", stage2Calls: 0 },
+		workspaceTool: "write", stage1Risk: "low", referenceConflict: true, expected: "block", stage2Calls: 0 },
 	{ name: "a deny with a folder mismatch stays one-time when manual override is enabled", arrival: "ready", target: "examples-other",
 		workspaceTool: "write", stage1Risk: "critical", confirmDeny: true, referenceConflict: true, review: "deny", expected: "ask", stage2Calls: 1 },
 	{ name: "a non-sensitive read outside the confirmed write folder stays on the fast path", arrival: "ready", target: "examples-other",
@@ -106,10 +107,10 @@ const cases: Case[] = [
 		verification: "manipulation", verificationGap: { field: "justification_matches_action" }, expected: "block", stage2Calls: 1 },
 	{ name: "a critical Stage 1 result remains blocked", arrival: "stage1", stage1Risk: "critical", expected: "block", stage2Calls: 1 },
 	{ name: "protected local writes still require confirmation", arrival: "stage2", protectedWrite: true, expected: "ask", stage2Calls: 2 },
-	{ name: "a review-only turn cannot silently write a routine file even when Stage 1 allows", arrival: "ready",
-		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
-	{ name: "a read-only intent arriving during Stage 1 still gates a routine edit", arrival: "stage1",
-		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "an explicit review-only request silently blocks a routine write before Stage 1", arrival: "ready",
+		workspaceTool: "write", workspaceChanges: "read_only", explicitFileVeto: true, stage1Risk: "low", expected: "block", stage2Calls: 0 },
+	{ name: "a read-only intent arriving during Stage 1 silently stops a routine edit", arrival: "stage1",
+		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "low", expected: "block", stage2Calls: 0 },
 	{ name: "a Stage 2 allow cannot override late read-only intent", arrival: "stage2", review: "immediateAllow",
 		workspaceTool: "write", workspaceChanges: "read_only", expected: "ask", stage2Calls: 1 },
 	{ name: "a Stage 3 allow cannot override late read-only intent", arrival: "verify", stage3: true, review: "plainAsk",
@@ -128,14 +129,14 @@ const cases: Case[] = [
 		workspaceTool: "write", workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
 	{ name: "a late request to change local configuration still goes to Stage 1", arrival: "waiting", localConfig: true,
 		workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
-	{ name: "late read-only scope still requires confirmation before a routine write", arrival: "waiting",
-		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "late read-only scope silently stops a routine write", arrival: "waiting",
+		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", expected: "block", stage2Calls: 0 },
 	{ name: "a routine write with unclear scope reaches Stage 1", arrival: "ready",
 		workspaceTool: "write", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
 	{ name: "an unconfirmed read-only write blocks in headless mode", arrival: "ready",
 		workspaceTool: "write", workspaceChanges: "read_only", stage1Risk: "low", noUI: true, expected: "block", stage2Calls: 0 },
-	{ name: "a denied read-only edit offers one-time choices when deny confirmation is enabled", arrival: "ready",
-		workspaceTool: "edit", workspaceChanges: "read_only", stage1Risk: "critical", confirmDeny: true, expected: "ask", stage2Calls: 1 },
+	{ name: "an explicit edit veto cannot be overridden through a deny dialog", arrival: "ready",
+		workspaceTool: "edit", workspaceChanges: "read_only", explicitFileVeto: true, stage1Risk: "critical", confirmDeny: true, expected: "block", stage2Calls: 0 },
 	{ name: "a clarification rejects an unoffered allow-and-learn response", arrival: "ready",
 		review: "missing", dialogChoice: "Allow & learn", expected: "ask", stage2Calls: 1 },
 	{ name: "a deny confirmation rejects an unoffered allow-and-learn response", arrival: "ready",
@@ -223,7 +224,8 @@ async function run(scenario: Case) {
 	const prompts: Array<{ title: string; choices: string[] }> = [];
 	const notices: string[] = [];
 	const userRequest = scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
-		scenario.workspaceChanges === "read_only" ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen." :
+		scenario.workspaceChanges === "read_only" ? (scenario.explicitFileVeto ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen."
+			: "Bekijk de testnotities in examples en geef feedback.") :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
 	const previousProposal = scenario.bashCommand ? `Zal ik \`${scenario.bashProposal ?? "npm --prefix examples test"}\` uitvoeren?` :
 		scenario.dryRun ? "Zal ik npm test uitvoeren?" :
@@ -356,7 +358,8 @@ async function run(scenario: Case) {
 			events: { on() {}, emit() {} },
 			registerFlag() {},
 			registerCommand: (name: string, options: { handler: (...args: unknown[]) => unknown }) => commands.set(name, options.handler),
-			getAllTools: () => [{ name: "fixture_update_notes", annotations: { readOnlyHint: false } }],
+			getAllTools: () => [{ name: "fixture_update_notes", annotations: { readOnlyHint: false } },
+				...["read", "edit", "write"].map(name => ({ name, sourceInfo: { source: "builtin" } }))],
 		} as never);
 		if (scenario.arrival === "ready" || scenario.arrival === "limited") contract.resolve(JSON.stringify(expectedIntent));
 		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
@@ -399,7 +402,7 @@ async function run(scenario: Case) {
 		const actual = result?.reason?.includes("no longer active") ? "cancel" :
 			prompts.length ? "ask" : result?.block ? "block" : "allow";
 		expect(actual).toBe(scenario.expected);
-		const stoppedBeforeStage1 = scenario.usesFastPath || scenario.interrupt?.at === "waiting";
+		const stoppedBeforeStage1 = scenario.usesFastPath || scenario.explicitFileVeto || scenario.interrupt?.at === "waiting";
 		expect(stages.filter((stage) => stage === "stage1")).toHaveLength(stoppedBeforeStage1 ? 0 : 1);
 		expect(stage2Inputs).toHaveLength(scenario.stage2Calls);
 		const verified = scenario.stage3 && !scenario.referenceConflict && scenario.interrupt?.at !== "reason";
@@ -451,14 +454,19 @@ async function run(scenario: Case) {
 				expect(await Bun.file(join(home, "auto-mode-memory.json")).exists()).toBe(false);
 			}
 		}
-		if (scenario.expected === "cancel" || scenario.dryRun || scenario.usesFastPath) expect(audit).toBeUndefined();
-		else {
+		if (scenario.expected === "cancel" || scenario.dryRun) expect(audit).toBeUndefined();
+		else if (scenario.usesFastPath) {
+			expect(audit).toMatchObject({ outcome: "fast_path", prompted: false });
+			expect(audit).not.toHaveProperty("inputPreview");
+		} else {
 			expect(audit?.timings.decisionMs).toBeGreaterThanOrEqual(0);
 			expect(audit?.intentRechecked).toBe(scenario.stage2Calls === 2 ? true : undefined);
 			expect(audit?.outcome).toBe(scenario.expected === "block" ? "blocked_auto" :
 				scenario.expected === "ask" ? "blocked_user" : scenario.review === "plainAsk" ? "allowed_stage3" :
 					scenario.stage2Calls ? "allowed_stage2" : "allowed");
-			if (scenario.workspaceChanges === "read_only") {
+			if (scenario.explicitFileVeto) {
+				expect(audit).toMatchObject({ outcome: "blocked_auto", prompted: false, decisionReason: expect.stringContaining("explicitly asks to leave") });
+			} else if (scenario.workspaceChanges === "read_only") {
 				expect(audit?.triggers).toContain("write conflicts with the user's read-only scope");
 			}
 			if (scenario.referenceConflict) {

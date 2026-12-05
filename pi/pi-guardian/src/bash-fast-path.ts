@@ -155,6 +155,12 @@ const RG_FILTER = new Set(["-g", "-t", "--glob", "--type"]);
 function search(args: string[], cwd: string, checks: PathChecks): boolean {
 	// User-supplied ripgrep config can override the supposedly safe command-line defaults.
 	if (process.env.RIPGREP_CONFIG_PATH) return false;
+	// Exact, status-only literal check in a single eligible file, including binaries.
+	// Do not permit --text on its own or mix this form with other output/search flags.
+	if (args.length === 6 && args[3] === "--" && ["--quiet", "--text", "--fixed-strings"]
+		.every((flag) => args.slice(0, 3).includes(flag))) {
+		return /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(args[4]!) && operand(args[5]!, cwd, checks, "file") !== null;
+	}
 	let files = false;
 	let ended = false;
 	const positional: string[] = [];
