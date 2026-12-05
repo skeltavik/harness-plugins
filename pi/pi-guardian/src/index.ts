@@ -4108,7 +4108,7 @@ export default function (pi: ExtensionAPI) {
 		};
 
 		const canPersistChoice = () => {
-			if (!writeConflictsWithTurn() && !writeConflictsWithReference()) return true;
+			if (!writeConflictsWithTurn() && !conflictsWithTurnReference()) return true;
 			models.intent = currentSessionIntent?.modelId;
 			combinedTriggers.push("late intent limits this confirmation to one action");
 			ctx.ui.notify("Your choice applies once because the latest intent limits the write scope.", "info");
