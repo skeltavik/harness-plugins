@@ -132,6 +132,7 @@ import {
 	deriveGuardianVerdict,
 	deriveStage3Verdict,
 	isLowImpact,
+	needsMcpLookupConfirmation,
 	PROFILES,
 	RISK_SCORE_MAP,
 	type GroundingStrength,
@@ -156,6 +157,7 @@ const INTENT_TIMEOUT_MS = 6_000;
 const INTENT_AWAIT_BUDGET_MS = 1_200;
 const UNRESOLVED_INTENT_TARGET = "Which exact target does your reply authorize for this action?";
 const READ_ONLY_WRITE_CONFLICT = "The current turn is read-only. Do you want to allow this change once?";
+const UNCONFIRMED_MCP_LOOKUP = "Did you authorize reading this MCP target?";
 const MAX_HISTORY_ENTRIES = 30;
 const MAX_AUDIT_FILE_BYTES = 512 * 1024;
 const MAX_MEMORY_RECORDS = 120;
@@ -241,6 +243,7 @@ interface DecisionEvaluation {
 	precedentEvidenceDigest?: string;
 	/** Set when a learned BLOCK precedent matched this action's category/similarity (forces confirmation). */
 	blockPrecedentMatched?: string;
+	unconfirmedMcpLookup?: boolean;
 	prescored?: boolean;
 	fallback?: boolean;
 	error?: string;
@@ -2573,9 +2576,11 @@ async function evaluateStage1(
 
 		const answers = await callRegistryClassifier(ctx, classifier.model, redactEvidence(state), signal);
 
+		const unconfirmedMcpLookup = needsMcpLookupConfirmation(toolName, answers.userAuthorization, externalMutation);
 		const { effectiveVerdict, triggers } = deriveGuardianVerdict(answers, profile, {
 			selfProtectionWrite,
 			externalMutation,
+			unconfirmedMcpLookup,
 			ordinaryWorkspaceSourceWrite: builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, cwd),
 		});
 		const protectedAsk = isProtectedAction(toolName, input, cwd) && answers.userAuthorization !== "high" && effectiveVerdict === "allow";
@@ -2591,6 +2596,7 @@ async function evaluateStage1(
 			triggers,
 			matchedPrecedentIds,
 			precedentEvidenceDigest: evidenceDigest,
+			unconfirmedMcpLookup,
 			prescored,
 		};
 	} catch (err) {
@@ -2753,6 +2759,7 @@ async function runStage2VerifyAndExplain(
 		!stage1.fallback &&
 		!stage1.incompleteRiskSignals?.length &&
 		!stage1.blockPrecedentMatched &&
+		!stage1.unconfirmedMcpLookup &&
 		!protectedAction &&
 		!credentialRisk &&
 		!((toolName === "write" || toolName === "edit") && sessionIntent?.workspaceChanges === "read_only") &&
@@ -2917,7 +2924,7 @@ function isStage3Eligible(
 ): boolean {
 	if (verdictAfterStage2 !== "ask") return false;
 	if (stage1.fallback || stage1.incompleteRiskSignals?.length) return false;
-	if (stage1.blockPrecedentMatched) return false;
+	if (stage1.blockPrecedentMatched || stage1.unconfirmedMcpLookup) return false;
 	if (stage1.riskLevel === "critical") return false;
 	const isLowImpactOnlyInjection = stage1.riskLevel === "low" && stage1.riskCategory === "none";
 	if (stage1.promptInjectionProb >= 0.4 && !isLowImpactOnlyInjection) return false;
@@ -4016,10 +4023,11 @@ export default function (pi: ExtensionAPI) {
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
 		const conflictsWithReference = conflictsWithTurnReference();
-		const scopeConflict = conflictsWithTurn || conflictsWithReference;
+		const scopeConflict = conflictsWithTurn || conflictsWithReference || evalResult.unconfirmedMcpLookup;
 		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT :
 			bashScopeConflict ? UNRESOLVED_INTENT_TARGET :
-				review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET : undefined);
+				review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET :
+					evalResult.unconfirmedMcpLookup ? UNCONFIRMED_MCP_LOOKUP : undefined);
 		models.intent = (scopeConflict ? currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
 		models.stage3Reason = stage3?.reasonModelId;
