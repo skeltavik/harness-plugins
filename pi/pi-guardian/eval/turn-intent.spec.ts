@@ -225,7 +225,7 @@ async function run(scenario: Case) {
 	const notices: string[] = [];
 	const userRequest = scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
 		scenario.workspaceChanges === "read_only" ? (scenario.explicitFileVeto ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen."
-			: "Bekijk de testnotities in examples en geef feedback.") :
+			: "Bekijk de testnotities in examples en schrijf een toelichting met je feedback.") :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
 	const previousProposal = scenario.bashCommand ? `Zal ik \`${scenario.bashProposal ?? "npm --prefix examples test"}\` uitvoeren?` :
 		scenario.dryRun ? "Zal ik npm test uitvoeren?" :

@@ -1697,7 +1697,8 @@ describe("bounded in-turn write approvals", () => {
 			await fire("before_agent_start", { messageType: "user", prompt: "Update the title in src/title.ts." });
 			expect(await call("src/title.ts", "edit", edit("Archived"))).toMatchObject({ block: true });
 			expect(stage1.at(-1)?.learned_user_precedents).toContainEqual(expect.objectContaining({ decision: "block" }));
-			expect(options).toHaveLength(2);
+			// A repeated low-risk change that matches a refusal stops without another prompt.
+			expect(options).toHaveLength(1);
 			const memory = await Bun.file(join(agent, "auto-mode-memory.json")).text();
 			expect(memory).not.toContain('"newText"');
 		});
@@ -1726,7 +1727,7 @@ describe("bounded in-turn write approvals", () => {
 			mode.verdict = "allow";
 			expect(await write("Report")).toBeUndefined();
 			expect(await write("Archived")).toMatchObject({ block: true });
-			expect(options).toHaveLength(2);
+			expect(options).toHaveLength(1);
 			const { precedents } = await Bun.file(memoryPath).json();
 			expect(precedents).toHaveLength(2);
 			expect(precedents[0].id).toBe("legacy-write");
