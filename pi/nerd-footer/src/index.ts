@@ -27,21 +27,22 @@ import { registerFooterCommand } from "./commands.ts";
 import { createCleanTwoLineEditor } from "./editor.ts";
 import { formatTerminalTitle } from "./format.ts";
 import { AutoModeTracker } from "./providers/companions.ts";
-import { CopilotQuotaProvider } from "./providers/copilot-quota.ts";
 import { GitStatusProvider } from "./providers/git.ts";
 import { McpStatusProvider } from "./providers/mcp.ts";
+import { USAGE_ADAPTERS } from "./providers/quota/adapters.ts";
+import { ProviderUsageTracker } from "./providers/quota/tracker.ts";
 import { UsageTracker } from "./providers/usage.ts";
 import { renderExtensionStatusLine, renderStatusBar } from "./render.ts";
 import { loadSettings, saveSettings } from "./settings.ts";
-import type { FooterSettings, TextMeasureOps } from "./types.ts";
+import type { DaybreakStatus, FooterSettings, TextMeasureOps } from "./types.ts";
 
 export * from "./commands.ts";
 export * from "./context-track.ts";
 export * from "./format.ts";
 export * from "./providers/companions.ts";
-export * from "./providers/copilot-quota.ts";
 export * from "./providers/git.ts";
 export * from "./providers/mcp.ts";
+export * from "./providers/quota/tracker.ts";
 export * from "./providers/usage.ts";
 export * from "./render.ts";
 export * from "./settings.ts";
@@ -52,6 +53,20 @@ const TUI_MEASURE: TextMeasureOps = {
 	visibleWidth,
 	truncateToWidth,
 };
+
+function getDaybreakStatus(value: string | undefined): DaybreakStatus | null {
+	const state = value?.startsWith("Daybreak Blue · ") ? value.slice("Daybreak Blue · ".length) : undefined;
+	switch (state) {
+		case "checking catalog":
+		case "ready":
+		case "requested":
+		case "confirmed":
+		case "unconfirmed":
+			return state;
+		default:
+			return null;
+	}
+}
 
 export default function nerdFooterExtension(pi: ExtensionAPI) {
 	let settings: FooterSettings = loadSettings();
@@ -68,7 +83,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 
 	const gitProvider = new GitStatusProvider(requestRender);
 	const mcpProvider = new McpStatusProvider(requestRender, () => pi.getAllTools());
-	const copilotQuotaProvider = new CopilotQuotaProvider(requestRender);
+	const providerUsage = new ProviderUsageTracker(USAGE_ADAPTERS, requestRender);
 	const usageTracker = new UsageTracker(requestRender);
 	const autoModeTracker = new AutoModeTracker(pi, requestRender);
 
@@ -83,7 +98,8 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 		ctx.ui.setTitle(title);
 	};
 
-	const syncProviders = (cwd: string) => {
+	const syncProviders = (ctx: ExtensionContext) => {
+		const cwd = ctx.sessionManager.getCwd();
 		currentCwd = cwd;
 		const active = settings.style !== "default";
 
@@ -99,11 +115,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 			mcpProvider.stop();
 		}
 
-		if (active && settings.modules.copilotQuota) {
-			copilotQuotaProvider.start();
-		} else {
-			copilotQuotaProvider.clear();
-		}
+		void providerUsage.configure(ctx, settings);
 
 		if (active && settings.modules.autoMode) {
 			autoModeTracker.query();
@@ -150,6 +162,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 				invalidate() {},
 				render(width: number): string[] {
 					const extStatuses = footerData.getExtensionStatuses();
+					const daybreakStatus = getDaybreakStatus(extStatuses.get("daybreak"));
 					const autoModeState = autoModeTracker.getState();
 					const contextUsage = ctx.getContextUsage();
 					const contextWindow = contextUsage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
@@ -170,23 +183,29 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 							modelReasoning: Boolean(ctx.model?.reasoning),
 							thinkingLevel: pi.getThinkingLevel(),
 							copilotRoute: extStatuses.get("copilot-auto"),
+							daybreakStatus,
+							goalStatus: extStatuses.get("pi-goal"),
 							gitStatus: gitProvider.getState(),
 							autoModeState,
 							mcpCounts: mcpProvider.getCounts(),
 							usage: usageTracker.computeUsageStats(ctx),
 							tps: usageTracker.getDisplayedTps(),
-							copilotQuota: copilotQuotaProvider.getState(),
+							providerUsage: providerUsage.getSnapshots(),
 							contextPercent,
 							contextWindow,
 						}),
 					];
 
-					const exclude = new Set<string>();
+					// The goal module owns this status, even when toggled off.
+					const exclude = new Set(["pi-goal"]);
 					if (settings.modules.model && settings.modules.copilotRoute) {
 						exclude.add("copilot-auto");
 					}
 					if (settings.modules.autoMode && autoModeState) {
 						exclude.add("auto-mode");
+					}
+					if (settings.modules.model && daybreakStatus) {
+						exclude.add("daybreak");
 					}
 					const extLine = renderExtensionStatusLine(
 						extStatuses,
@@ -208,7 +227,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
 		usageTracker.invalidateCache();
-		syncProviders(ctx.sessionManager.getCwd());
+		syncProviders(ctx);
 		applyLayout(ctx);
 		updateTerminalTitle(ctx);
 	});
@@ -216,8 +235,8 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		gitProvider.stop();
 		mcpProvider.stop();
-		copilotQuotaProvider.stop();
 		activeTui = null;
+		providerUsage.stop();
 		activeFooterData = null;
 		activeCtx = null;
 		usageTracker.invalidateCache();
@@ -253,13 +272,14 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 		usageTracker.onAgentSettled();
 		if (settings.style !== "default") {
 			if (settings.modules.git) gitProvider.refresh(currentCwd);
-			if (settings.modules.copilotQuota) void copilotQuotaProvider.refresh();
+			void providerUsage.refresh();
 		}
 		updateTerminalTitle(ctx);
 		requestRender();
 	});
 
-	pi.on("model_select", async () => {
+	pi.on("model_select", async (_event, ctx) => {
+		if (ctx.model?.provider) void providerUsage.refresh(ctx.model.provider);
 		requestRender();
 	});
 
@@ -278,7 +298,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 		updateSettings: (next, ctx) => {
 			settings = next;
 			void saveSettings(settings);
-			syncProviders(ctx.sessionManager.getCwd());
+			syncProviders(ctx);
 			applyLayout(ctx);
 			updateTerminalTitle(ctx);
 			requestRender();

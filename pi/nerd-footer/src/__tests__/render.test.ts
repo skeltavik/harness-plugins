@@ -33,6 +33,8 @@ function baseInput(overrides: Partial<StatusBarRenderInput> = {}): StatusBarRend
 		modelReasoning: true,
 		thinkingLevel: "high",
 		copilotRoute: undefined,
+		daybreakStatus: null,
+		goalStatus: undefined,
 		gitStatus: { staged: 1, unstaged: 2, untracked: 0, ahead: 1, behind: 0 },
 		autoModeState: null,
 		mcpCounts: { connected: 3, total: 3 },
@@ -45,14 +47,10 @@ function baseInput(overrides: Partial<StatusBarRenderInput> = {}): StatusBarRend
 			latestCacheHitRate: 88,
 		},
 		tps: { tps: 64, live: false },
-		copilotQuota: {
-			used: 200,
-			entitlement: 1000,
-			remaining: 800,
-			percentRemaining: 80,
-			unlimited: false,
-			overagePermitted: false,
-		},
+		providerUsage: [{
+			provider: "anthropic",
+			meters: [{ kind: "count", used: 200, limit: 1000 }],
+		}],
 		contextPercent: 18,
 		contextWindow: 200_000,
 		...overrides,
@@ -74,14 +72,14 @@ describe("status bar rendering & module toggles", () => {
 		expect(line).toContain("64 tk/s");
 		expect(line).toContain("↑2.0k ↓1.5k");
 		expect(line).toContain("88% R18k");
-		expect(line).toContain("200/1.0k");
+		expect(line).toContain(`${SYMBOLS.quota}  200/1.0k`);
 	});
 
 	test("respects individual module toggles", () => {
 		const settings = createDefaultSettings();
 		settings.modules.git = false;
 		settings.modules.mcp = false;
-		settings.modules.copilotQuota = false;
+		settings.modules.providerUsage = false;
 		settings.modules.tps = false;
 		settings.modules.context = false;
 
@@ -94,9 +92,76 @@ describe("status bar rendering & module toggles", () => {
 		expect(line).not.toContain("200k");
 	});
 
+	test("uses hour, week, and month glyphs for only the active provider", () => {
+		const settings = createDefaultSettings();
+		settings.modules.context = false;
+		settings.iconGap = " ";
+		const input = baseInput({
+			settings,
+			width: 190,
+			modelProvider: "third-party",
+			providerUsage: [
+				{ provider: "third-party", meters: [
+					{ kind: "percent", window: { unit: "hour", count: 5 }, remaining: 90 },
+					{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 31 },
+					{ kind: "percent", window: { unit: "month", count: 1 }, remaining: 15 },
+				] },
+				{ provider: "inactive", meters: [{ kind: "unlimited" }] },
+			],
+		});
+		const active = renderStatusBar(input);
+		expect(active).toContain(`${SYMBOLS.quotaHour} 90% ${SYMBOLS.quotaWeek} 31% ${SYMBOLS.quotaMonth} 15%`);
+		expect(active).not.toContain(SYMBOLS.quota);
+
+		const switched = renderStatusBar({ ...input, modelProvider: "inactive" });
+		expect(switched).toContain(`${SYMBOLS.quota} ∞`);
+		for (const glyph of [SYMBOLS.quotaHour, SYMBOLS.quotaWeek, SYMBOLS.quotaMonth]) {
+			expect(switched).not.toContain(glyph);
+		}
+
+		for (const modelProvider of [undefined, "unsupported"]) {
+			const unavailable = renderStatusBar({ ...input, modelProvider });
+			for (const glyph of [SYMBOLS.quota, SYMBOLS.quotaHour, SYMBOLS.quotaWeek, SYMBOLS.quotaMonth]) {
+				expect(unavailable).not.toContain(glyph);
+			}
+		}
+	});
+
 	test("switches to right-side context badge in compact style", () => {
 		const line = renderStatusBar(baseInput({ barStyle: "compact", width: 160 }));
 		expect(line).toContain(`${SYMBOLS.context}  18.0%/200k`);
+	});
+
+	test("shows Daybreak Blue instead of the model name, retaining the OpenAI glyph", () => {
+		const discoveredModel = "newly-discovered-codex-model";
+		for (const status of ["ready", "requested", "confirmed", "unconfirmed"] as const) {
+			const line = renderStatusBar(baseInput({
+				modelId: discoveredModel, modelProvider: "openai-codex", daybreakStatus: status, width: 190,
+			}));
+			expect(line).toContain(`${SYMBOLS.openai}  Daybreak Blue · high`);
+			expect(line).not.toContain(discoveredModel);
+		}
+		const checking = renderStatusBar(baseInput({
+			modelId: discoveredModel, modelProvider: "openai-codex", daybreakStatus: "checking catalog",
+		}));
+		expect(checking).toContain(discoveredModel);
+		expect(checking).not.toContain("Daybreak Blue");
+		expect(renderStatusBar(baseInput({ daybreakStatus: "confirmed" }))).not.toContain("Daybreak Blue");
+		const disabled = createDefaultSettings();
+		disabled.modules.model = false;
+		expect(renderStatusBar(baseInput({
+			settings: disabled, modelProvider: "openai-codex", daybreakStatus: "confirmed",
+		}))).not.toContain("Daybreak Blue");
+	});
+
+	test("keeps the goal ahead of path and Git on narrow terminals in both styles", () => {
+		for (const barStyle of ["clean", "compact"] as const) {
+			const width = 72;
+			const line = renderStatusBar(baseInput({ barStyle, width, goalStatus: "Pursuing goal (2K / 50K)" }));
+			expect(line.length).toBeLessThanOrEqual(width);
+			expect(line).toContain(`${SYMBOLS.goal}  Pursuing goal (2K / 50K)`);
+			expect(line).not.toContain("my-app");
+		}
 	});
 
 	test("drops right-side then left-side segments gracefully on narrow terminals", () => {
