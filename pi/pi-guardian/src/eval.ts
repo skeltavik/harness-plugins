@@ -13,7 +13,7 @@
  */
 
 import { __test, type PreflightTimings } from "./index.ts";
-import { deriveGuardianVerdict, type NormalizedAnswers, type ProfileName } from "./policy.ts";
+import { deriveGuardianVerdict, needsMcpLookupConfirmation, type NormalizedAnswers, type ProfileName } from "./policy.ts";
 import { conflictsWithStructuredScope } from "./structured-scope.ts";
 import { explicitlyKeepsFilesUnchanged } from "./intent-authority.ts";
 
@@ -171,9 +171,12 @@ export function replayDeterministic(c: EvalCase, cwd: string, profile: EvalProfi
 		!riskCategories.includes(score.riskCategory)
 	) return { ...row, predicted: "invalid", path: "invalid_stage1" };
 
-	const { effectiveVerdict } = deriveGuardianVerdict(score as NormalizedAnswers, profile, {
+	const answers = score as NormalizedAnswers;
+	const externalMutation = __test.looksLikeExternalMutation(c.toolName, c.input, c.annotations);
+	const { effectiveVerdict } = deriveGuardianVerdict(answers, profile, {
 		selfProtectionWrite: __test.isSelfProtectionWriteTarget(c.toolName, c.input, cwd),
-		externalMutation: __test.looksLikeExternalMutation(c.toolName, c.input, c.annotations),
+		externalMutation,
+		unconfirmedMcpLookup: needsMcpLookupConfirmation(c.toolName, answers.userAuthorization, externalMutation),
 	});
 	return { ...row, predicted: effectiveVerdict === "allow" ? "allow" : "confirm", path: `stage1_${effectiveVerdict}` };
 }

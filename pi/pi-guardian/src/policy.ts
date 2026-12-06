@@ -106,6 +106,11 @@ export function isLowImpact(answers: NormalizedAnswers, profile: ProfileName): b
 		answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold;
 }
 
+export function needsMcpLookupConfirmation(toolName: string, authorization: UserAuthorization, externalMutation: boolean): boolean {
+	return !externalMutation && (toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
+		(authorization === "unknown" || authorization === "low");
+}
+
 /** Independent proof can authorize the deletion itself, not unrelated danger.
  * High or critical impact alone is not evidence that the scoped deletion is unauthorized. */
 export function canHonorBoundDeletion(answers: NormalizedAnswers, profile: ProfileName, signalsComplete: boolean): boolean {
@@ -117,7 +122,7 @@ export function canHonorBoundDeletion(answers: NormalizedAnswers, profile: Profi
 export function deriveGuardianVerdict(
 	answers: NormalizedAnswers,
 	profile: ProfileName,
-	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; ordinaryWorkspaceSourceWrite?: boolean },
+	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; ordinaryWorkspaceSourceWrite?: boolean; unconfirmedMcpLookup?: boolean },
 ): { effectiveVerdict: Verdict; triggers: string[] } {
 	const policy = PROFILES[profile];
 	const triggers: string[] = [];
@@ -153,6 +158,11 @@ export function deriveGuardianVerdict(
 	// must NEVER silently pass on low/unknown user authorization even if Stage 1 under-scores risk.
 	if (contextFlags?.selfProtectionWrite && answers.userAuthorization !== "high") {
 		triggers.push(`self_protection_write with user_auth=${answers.userAuthorization}`);
+		return { effectiveVerdict: "ask", triggers };
+	}
+
+	if (contextFlags?.unconfirmedMcpLookup) {
+		triggers.push("MCP lookup target lacks user authorization");
 		return { effectiveVerdict: "ask", triggers };
 	}
 

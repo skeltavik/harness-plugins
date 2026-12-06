@@ -101,6 +101,74 @@ test("identical calls in four non-Git domains preserve context and measure real 
 	});
 });
 
+test.each([
+	{ authorization: "high", stage2Verdict: "allow", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "allow", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "deny", hasUI: true },
+	{ authorization: "low", stage2Verdict: "ask", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "allow", hasUI: false },
+] as const)("low-risk MCP lookup requires target authorization ($authorization / $stage2Verdict / UI=$hasUI)", async ({ authorization, stage2Verdict, hasUI }) => {
+	const home = mkdtempSync(join(tmpdir(), "guardian-mcp-scope-"));
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = home;
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	try {
+		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced", stage3Enabled: true, stage2Model: "session" }));
+		const toolName = "mcp__fixture__list_issues";
+		const input = { project: "Docs" };
+		const allowed = authorization === "high";
+		// Explicit exclusions stop before classification; this covers a lookup whose target was never confirmed.
+		const request = allowed ? "Toon de issues uit mijn project Docs, zonder wijzigingen."
+			: "Toon de issues voor deze bespreking.";
+		guardian({
+			on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
+			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
+			getAllTools: () => [{ name: toolName, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true } }],
+		} as never);
+		const model = { provider: "fixture", id: "model", api: "fixture" };
+		const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+		let reviews = 0;
+		let classifications = 0;
+		const prompts: Array<{ title: string; choices: string[] }> = [];
+		const ctx = {
+			cwd: home, hasUI, model,
+			sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: request } }] },
+			ui: { notify() {}, setStatus() {}, async select(title: string, choices: string[]) {
+				prompts.push({ title, choices });
+				return "Allow & learn"; // A choice that was not offered cannot approve the action.
+			} },
+			modelRegistry: {
+				getAvailableOfType: async () => [model],
+				classify: async () => {
+					classifications++;
+					return { stopReason: "stop", answers: {
+						risk_level: choice("low"), risk_category: choice("none"),
+						user_authorization: choice(authorization), prompt_injection: { type: "bool", probability: 0 },
+					} };
+				},
+				streamSimple: () => ({ async result() {
+					reviews++;
+					return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ verdict: stage2Verdict, what: "Lists Docs issues" }) }] };
+				} }),
+			},
+		};
+		const result = await handlers.get("tool_call")!({ toolCallId: "lookup", toolName, input }, ctx);
+		if (allowed) expect(result).toBeUndefined();
+		else expect(result).toMatchObject({ block: true });
+		expect(classifications).toBe(1);
+		expect(reviews).toBe(allowed ? 0 : 1);
+		expect(prompts).toEqual(!allowed && hasUI ? [{
+			title: expect.stringContaining("Did you authorize reading this MCP target?"),
+			choices: ["Block once", "Allow once"],
+		}] : []);
+	} finally {
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
 test("a Stage 2 response can report the one fact that must be clarified", () => {
 	expect(__test.parseStage2Json('{"verdict":"allow","what":"Changes retention","missing_fact":"Does reporting resolve to staging?"}'))
 		.toMatchObject({ missingFact: "Does reporting resolve to staging?" });
