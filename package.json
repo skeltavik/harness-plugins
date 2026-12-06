@@ -6,7 +6,7 @@
   "scripts": {
     "plugins": "node pi/compat/repo.mjs list",
     "check:inventory": "node pi/compat/repo.mjs verify",
-    "test:inventory": "node --test pi/compat/repo.test.mjs",
+    "test:inventory": "node --test pi/compat/repo.test.mjs pi/compat/dsh-package.test.mjs",
     "check": "node pi/compat/repo.mjs check"
   },
   "peerDependencies": {

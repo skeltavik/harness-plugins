@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { resolve } from "node:path";
+import { repoRoot, verifyPiCatalog, verifyPiHostDependencies } from "./repo-inventory.mjs";
 
 const cli = ["pi/compat/repo.mjs"];
 const run = (...args) => execFileSync(process.execPath, [...cli, ...args], { encoding: "utf8" });
@@ -22,6 +24,28 @@ test("distinguishes a runnable DSH package from an inventory-only OMP plugin", (
 test("lists all six packages and validates their entries", () => {
 	assert.equal(run("list").trim().split("\n").length, 6);
 	assert.match(run("verify"), /Verified 6 plugin packages/);
+});
+
+test("keeps Pi host SDKs as peers, not bundled or runtime-installed SDKs", () => {
+	const sdk = "@earendil-works/pi-coding-agent";
+	for (const field of ["dependencies", "optionalDependencies", "devDependencies"]) {
+		assert.throws(() => verifyPiHostDependencies("fixture", { [field]: { [sdk]: "*" } }), /declare host package/);
+	}
+	assert.throws(() => verifyPiHostDependencies("fixture", { bundledDependencies: [sdk] }), /do not install or bundle/);
+	assert.doesNotThrow(() => verifyPiHostDependencies("fixture", {
+		peerDependencies: { [sdk]: "*" }, devDependencies: { [sdk]: "1.7.0" },
+	}));
+});
+
+test("root catalog can omit standalone plugins but cannot select arbitrary files or duplicate entries", () => {
+	const path = "pi/next-prompt/src/index.ts";
+	const entries = new Set([resolve(repoRoot, path), resolve(repoRoot, "pi/nerd-footer/src/index.ts")]);
+	const manifest = { peerDependencies: Object.fromEntries(["pi-ai", "pi-coding-agent", "pi-tui"].map(name =>
+		[`@earendil-works/${name}`, "*"])) };
+	verifyPiCatalog({ ...manifest, pi: { extensions: [path] } }, entries);
+	for (const extensions of [[], [path, `./${path}`], ["package.json"], ["../package.json"], [null]]) {
+		assert.throws(() => verifyPiCatalog({ ...manifest, pi: { extensions } }, entries), /Root Pi catalog/);
+	}
 });
 
 test("rejects unknown filters and malformed calls", () => {
