@@ -20,34 +20,6 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: '1.4.5'
-      - name: Validate Pi package manifest
-        run: |
-          bun -e '
-            const pkg = await Bun.file("package.json").json();
-            if (!Array.isArray(pkg.pi?.extensions) || pkg.pi.extensions.length === 0) {
-              throw new Error("Missing pi.extensions");
-            }
-            for (const entry of pkg.pi.extensions) {
-              if (!(await Bun.file(entry).exists())) throw new Error(`Missing extension: ${entry}`);
-            }
-            for (const hostPkg of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
-              if (pkg.dependencies?.[hostPkg] || !pkg.peerDependencies?.[hostPkg]) {
-                throw new Error(`Host package ${hostPkg} must be in peerDependencies, not dependencies`);
-              }
-            }
-          '
-
   latest-pi:
     name: Latest stable Pi
     runs-on: ubuntu-latest

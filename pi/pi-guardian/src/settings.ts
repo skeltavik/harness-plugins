@@ -51,7 +51,7 @@ function readSettingsFile(path: string): Partial<AutoSettings> {
 	return parsed as Partial<AutoSettings>;
 }
 
-function normalizeSettings(parsed: Partial<AutoSettings>): AutoSettings {
+function normalizeSettings(parsed: Partial<AutoSettings> & { embeddingProvider?: unknown }): AutoSettings {
 	const defaults: AutoSettings = {
 		enabled: true,
 		profile: "balanced",
@@ -80,7 +80,10 @@ function normalizeSettings(parsed: Partial<AutoSettings>): AutoSettings {
 	}
 	if (typeof parsed.embeddingModel === "string" && parsed.embeddingModel.trim()) {
 		const model = parsed.embeddingModel.trim();
-		if (model !== "auto") defaults.embeddingModel = model;
+		if (model !== "auto") {
+			defaults.embeddingModel = parsed.embeddingProvider === "omlx" && !model.startsWith("omlx/")
+				? `omlx/${model}` : model;
+		}
 	}
 	if (typeof parsed.topK === "number" && parsed.topK >= 1 && parsed.topK <= 20) defaults.topK = Math.floor(parsed.topK);
 	if (typeof parsed.minSimilarity === "number" && parsed.minSimilarity >= 0 && parsed.minSimilarity <= 1) {

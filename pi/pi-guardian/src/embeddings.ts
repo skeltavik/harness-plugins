@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveLegacyCopilotAuth } from "./legacy-copilot-embeddings.ts";
 import { withProviderDeadline } from "./provider-request.ts";
@@ -18,11 +21,12 @@ export interface EmbeddingBackend {
 export async function resolveEmbeddingBackend(ctx: ExtensionContext, model: string): Promise<EmbeddingBackend | null> {
 	const separator = model.indexOf("/");
 	const modelId = model.slice(separator + 1);
+	const provider = model.slice(0, separator);
 	if (!modelId) return null;
 	try {
 		const auth = await withProviderDeadline(EMBEDDING_TIMEOUT_MS, [ctx.signal], async (signal) => separator < 0
 			? resolveLegacyCopilotAuth(ctx, signal)
-			: resolveEmbeddingAuth(ctx, model.slice(0, separator)));
+			: provider === "omlx" ? resolveOmlxAuth() : resolveEmbeddingAuth(ctx, provider));
 		if (!auth || ctx.signal?.aborted) return null;
 		const endpoint = new URL(auth.baseUrl);
 		if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") return null;
@@ -78,6 +82,21 @@ function decodeEmbeddingBatch(payload: unknown, count: number): number[][] | nul
 		vectors[index] = vector;
 	}
 	return vectors;
+}
+
+function resolveOmlxAuth() {
+	const headers = new Headers({ "Content-Type": "application/json" });
+	let key = process.env.OMLX_API_KEY;
+	if (!key) {
+		try {
+			const config = JSON.parse(readFileSync(join(homedir(), ".omlx", "settings.json"), "utf8"));
+			if (typeof config?.auth?.api_key === "string") key = config.auth.api_key;
+		} catch {
+			// A local server can run without authentication.
+		}
+	}
+	if (key) headers.set("Authorization", `Bearer ${key}`);
+	return { baseUrl: "http://127.0.0.1:8000/v1", headers };
 }
 
 async function resolveEmbeddingAuth(ctx: ExtensionContext, providerId: string) {

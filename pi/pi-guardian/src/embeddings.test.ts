@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveEmbeddingBackend } from "./embeddings.ts";
-import guardian from "./index.ts";
+import guardian, { __test } from "./index.ts";
 import { encodeVector } from "./learning.ts";
 import { loadSettings } from "./settings.ts";
 
@@ -36,6 +36,34 @@ test("qualified embeddings preserve the API base query and order indexed results
 		expect(JSON.parse(String(options?.body))).toEqual({ model: "vendor/model", input: ["first", "second"] });
 	} finally {
 		fetch.mockRestore();
+	}
+});
+
+test("oMLX uses loopback only, refuses redirects, and does not resolve cloud authentication", async () => {
+	const previous = process.env.OMLX_API_KEY;
+	const key = "synthetic-test-secret-omlx";
+	process.env.OMLX_API_KEY = key;
+	const local = {
+		get modelRegistry(): never { throw new Error("must not resolve cloud authentication"); },
+	} as unknown as ExtensionContext;
+	const fetch = spyOn(globalThis, "fetch")
+		.mockResolvedValueOnce(Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] }))
+		.mockResolvedValueOnce(new Response(null, { status: 503 }));
+	try {
+		const secrets = __test.loadLocalSecretValuesForScrubbing();
+		expect(secrets).toContainEqual({ secret: key, label: "OMLX_API_KEY" });
+		expect(await fetchEmbeddings(local, "omlx/local-test-model", ["first", "second"])).toEqual([[1, 0], [0, 1]]);
+		const [url, options] = fetch.mock.calls[0]!;
+		expect(String(url)).toBe("http://127.0.0.1:8000/v1/embeddings");
+		expect(options?.redirect).toBe("error");
+		expect(new Headers(options?.headers).get("Authorization")).toBe(`Bearer ${key}`);
+		expect(JSON.parse(String(options?.body))).toEqual({ model: "local-test-model", input: ["first", "second"] });
+		expect(await fetchEmbeddings(local, "omlx/local-test-model", ["unavailable"])).toBeNull();
+		expect(fetch).toHaveBeenCalledTimes(2);
+	} finally {
+		fetch.mockRestore();
+		if (previous === undefined) delete process.env.OMLX_API_KEY;
+		else process.env.OMLX_API_KEY = previous;
 	}
 });
 
@@ -140,6 +168,10 @@ test("embedding configuration requires a model in auto-mode.json", () => {
 		expect(loadSettings(path).embeddingModel).toBeUndefined();
 		writeFileSync(path, JSON.stringify({ similarityBackend: "embeddings", embeddingModel: " gateway/vendor/model " }));
 		expect(loadSettings(path).embeddingModel).toBe("gateway/vendor/model");
+		writeFileSync(path, JSON.stringify({
+			similarityBackend: "embeddings", embeddingProvider: "omlx", embeddingModel: "vendor/local-model",
+		}));
+		expect(loadSettings(path).embeddingModel).toBe("omlx/vendor/local-model");
 	} finally {
 		rmSync(root, { force: true, recursive: true });
 	}
