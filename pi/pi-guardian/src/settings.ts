@@ -15,7 +15,8 @@ export function formatStage2ModelSpec(spec: Stage2ModelSpec): string {
 
 export interface AutoSettings {
 	enabled: boolean;
-	profile: ProfileName;
+	/** Fixed runtime policy; other profiles remain available only to offline fixtures. */
+	readonly profile: ProfileName;
 	hardBlockDeny: boolean;
 	/** Stage 1 classifier: `"auto"` or `"<provider>/<modelId>"`. */
 	classifier: string;
@@ -64,9 +65,6 @@ function normalizeSettings(parsed: Partial<AutoSettings>): AutoSettings {
 		trustedTools: [],
 	};
 	if (typeof parsed.enabled === "boolean") defaults.enabled = parsed.enabled;
-	if (parsed.profile === "strict" || parsed.profile === "balanced" || parsed.profile === "relaxed") {
-		defaults.profile = parsed.profile;
-	}
 	if (typeof parsed.hardBlockDeny === "boolean") defaults.hardBlockDeny = parsed.hardBlockDeny;
 	if (typeof parsed.classifier === "string" && parsed.classifier.trim()) {
 		defaults.classifier = parsed.classifier.trim();
@@ -110,7 +108,7 @@ export function updateSettings(path: string, change: SettingsChange) {
 	return withStateLock(path, () => {
 		const current = { ...normalizeSettings({}), ...readSettingsFile(path) };
 		const patch = typeof change === "function" ? change(normalizeSettings(current)) : change;
-		const saved = { ...current, ...patch };
+		const { profile: _legacyProfile, ...saved } = { ...current, ...patch };
 		replaceStateFile(path, `${JSON.stringify(saved, null, 2)}\n`);
 		return { settings: normalizeSettings(saved), patch };
 	});

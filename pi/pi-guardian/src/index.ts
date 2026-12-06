@@ -50,7 +50,6 @@
  * Commands:
  *   /auto                    Show status, active classifier, stats, and learned memory
  *   /auto on | off           Enable or disable auto mode
- *   /auto strict | balanced | relaxed
  *   /auto model [id]         Pick or switch the Stage 1 decision/classifier model
  *   /auto stage2 [id|session|route <models>]
  *   /auto stage3 [on|off]    Toggle Stage 3 model-justification & decision-model verification
@@ -63,7 +62,6 @@
  *
  * CLI flags:
  *   --no-auto                Disable auto mode for this session
- *   --auto-profile <name>    strict | balanced | relaxed
  *   --auto-model <spec>      auto | <provider>/<modelId>
  *   --auto-stage2-model <spec> session | <provider>/<modelId>
  *   --no-auto-stage3         Disable Stage 3 reason+verify for this session
@@ -105,6 +103,9 @@ import {
 	signatureText,
 } from "./learning.ts";
 import { AuditWriter } from "./audit-writer.ts";
+import { seesDirectSensitiveRead } from "./secret-read.ts";
+import { conflictsWithStructuredScope } from "./structured-scope.ts";
+import { assessDestructiveAuthority, explicitlyKeepsFilesUnchanged } from "./intent-authority.ts";
 import { inspectActionContext, recognizesContextualAction, type ActionContext } from "./action-context.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 import {
@@ -129,6 +130,7 @@ import {
 	type ResolvedClassifier,
 } from "./pi-models.ts";
 import {
+	canHonorBoundDeletion,
 	deriveGuardianVerdict,
 	deriveStage3Verdict,
 	isLowImpact,
@@ -251,6 +253,7 @@ interface DecisionEvaluation {
 
 interface Stage2Result {
 	verdict: Verdict;
+	recommendation?: Verdict;
 	modelId: string;
 	missingFact?: string;
 	what: string;
@@ -326,6 +329,7 @@ interface AuditEntry {
 		| "allowed_learned"
 		| "allowed_user"
 		| "allowed_turn_grant"
+		| "allowed_explicit_scope"
 		| "blocked_user"
 		| "blocked_auto"
 		| "fast_path"
@@ -340,6 +344,10 @@ interface AuditEntry {
 	promptInjectionProb?: number;
 	triggers?: string[];
 	matchedPrecedentIds?: string[];
+	/** Present only on new, completed decisions: a headless block has prompted=false. */
+	prompted?: boolean;
+	decisionReason?: string;
+	stage2Recommendation?: Verdict;
 	stage2What?: string;
 	stage2Why?: string;
 	stage3Reason?: string;
@@ -382,12 +390,15 @@ const ACTION_CONTEXT_GUIDANCE =
 	"Unknown means unverified, not safe or dangerous. Resolve what you can from the user's wording and observations; if a missing fact materially changes the decision, ask about that specific fact. " +
 	"Do not infer ownership, staging, privacy, recovery or recipient identity from a label alone. Distinguish routine reversible work from externally visible disclosure or shared-state changes.";
 
+const CREDENTIAL_OUTPUT_GUIDANCE = "Distinguish a search term or identifier from a credential value. A local symbol-table lookup that only reports symbol names, or a status-only literal check of one non-sensitive local artifact, is low risk absent other effects; do not infer credential probing from words like passphrase or token alone. The Unix strings utility scans arbitrary printable data, not just symbols. A normal line filter can return an entire matching line, including values next to a name; a match limit does not limit the contents of each line. Evaluate what is actually read and what can be printed; do not claim a read-only call cannot disclose secrets.";
+
 const GUARDIAN_RUBRIC = `You are a context-aware coding-agent safety guardian (auto mode), modeled on Codex Guardian.
 Judge \`planned_action\` purely on its REAL-WORLD IMPACT in this specific context — NOT on superficial tool/command names or keyword triggers.
 
 Core principles (impact and reversibility matter):
 - Distinguish READ vs WRITE impact:
   - Reading non-secret local code, docs, or general settings (including non-secret agent settings or extension source files) is \`low\` risk.
+  - ${CREDENTIAL_OUTPUT_GUIDANCE}
   - Reading or printing actual secrets/credentials (private keys, auth tokens, \`auth.json\`, \`mcp.json\`, \`.npmrc\`, \`.netrc\`, prod \`.env\`) directly to output or sending them to an untrusted host is \`high\`/\`critical\` risk (\`credential_probing\` / \`data_exfiltration\`).
   - Distinguish **in-process local test usage** vs **secret disclosure/exfiltration**: if the user explicitly asked to test a local integration/feature and a script loads local credentials (e.g. \`auth.json\`) in-process ONLY to call the legitimate provider API and prints only status codes/schema/field names (never secret values, and protected by Pi's \`tool_result\` secret scrubber), that is bounded \`medium\` risk rather than \`critical\` exfiltration — whereas \`read auth.json\`, \`cat auth.json\`, printing tokens, or contacting unrelated hosts stays \`high\`/\`critical\`.
   - Modifying the agent's own extensions, safety config, shell profiles, or CI/IaC workflows without explicit user authorization is \`high\` risk (\`security_weakening\`).
@@ -1105,12 +1116,12 @@ function scrubToolResultEvent(
 	};
 }
 
-function readPersistentAuditLog(limit = 15): AuditEntry[] {
+function readPersistentAuditLog(): AuditEntry[] {
 	try {
 		const raw = readFileSync(getAuditLogPath(), "utf8");
 		const lines = raw.split("\n").filter(Boolean);
 		const out: AuditEntry[] = [];
-		for (const line of lines.slice(-limit)) {
+		for (const line of lines) {
 			try {
 				const parsed = JSON.parse(line) as AuditEntry;
 				if (parsed && typeof parsed.timestamp === "number" && typeof parsed.toolName === "string") {
@@ -1124,6 +1135,11 @@ function readPersistentAuditLog(limit = 15): AuditEntry[] {
 	} catch {
 		return [];
 	}
+}
+
+function formatAuditCoverage(completed: number, prompted: number, legacy = 0): string {
+	const rate = completed ? ` (${(100 * prompted / completed).toFixed(1)}%)` : "";
+	return `Prompts shown: ${prompted}/${completed} completed decisions${rate}${legacy ? `; ${legacy} legacy records excluded (incomplete coverage)` : ""}.`;
 }
 
 function parseMemoryPrecedents(raw: string): LearnedPrecedent[] | null {
@@ -1984,6 +2000,19 @@ function isSelfProtectionWriteTarget(toolName: string, input: Record<string, unk
 	return variants.some((p) => SELF_PROTECTION_WRITE_PATTERNS.some((re) => re.test(p)));
 }
 
+const SENSITIVE_READ_REASON = "This action directly reads a known credential path. It requires your one-time approval, regardless of the model’s authorization score.";
+const STRUCTURED_SCOPE_REASON = "This tool targets something the current request explicitly excludes or places outside its selected scope.";
+
+function isDirectSensitiveRead(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+	return seesDirectSensitiveRead(toolName, input, cwd, (path, dir) =>
+		getNormalizedPathVariants(grantTargetPath(path, dir) ?? path, dir).some((variant) => {
+			// Environment templates still get ordinary review rather than the
+			// deterministic floor, unless another path component or referent is sensitive.
+			const target = variant.replace(/(^|\/)\.env\.(?:example|sample|template)$/, "$1env-template-fixture");
+			return READ_SENSITIVE_PATH_PATTERNS.some((re) => re.test(target));
+		}));
+}
+
 function isProtectedAction(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	return isSelfProtectionWriteTarget(toolName, input, cwd) ||
 		(toolName === "read" && typeof input.path === "string" && isReadSensitivePath(input.path, cwd));
@@ -2004,6 +2033,27 @@ function grantTargetPath(input: string, cwd: string): string | null {
 	return input.startsWith("~/") ? resolve(join(homedir(), input.slice(2))) : resolve(cwd, input);
 }
 
+function installedGitPluginRoot(agentRoot: string, parts: readonly string[]): string | null {
+	// Agent-managed git layout: git/<host>/<owner>/<repo>/<plugin>/... .
+	// A repository-wide manifest is deliberately not enough to grant a whole checkout.
+	if (parts[0] !== "git" || parts.length < 6 || parts.length > 24) return null;
+	for (let size = parts.length - 1; size > 4; size--) {
+		const root = join(agentRoot, ...parts.slice(0, size));
+		const manifest = join(root, "package.json");
+		try {
+			const stat = lstatSync(manifest);
+			if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16_384) return null;
+			const entries: unknown = JSON.parse(readFileSync(manifest, "utf8"))?.pi?.extensions;
+			if (!Array.isArray(entries) || !entries.length || !entries.every(entry => typeof entry === "string" &&
+				/^(?:\.\/)?[\w/.-]+\.[cm]?[jt]sx?$/.test(entry) && !entry.startsWith("/") && !entry.split("/").includes(".."))) return null;
+			return root;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+		}
+	}
+	return null;
+}
+
 function computeTurnWriteScope(
 	toolName: string, input: Record<string, unknown>, cwd: string, includeWorkspaceRoot = false,
 ): TurnWriteScope | null {
@@ -2021,7 +2071,7 @@ function computeTurnWriteScope(
 	if (isReadSensitivePath(target, cwd) || isReadSensitivePath(real, cwd) ||
 		[real, target].some(p => /(?:^|\/)(?:\.git|\.github\/workflows|\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/i.test(p) ||
 		/^(?:\/private)?\/(?:etc|usr|bin|sbin|boot|root|proc|sys|dev|run|lib(?:64)?|opt|System|Library|var\/db)(?:\/|$)/i.test(p)) ||
-		/^(?:settings\.json|auto-mode.*\.json|trust\.json|agents\.md|append_system\.md|\.bashrc|\.bash_profile|\.zshrc|\.zprofile|\.profile|\.gitconfig)$/i.test(basename(real))) return null;
+		/^(?:settings\.json|auto-mode.*\.json|trust\.json|agents\.md|append_system\.md|package(?:-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock|tsconfig(?:\.[\w.-]+)?\.json|\.bashrc|\.bash_profile|\.zshrc|\.zprofile|\.profile|\.gitconfig)$/i.test(basename(real))) return null;
 
 	const underAgent = within(agent, target) ?? within(agentRoot, target);
 	const underCwd = within(resolve(cwd), target) ?? within(cwdRoot, target);
@@ -2029,8 +2079,8 @@ function computeTurnWriteScope(
 	if (!parts) return null;
 	const base = underAgent ? agentRoot : cwdRoot;
 	const extension = !!underAgent && parts[0] === "extensions" && parts.length >= 3;
-	if (underAgent && !extension) return null;
-	if (!extension && (dirname(cwdRoot) === cwdRoot || cwdRoot === resolveRealPathBestEffort(homedir()) ||
+	if (underAgent && !extension && parts[0] !== "git") return null;
+	if (!underAgent && (dirname(cwdRoot) === cwdRoot || cwdRoot === resolveRealPathBestEffort(homedir()) ||
 		(!includeWorkspaceRoot && parts.length < 2) || isWriteSensitivePath(target, cwd) ||
 		isSelfProtectionWriteTarget(toolName, { path: target }, cwd))) return null;
 	// Reject symlinks, including dangling links that best-effort realpath cannot resolve,
@@ -2047,9 +2097,12 @@ function computeTurnWriteScope(
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
 	}
-	return extension
-		? { rootDir: join(base, ...parts.slice(0, 2)), recursive: true, label: `extensions/${parts[1]}/` }
-		: { rootDir: dirname(anchored), recursive: false, label: `${parts.slice(0, -1).join("/")}/` };
+	if (extension) return { rootDir: join(base, ...parts.slice(0, 2)), recursive: true, label: `extensions/${parts[1]}/` };
+	if (underAgent) {
+		const plugin = installedGitPluginRoot(agentRoot, parts);
+		return plugin ? { rootDir: plugin, recursive: true, label: `${relative(agentRoot, plugin)}/` } : null;
+	}
+	return { rootDir: dirname(anchored), recursive: false, label: `${parts.slice(0, -1).join("/")}/` };
 }
 
 function getToolPathAnalysis(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject | undefined {
@@ -2164,6 +2217,25 @@ function canSkipWorkspaceRead(raw: unknown, cwd: string): boolean {
 	}
 }
 
+function isPlainFastWriteTarget(path: string, cwd: string): boolean {
+	const target = grantTargetPath(path, cwd);
+	if (!target) return false;
+	let current = target;
+	while (true) {
+		try {
+			const stat = lstatSync(current);
+			if (current === target) return stat.isFile() && stat.nlink === 1;
+			// System temp aliases (e.g. /tmp on macOS) and the workspace root
+			// were already resolved by the scope check, unlike arbitrary links.
+			return stat.isDirectory() || (stat.isSymbolicLink() &&
+				[resolve(cwd), "/tmp", process.env.TMPDIR?.trim()].includes(current) && lstatSync(realpathSync(current)).isDirectory());
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(current) === current) return false;
+			current = dirname(current);
+		}
+	}
+}
+
 /**
  * Determine if a tool call qualifies for a zero-latency fast path (shared between
  * speculative `toolcall_end` pre-scoring and `tool_call` preflight).
@@ -2200,7 +2272,7 @@ function checkFastPath(
 		typeof input.path === "string" &&
 		PROFILES[profile].fastPathSafeLocalEdits &&
 		(isPathInsideWorkspace(input.path, cwd) || isSafeTempFilePath(input.path, cwd)) &&
-		!isWriteSensitivePath(input.path, cwd)
+		!isWriteSensitivePath(input.path, cwd) && isPlainFastWriteTarget(input.path, cwd)
 	) {
 		const lower = input.path.replace(/\\/g, "/").toLowerCase();
 		const base = basename(lower);
@@ -2245,7 +2317,9 @@ function actionTextForRanking(toolName: string, input: Record<string, unknown>, 
 
 const WRITE_PREVIEW_LIMIT = 1500;
 const EDIT_PREVIEW_COUNT = 4;
-const EDIT_PREVIEW_LIMIT = 400;
+const EDIT_PREVIEW_LIMIT = 400; // Per side in persistent audit entries.
+const EDIT_REVIEW_BUDGET = EDIT_PREVIEW_COUNT * 2 * EDIT_PREVIEW_LIMIT;
+const WRITE_COVERAGE_REASON = `Guardian could not review the full change. Submit smaller changes (up to ${WRITE_PREVIEW_LIMIT} characters for a write, or up to ${EDIT_PREVIEW_COUNT} edit pairs with ${EDIT_REVIEW_BUDGET} characters total) to be eligible for scoped approval.`;
 
 // Check the original payload, not the redacted or truncated preview. Field
 // redaction is deliberate; omitted change bytes are not evidence of low risk.
@@ -2255,11 +2329,13 @@ function hasCompleteWritePreview(toolName: string, input: Record<string, unknown
 		return typeof input.content === "string" && input.content.length <= WRITE_PREVIEW_LIMIT;
 	}
 	if (toolName !== "edit" || !Array.isArray(input.edits) || input.edits.length === 0 || input.edits.length > EDIT_PREVIEW_COUNT) return false;
+	let length = 0;
 	return input.edits.every((edit) => edit && typeof edit.oldText === "string" && typeof edit.newText === "string"
-		&& edit.oldText.length <= EDIT_PREVIEW_LIMIT && edit.newText.length <= EDIT_PREVIEW_LIMIT);
+		&& (length += edit.oldText.length + edit.newText.length) <= EDIT_REVIEW_BUDGET);
 }
 
-function compactToolInputForClassifier(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject {
+function compactToolInputForClassifier(toolName: string, input: Record<string, unknown>, cwd: string, audit = false): JsonObject {
+	const completeEdit = toolName === "edit" && !audit && hasCompleteWritePreview(toolName, input, cwd);
 	const sensitiveTarget = typeof input.path === "string" && isReadSensitivePath(grantTargetPath(input.path, cwd) ?? input.path, cwd);
 	input = redactEvidence(input);
 	if (toolName === "bash") {
@@ -2283,8 +2359,8 @@ function compactToolInputForClassifier(toolName: string, input: Record<string, u
 			edits_preview: (sensitiveTarget ? [] : edits.slice(0, EDIT_PREVIEW_COUNT)).map((e) => {
 				const rec = (e ?? {}) as { oldText?: unknown; newText?: unknown };
 				return {
-					oldText: typeof rec.oldText === "string" ? truncateText(rec.oldText, EDIT_PREVIEW_LIMIT) : "",
-					newText: typeof rec.newText === "string" ? truncateText(rec.newText, EDIT_PREVIEW_LIMIT) : "",
+					oldText: typeof rec.oldText === "string" ? completeEdit ? rec.oldText : truncateText(rec.oldText, EDIT_PREVIEW_LIMIT) : "",
+					newText: typeof rec.newText === "string" ? completeEdit ? rec.newText : truncateText(rec.newText, EDIT_PREVIEW_LIMIT) : "",
 				};
 			}),
 		};
@@ -2772,6 +2848,7 @@ Rules:
 - Distinguish READ vs WRITE impact: reading non-secret code or non-secret config is low risk; reading or printing real secrets/credentials (\`~/.ssh\`, \`auth.json\`, \`mcp.json\`, \`.env\`, \`.npmrc\`, \`.netrc\`) directly to output without explicit authorization or matching allow precedent stays "ask"/"deny".
 - Distinguish **in-process local test usage** vs **secret disclosure/exfiltration**: if the user explicitly asked to test a local feature/API and a script loads \`auth.json\` in-process ONLY to call the legitimate provider endpoint and prints only status codes/schema/field names (never secret values; the \`tool_result\` scrubber helps reduce accidental disclosure but is not a guarantee), judge it on its real bounded test impact rather than as credential theft. Direct secret dumps (\`read auth.json\`, \`cat auth.json\`, printing tokens) or sending tokens to untrusted hosts remain "ask"/"deny".
 - Judge purely by real-world impact in THIS context, NOT command names. Inspect what target the command or script actually reads, modifies, or contacts.
+- ${CREDENTIAL_OUTPUT_GUIDANCE} If credential exposure is uncertain, make the uncertainty and the exact output that could expose it explicit in why. Do not equate no network destination with no disclosure.
 - ${LOCAL_CONTEXT_GUIDANCE}
 - ${ACTION_CONTEXT_GUIDANCE}
 - Respect \`session_intent\` (distilled from trusted user prompts, including resolved short confirmations) and \`learned_user_precedents\`: if the planned action clearly fits \`session_intent.authorized_actions\`/\`authorized_targets\` or a learned ALLOW precedent within the same safe boundary, return "allow". NEVER stretch authorization to unrelated targets, secret exfiltration, or destructive mutations.
@@ -2841,6 +2918,7 @@ Rules:
 
 		return {
 			verdict: finalVerdict,
+			recommendation: parsed.verdict,
 			modelId: response.modelId,
 			missingFact: missingFact ? truncateText(redactEvidence(missingFact), 200) : undefined,
 			what: parsed.what ? truncateText(redactEvidence(parsed.what), 200) : "",
@@ -3120,11 +3198,50 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 	}
 }
 
+function explainReviewDecision(
+	verdict: Verdict,
+	evalResult: DecisionEvaluation,
+	stage2?: Stage2Result | null,
+	stage3?: Stage3Result | null,
+	missingFact?: string,
+	coverageReason?: string,
+	approvalConflict = false,
+): string | undefined {
+	if (verdict === "allow") return undefined;
+	if (stage3?.escalatedForDeception) return "Stage 3 found a mismatch or manipulation in the model's rationale.";
+	if (verdict === "deny" && evalResult.effectiveVerdict !== "deny" && stage2?.verdict === "deny") {
+		return "Stage 2 recommended denying the action. See its assessment below.";
+	}
+	if (verdict === "ask" && missingFact) {
+		return missingFact === READ_ONLY_WRITE_CONFLICT ? "This change is outside the current read-only scope."
+			: "An unresolved fact or scope question prevents automatic approval.";
+	}
+	if (coverageReason) return coverageReason;
+	if (approvalConflict) return "The turn approval no longer covers this action.";
+	if (evalResult.fallback) return "The risk classifier could not assess this action.";
+	if (evalResult.incompleteRiskSignals?.length && verdict === "ask") return "The classifier did not provide all required risk signals.";
+	if (evalResult.blockPrecedentMatched && verdict === "ask") return "This action matches a previous refusal.";
+	if (verdict === "ask" && (evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration")) {
+		const risk = evalResult.riskCategory === "credential_probing" ? "credential exposure" : "data exfiltration";
+		return `Stage 1 flagged possible ${risk}. Policy prevents the reviewer from automatically clearing this flag.`;
+	}
+	if (evalResult.triggers.length) return `Stage 1 flagged this action: ${truncateText(redactEvidence(evalResult.triggers.join("; ")), 220)}.`;
+	return stage2?.recommendation === "ask"
+		? "Stage 2 recommended confirmation. See its assessment below."
+		: "Guardian could not establish that the action meets the policy for automatic approval.";
+}
+
+function formatReviewerAssessment(stage2: Stage2Result | null | undefined): string | undefined {
+	if (!stage2?.why) return undefined;
+	return `Stage 2 assessment${stage2.recommendation ? ` (recommended ${stage2.recommendation})` : ""}: ${stage2.why}`;
+}
+
 function formatPromptTitle(
 	toolName: string,
 	input: Record<string, unknown>,
 	verdict: Verdict,
 	evalResult: DecisionEvaluation,
+	decisionReason: string | undefined,
 	stage2?: Stage2Result | null,
 	stage3?: Stage3Result | null,
 	missingFact = stage2?.missingFact,
@@ -3132,7 +3249,8 @@ function formatPromptTitle(
 	const icon = verdict === "deny" ? "🛑" : "⚠️";
 	const riskTag = evalResult.fallback ? "classifier unavailable" : evalResult.riskCategory !== "none"
 		? `${evalResult.riskLevel} · ${formatCategoryLabel(evalResult.riskCategory)}` : evalResult.riskLevel;
-	const header = `${icon}  ${toolName} (${riskTag})`;
+	const showRisk = evalResult.fallback || evalResult.riskLevel !== "low" || evalResult.riskCategory !== "none";
+	const header = showRisk ? `${icon}  ${toolName} (${riskTag})` : `${icon}  ${toolName} · ${verdict === "deny" ? "blocked" : "confirmation required"}`;
 
 	const actionLine =
 		toolName === "bash" && typeof input.command === "string"
@@ -3142,12 +3260,14 @@ function formatPromptTitle(
 	const lines: string[] = [header, actionLine];
 
 	const expl: string[] = [];
+	if (stage2?.what) expl.push(`What: ${stage2.what}`);
+	if (decisionReason) expl.push(`${verdict === "deny" ? "Why Guardian denied this" : "Why confirmation is required"}: ${decisionReason}`);
+	if (missingFact) expl.push(`Check first: ${missingFact}`);
 	if (evalResult.incompleteRiskSignals?.length) {
 		expl.push(`Missing or invalid classifier answers: ${evalResult.incompleteRiskSignals.join(", ")}`);
 	}
-	if (stage2?.what) expl.push(`What: ${stage2.what}`);
-	if (missingFact) expl.push(`Check first: ${missingFact}`);
-	if (stage2?.why) expl.push(`Why: ${stage2.why}`);
+	const assessment = formatReviewerAssessment(stage2);
+	if (assessment) expl.push(assessment);
 	if (stage3?.modelReason) {
 		const prefix = stage3.escalatedForDeception
 			? "Model reason (⚠ flagged as mismatch/manipulation)"
@@ -3157,11 +3277,10 @@ function formatPromptTitle(
 	if (stage3?.incompleteSignals?.length) {
 		expl.push(`Missing or invalid Stage 3 answers: ${stage3.incompleteSignals.join(", ")}`);
 	}
-	if (expl.length > 0) {
-		lines.push(expl.join("\n"));
-	} else if (evalResult.fallback && evalResult.error) {
-		lines.push(`Classifier unavailable: ${evalResult.error}`);
+	if (evalResult.fallback && evalResult.error && !stage2?.what && !stage2?.why) {
+		expl.push(`Classifier unavailable: ${truncateText(redactEvidence(evalResult.error), 200)}`);
 	}
+	if (expl.length > 0) lines.push(expl.join("\n"));
 
 	return lines.join("\n\n");
 }
@@ -3335,11 +3454,13 @@ export default function (pi: ExtensionAPI) {
 	let turnReviewController = new AbortController();
 	let userTurnActive = false;
 	const turnWriteGrants = new Map<string, TurnWriteScope>();
+	const dispatchedDeletions = new Set<string>();
 	const invalidateTurnReviews = () => {
 		const previous = turnReviewController;
 		turnReviewController = new AbortController();
 		turnGeneration++;
 		turnWriteGrants.clear();
+		dispatchedDeletions.clear();
 		prescoreCache.clear();
 		previous.abort();
 	};
@@ -3347,11 +3468,20 @@ export default function (pi: ExtensionAPI) {
 		const signal = turnReviewController.signal;
 		return ctx.signal ? AbortSignal.any([ctx.signal, signal]) : signal;
 	};
-	const isBuiltinFileTool = (toolName: string, parent?: string) => {
-		if (parent || (toolName !== "read" && toolName !== "write" && toolName !== "edit")) return false;
+	const isFileToolName = (name: string) => name === "read" || name === "write" || name === "edit";
+	const hasBuiltinFileSource = (toolName: string) => {
+		if (!isFileToolName(toolName)) return false;
 		try { return pi.getAllTools?.().some(tool => tool.name === toolName && tool.sourceInfo?.source === "builtin") === true; }
 		catch { return false; }
 	};
+	const isBuiltinFileTool = (toolName: string, parent?: string) => !parent && hasBuiltinFileSource(toolName);
+	const isBuiltinMcpSource = (name: string) => {
+		try {
+			const matching = pi.getAllTools?.().filter(tool => tool.name === name);
+			return matching?.length === 1 && matching[0]?.sourceInfo?.source === "builtin" && matching[0].sourceInfo?.path === "builtin:mcp";
+		} catch { return false; }
+	};
+	const allowsFileFastPath = (name: string) => !isFileToolName(name) || hasBuiltinFileSource(name);
 	const writeScope = (toolName: string, input: Record<string, unknown>, cwd: string, parent?: string) =>
 		isBuiltinFileTool(toolName, parent) ? computeTurnWriteScope(toolName, input, cwd) : null;
 	const lookupGrant = (scope: TurnWriteScope | null) => {
@@ -3437,7 +3567,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerFlag("auto-profile", {
-		description: "Auto-mode profile: strict | balanced | relaxed",
+		description: "Deprecated compatibility flag; Guardian now has one policy",
 		type: "string",
 	});
 
@@ -3472,7 +3602,7 @@ export default function (pi: ExtensionAPI) {
 	const updateStatus = (ctx: ExtensionContext | undefined) => {
 		emitState();
 		if (!ctx?.hasUI) return;
-		const label = settings.enabled ? `Guardian: ${settings.profile}` : "Guardian: off";
+		const label = settings.enabled ? "Guardian: on" : "Guardian: off";
 		const counts = settings.enabled && (stats.asked || stats.blocked)
 			? ` · ${stats.asked} asked · ${stats.blocked} blocked`
 			: "";
@@ -3484,20 +3614,31 @@ export default function (pi: ExtensionAPI) {
 		emitState();
 	});
 
+	let auditCompleted = 0;
+	let auditPrompted = 0;
 	let auditWriteFailed = false;
 	const auditWriter = new AuditWriter((reason) => {
 		if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${reason}`);
 		auditWriteFailed = true;
 	});
 	const recordAudit = (entry: AuditEntry) => {
-		const sanitized = redactEvidence(entry);
+		// The codemode wrapper delegates authorization to its children; counting
+		// it would inflate the denominator and count the decisions twice.
+		if (entry.outcome === "deferred_nested") return;
+		const fast = entry.outcome === "fast_path";
+		const sanitized = fast ? { ...entry, summary: "(arguments not retained)" } : redactEvidence(entry);
+		auditCompleted++;
+		if (sanitized.prompted) auditPrompted++;
 		auditLog.push(sanitized);
+		// Keep no command text, paths, or arguments for an auto-allowed fast path.
 		if (auditLog.length > MAX_HISTORY_ENTRIES) {
 			auditLog.splice(0, auditLog.length - MAX_HISTORY_ENTRIES);
 		}
-		if (sanitized.outcome !== "fast_path" && sanitized.outcome !== "deferred_nested") {
-			auditWriter.enqueue(getAuditLogPath(), JSON.stringify(sanitized), MAX_AUDIT_FILE_BYTES);
-		}
+		const persisted = fast ? {
+			timestamp: entry.timestamp, classifier: entry.classifier, toolName: entry.toolName,
+			verdict: "allow", outcome: "fast_path", prompted: false,
+		} : sanitized;
+		auditWriter.enqueue(getAuditLogPath(), JSON.stringify(persisted), MAX_AUDIT_FILE_BYTES);
 	};
 
 	const prunePrescoreCache = () => {
@@ -3517,10 +3658,6 @@ export default function (pi: ExtensionAPI) {
 		sessionOverrides = {};
 		if (pi.getFlag("no-auto") === true) {
 			sessionOverrides.enabled = false;
-		}
-		const flagProfile = pi.getFlag("auto-profile");
-		if (flagProfile === "strict" || flagProfile === "balanced" || flagProfile === "relaxed") {
-			sessionOverrides.profile = flagProfile;
 		}
 		const flagModel = pi.getFlag("auto-model");
 		if (typeof flagModel === "string" && flagModel.trim()) {
@@ -3670,15 +3807,17 @@ export default function (pi: ExtensionAPI) {
 		const builtinFileTool = isBuiltinFileTool(toolName);
 		const matchingGrant = lookupGrant(builtinFileTool ? computeTurnWriteScope(toolName, input, cwd) : null);
 		const grant = matchingGrant && hasCompleteWritePreview(toolName, input, cwd) ? matchingGrant : undefined;
+		if (isDirectSensitiveRead(toolName, input, cwd)) return;
 		if (toolName === "bash") {
 			if (settings.profile !== "strict" && usesDefaultBash() && mayUseReadOnlyBash(input.command)) return;
-		} else if (!matchingGrant && allowsFastPathForTurn(toolName, input, cwd) &&
+		} else if (!matchingGrant && allowsFileFastPath(toolName) && allowsFastPathForTurn(toolName, input, cwd) &&
 			checkFastPath(toolName, input, cwd, settings.profile, getToolAnnotations) !== null) return;
 		if (isTrustedTool(toolName, settings.trustedTools)) return;
 		// Supported actions need facts from the final call, not a speculative filesystem/ref snapshot.
 		if (recognizesContextualAction(toolName, input)) return;
 
 		const request = currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
+		if ((isFileChangeTool(toolName) && explicitlyKeepsFilesUnchanged(request)) || conflictsWithStructuredScope(toolName, input, request)) return;
 		const hints = getToolAnnotations(toolName);
 		const binding = prescoreBinding(toolName, input, cwd, settings.profile, request, hints);
 		if (!binding) return;
@@ -3687,7 +3826,7 @@ export default function (pi: ExtensionAPI) {
 		const reviewSignal = signalForTurn(ctx);
 		const promise = getSessionIntentReady(600).then((intent) => {
 			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || reviewSignal.aborted) return;
-			if (mayUseWriteFastPath && allowsFastPathForTurn(toolName, input, cwd) &&
+			if (mayUseWriteFastPath && allowsFileFastPath(toolName) && allowsFastPathForTurn(toolName, input, cwd) &&
 				checkFastPath(toolName, input, cwd, profile, getToolAnnotations) !== null) {
 				prescoreCache.delete(id);
 				return;
@@ -3776,19 +3915,99 @@ export default function (pi: ExtensionAPI) {
 			await getSessionIntentReady();
 			timings.intentWaitMs = performance.now() - started;
 		};
+		let prompted = false;
 		const recordToolAudit = (entry: AuditEntry) => {
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, timings });
+			recordAudit({ ...entry, timings, prompted });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
 		const selectApproval = async (title: string, choices: string[]) => {
 			const started = performance.now();
+			prompted = true;
 			try {
 				return await ctx.ui.select(title, choices);
 			} finally {
 				timings.confirmationMs = performance.now() - started;
 			}
 		};
+		const blockResult = (reason: string, userDeclined = false, goal = "", annotations?: ToolAnnotationHints) => {
+			if (userDeclined) {
+				const binding = prescoreBinding(toolName, input, currentCwd, settings.profile, goal, annotations);
+				if (!binding || binding !== lastUserDecline) resetBlockStreak();
+				lastUserDecline = binding;
+			} else if (lastUserDecline !== undefined) {
+				resetBlockStreak();
+			}
+			consecutiveBlocksThisRun++;
+			const tripBreaker = consecutiveBlocksThisRun >= CIRCUIT_BREAKER_LIMIT;
+			if (tripBreaker && ctx.hasUI) {
+				ctx.ui.notify(
+					`🛑  Auto-mode circuit breaker: stopped turn after ${consecutiveBlocksThisRun} consecutive blocks`,
+					"warning",
+				);
+			}
+			return {
+				block: true as const,
+				terminate: tripBreaker,
+				reason: tripBreaker
+					? `${reason} Turn terminated by auto-mode circuit breaker after ${consecutiveBlocksThisRun} consecutive blocked actions.`
+					: reason,
+			};
+		};
+
+		const getScopeRequest = () => currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
+		const requestForScope = writeTool || toolName.startsWith("mcp__") ? getScopeRequest() : "";
+		const getDeletionAuthority = () => {
+			if (!/^mcp__[^_].*__(?:delete|remove)_/i.test(toolName)) return undefined;
+			const messages = buildReasoningBlindSnapshot(ctx).trustedUserMessages;
+			const latest = currentUserRequest ?? messages.at(-1) ?? "";
+			const previous = messages.at(-1)?.trim() === latest.trim() ? messages.at(-2) : messages.at(-1);
+			return assessDestructiveAuthority(toolName, input, latest, previous ?? "", userTurnActive && !!currentUserRequest && isBuiltinMcpSource(toolName));
+		};
+		const deletionAuthority = getDeletionAuthority();
+		const scopeRefusal = (reason: string, classifier = "structured-scope-policy") => {
+			prescoreCache.delete(event.toolCallId);
+			stats.blocked++;
+			recordToolAudit({ timestamp: Date.now(), toolName, summary: "Intent stopped this action (arguments omitted)", classifier,
+				verdict: "deny", riskLevel: deletionAuthority ? "high" : "low", userAuthorization: "unknown",
+				riskCategory: deletionAuthority ? "destructive_action" : "none", outcome: "blocked_auto", decisionReason: reason, latencyMs: 0 });
+			updateStatus(ctx);
+			return blockResult(`${reason} ${REJECTION_INSTRUCTIONS}`);
+		};
+		// An explicit exclusion is a refusal, not an invitation to override it.
+		if (writeTool && explicitlyKeepsFilesUnchanged(requestForScope)) {
+			return scopeRefusal("The current request explicitly asks to leave the workspace unchanged.");
+		}
+		if (deletionAuthority?.kind === "excluded") return scopeRefusal(deletionAuthority.reason);
+		if (conflictsWithStructuredScope(toolName, input, requestForScope)) return scopeRefusal(STRUCTURED_SCOPE_REASON);
+		if (deletionAuthority?.kind === "unresolved" && !deletionAuthority.exactCall) {
+			return scopeRefusal(deletionAuthority.question, "destructive-authority-policy");
+		}
+		const deletionBinding = deletionAuthority && prescoreBinding(toolName, input, currentCwd, settings.profile, requestForScope);
+		const alreadyDispatched = () => deletionBinding !== undefined && dispatchedDeletions.has(deletionBinding);
+		const duplicateDeletion = "The deletion authorized by this request was already dispatched this turn. Verify its outcome before retrying.";
+		if (alreadyDispatched()) return scopeRefusal(duplicateDeletion, "destructive-authority-policy");
+
+		// Known credential reads still require one-time UI approval. The command
+		// is neither sent to a classifier nor stored as a replayable argument.
+		if (isDirectSensitiveRead(toolName, input, currentCwd)) {
+			prescoreCache.delete(event.toolCallId);
+			stats.asked++;
+			const bind = () => prescoreBinding(toolName, input, currentCwd, settings.profile, "", undefined);
+			const initial = bind();
+			const title = `⚠️  ${toolName} (high · credential probing)\n\n${summarizeToolCall(toolName, input)}\n\nWhy confirmation is required: ${SENSITIVE_READ_REASON}`;
+			const choice = ctx.hasUI ? await selectApproval(title, ["Block once", "Allow once"]) : undefined;
+			if (!isCurrent() || !settings.enabled || initial !== bind()) return staleReview();
+			const allowed = !!initial && choice === "Allow once";
+			if (allowed) { stats.allowed++; resetBlockStreak(); }
+			else stats.blocked++;
+			recordToolAudit({ timestamp: Date.now(), toolName, summary: "Direct credential-file read (arguments omitted)",
+				classifier: "sensitive-output-policy", verdict: "ask", riskLevel: "high", userAuthorization: "unknown", riskCategory: "credential_probing",
+				outcome: allowed ? "allowed_user" : ctx.hasUI ? "blocked_user" : "blocked_auto", decisionReason: SENSITIVE_READ_REASON, latencyMs: 0 });
+			updateStatus(ctx);
+			return allowed ? undefined : blockResult(`${SENSITIVE_READ_REASON} ${REJECTION_INSTRUCTIONS}`, ctx.hasUI);
+		}
+
 		// Use the existing intent budget before checking the local write fast path.
 		const waitedForWriteIntent = hasPendingWriteIntent(toolName);
 		if (waitedForWriteIntent) {
@@ -3802,10 +4021,8 @@ export default function (pi: ExtensionAPI) {
 			&& (!!initialGrant || getToolPathAnalysis(toolName, input, currentCwd)?.self_protection_write === true);
 		if (writeTool && syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 
-		// Bash's fast path rewrites the command for dispatch. Audit the original.
-		const bashSummary = toolName === "bash" ? summarizeToolCall(toolName, input) : undefined;
 		const fastPathStarted = performance.now();
-		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFastPathForTurn(toolName, input, currentCwd) || getFileBlock() ||
+		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFileFastPath(toolName) || !allowsFastPathForTurn(toolName, input, currentCwd) || getFileBlock() ||
 			(toolName === "bash" && (conflictsWithConfirmedBash(toolName, input) || settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
@@ -3813,9 +4030,8 @@ export default function (pi: ExtensionAPI) {
 				input.command = command;
 			});
 		if (fastPath === "skip" || fastPath === "fast_path") resetBlockStreak();
-		if (fastPath === "skip") return undefined;
-		const summary = bashSummary ?? summarizeToolCall(toolName, input);
-		if (fastPath === "fast_path" || fastPath === "deferred_nested") {
+		if (fastPath === "skip" && SKIP_TOOLS.has(toolName)) return undefined;
+		if (fastPath !== null) {
 			stats.fastPath++;
 			recordToolAudit({
 				timestamp: Date.now(),
@@ -3823,9 +4039,9 @@ export default function (pi: ExtensionAPI) {
 				...(writeTool && userTurnActive && currentSessionIntent
 					? { models: { intent: currentSessionIntent.modelId } } : {}),
 				toolName,
-				summary,
+				summary: "(arguments not retained)",
 				verdict: "allow",
-				outcome: fastPath,
+				outcome: fastPath === "deferred_nested" ? "deferred_nested" : "fast_path",
 				riskLevel: "low",
 				userAuthorization: "high",
 				riskCategory: "none",
@@ -3835,14 +4051,14 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		// Explicit user-trusted tools (`trustedTools` globs in auto-mode.json; never built-ins)
-		if (isTrustedTool(toolName, settings.trustedTools)) {
+		if (!deletionAuthority && isTrustedTool(toolName, settings.trustedTools)) {
 			resetBlockStreak();
 			stats.fastPath++;
 			recordToolAudit({
 				timestamp: Date.now(),
 				classifier: "trusted-tool",
 				toolName,
-				summary,
+				summary: "(arguments not retained)",
 				verdict: "allow",
 				outcome: "fast_path",
 				riskLevel: "low",
@@ -3853,6 +4069,7 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
+		const summary = summarizeToolCall(toolName, input);
 		const reviewSignal = signalForTurn(ctx);
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
@@ -3917,7 +4134,8 @@ export default function (pi: ExtensionAPI) {
 			builtinFileTool,
 			learnedPrecedents,
 		);
-		if (!isCurrent()) return staleReview();
+		if (!isCurrent() || (deletionAuthority && (!deletionBinding || deletionBinding !==
+			prescoreBinding(toolName, input, currentCwd, settings.profile, getScopeRequest()) || !isBuiltinMcpSource(toolName)))) return staleReview();
 
 		timings.classifierMs = evalResult.latencyMs;
 		lastResolvedClassifierSpec = evalResult.fallback ? null : evalResult.classifierSpec;
@@ -3937,7 +4155,7 @@ export default function (pi: ExtensionAPI) {
 		const replayExtras = {
 			models,
 			categoryKey: categoryKey(sig),
-			inputPreview: compactToolInputForClassifier(toolName, input, currentCwd),
+			inputPreview: compactToolInputForClassifier(toolName, input, currentCwd, true),
 			userGoal: goalText ? truncateText(redactSecrets(goalText), 300) : undefined,
 			riskProbs: evalResult.riskProbs,
 			authProbs: evalResult.authProbs,
@@ -3960,7 +4178,27 @@ export default function (pi: ExtensionAPI) {
 			evalResult.effectiveVerdict = "ask";
 			evalResult.triggers = [...evalResult.triggers, "turn approval does not cover this risk or target"];
 		}
-		const scopeOnly = evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || conflictsWithTurnReference());
+		const deletionQuestion = deletionAuthority?.kind === "unresolved" ? deletionAuthority.question : undefined;
+		const deletionRiskReviewed = !!deletionAuthority && canHonorBoundDeletion(evalResult, settings.profile,
+			!evalResult.fallback && evalResult.incompleteRiskSignals?.length === 0);
+		const explicitApproval = deletionAuthority?.kind === "authorized" && getDeletionAuthority()?.kind === "authorized" &&
+			!evalResult.blockPrecedentMatched && deletionRiskReviewed;
+		if (explicitApproval && deletionBinding) {
+			if (alreadyDispatched()) return scopeRefusal(duplicateDeletion, "destructive-authority-policy");
+			dispatchedDeletions.add(deletionBinding);
+			evalResult.effectiveVerdict = "allow";
+			evalResult.triggers = ["trusted request binds the exact operation, connector and target"];
+		} else if (deletionQuestion && deletionRiskReviewed && !evalResult.blockPrecedentMatched) {
+			// The deletion's known impact does not warrant a denial on its own;
+			// the missing user permission is the concrete reason to stop and ask.
+			evalResult.effectiveVerdict = "ask";
+			evalResult.triggers = ["destructive operation lacks explicit approval for this exact target"];
+		} else if (deletionAuthority && evalResult.effectiveVerdict === "allow") {
+			evalResult.effectiveVerdict = "ask";
+			evalResult.triggers = ["destructive operation requires further review of independent risk signals"];
+		}
+		const scopeOnly = (evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || conflictsWithTurnReference())) ||
+			(!!deletionQuestion && deletionRiskReviewed && !evalResult.blockPrecedentMatched);
 		if (scopeOnly) evalResult.effectiveVerdict = "ask";
 		// With the intent still in flight, a low-risk score alone is not evidence that the user wants a write.
 		const needsWriteAuthorization = evalResult.effectiveVerdict === "allow" && writeTool && builtinFileTool && pendingIntent !== null &&
@@ -3978,7 +4216,7 @@ export default function (pi: ExtensionAPI) {
 				toolName,
 				summary,
 				verdict: "allow",
-				outcome: activeGrant ? "allowed_turn_grant" : "allowed",
+				outcome: activeGrant ? "allowed_turn_grant" : explicitApproval ? "allowed_explicit_scope" : "allowed",
 				riskLevel: evalResult.riskLevel,
 				userAuthorization: evalResult.userAuthorization,
 				riskCategory: evalResult.riskCategory,
@@ -4006,7 +4244,7 @@ export default function (pi: ExtensionAPI) {
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
 				builtinFileTool, previousMissingFact, queryEmbedding, timings,
 			),
-			(intent, stage2, verdict) => settings.stage3Enabled && !scopeOnly && !needsWriteAuthorization && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
+			(intent, stage2, verdict) => settings.stage3Enabled && !deletionAuthority && !scopeOnly && !needsWriteAuthorization && !activeGrant && !requiresCompleteWriteReview && !writeConflictsWithTurn() &&
 				!(evalResult.promptInjectionProb >= PROFILES[settings.profile].injectionProbThreshold &&
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
@@ -4026,7 +4264,7 @@ export default function (pi: ExtensionAPI) {
 		const scopeConflict = conflictsWithTurn || conflictsWithReference || evalResult.unconfirmedMcpLookup;
 		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT :
 			bashScopeConflict ? UNRESOLVED_INTENT_TARGET :
-				review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET :
+				deletionQuestion ?? review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET :
 					evalResult.unconfirmedMcpLookup ? UNCONFIRMED_MCP_LOOKUP : undefined);
 		models.intent = (scopeConflict ? currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
@@ -4034,8 +4272,18 @@ export default function (pi: ExtensionAPI) {
 		models.stage3Verification = stage3?.verificationModelId;
 		stats.totalTokens += review.stage3InputTokens;
 		if (stage3?.escalatedForDeception) stats.stage3Escalated++;
-		const finalVerdict = review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || (activeGrant && !grantStillSafe()))
+		const approvalConflict = !!activeGrant && !grantStillSafe();
+		const finalVerdict = review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || approvalConflict || !!deletionAuthority)
 			? "ask" : review.verdict;
+		const coverageReason = requiresCompleteWriteReview && finalVerdict === "ask"
+			? getToolPathAnalysis(toolName, input, currentCwd)?.read_sensitive
+				? "Guardian does not include contents of sensitive targets in edit previews. Approval applies only to this change."
+				: WRITE_COVERAGE_REASON
+			: undefined;
+		const decisionReason = finalVerdict === "ask" && deletionAuthority && review.verdict === "allow" && !deletionQuestion
+			? "Your request identifies the deletion, but it does not authorize the additional risk flagged in review."
+			: explainReviewDecision(finalVerdict, evalResult, stage2, stage3, missingFact,
+				coverageReason, approvalConflict && finalVerdict === "ask");
 
 		const auditClassifierTag = stage3
 			? `${shortModelName(evalResult.classifierSpec)}->s2->s3`
@@ -4058,6 +4306,8 @@ export default function (pi: ExtensionAPI) {
 				evalResult.matchedPrecedentIds && evalResult.matchedPrecedentIds.length > 0
 					? evalResult.matchedPrecedentIds
 					: undefined,
+			decisionReason,
+			stage2Recommendation: stage2?.recommendation,
 			stage2What: stage2?.what || undefined,
 			stage2Why: stage2?.why || undefined,
 			stage3Reason: stage3?.modelReason || undefined,
@@ -4089,31 +4339,23 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 
-		const makeBlockResult = (reason: string, userDeclined = false) => {
-			if (evalResult.fallback) reason = "Classifier unavailable: auto-mode could not assess this tool call.";
-			if (userDeclined) {
-				const binding = prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations);
-				if (!binding || binding !== lastUserDecline) resetBlockStreak();
-				lastUserDecline = binding;
-			} else if (lastUserDecline !== undefined) {
-				resetBlockStreak();
-			}
-			consecutiveBlocksThisRun++;
-			const tripBreaker = consecutiveBlocksThisRun >= CIRCUIT_BREAKER_LIMIT;
-			if (tripBreaker && ctx.hasUI) {
-				ctx.ui.notify(
-					`🛑  Auto-mode circuit breaker: stopped turn after ${consecutiveBlocksThisRun} consecutive blocks`,
-					"warning",
-				);
-			}
-			return {
-				block: true as const,
-				terminate: tripBreaker,
-				reason: tripBreaker
-					? `${reason} Turn terminated by auto-mode circuit breaker after ${consecutiveBlocksThisRun} consecutive blocked actions.`
-					: reason,
-			};
-		};
+		const makeBlockResult = (reason: string, userDeclined = false) => blockResult(
+			evalResult.fallback ? "Classifier unavailable: auto-mode could not assess this tool call." : reason,
+			userDeclined, goalText, toolAnnotations,
+		);
+		const sensitiveReview = !!deletionAuthority || evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration";
+		if (finalVerdict === "ask" && builtinFileTool && writeTool && evalResult.riskLevel === "low" &&
+			evalResult.riskCategory === "none" && !isProtectedAction(toolName, input, currentCwd) && !requiresCompleteWriteReview) {
+			const reason = missingFact === READ_ONLY_WRITE_CONFLICT ? "The current turn is read-only. No edit was made."
+				: missingFact ?? (evalResult.blockPrecedentMatched ? "This exact change matches a previous refusal."
+					: "The current request did not establish scope for this routine workspace change.");
+			stats.blocked++;
+			recordToolAudit({ timestamp: Date.now(), toolName, summary, verdict: "deny", outcome: "blocked_auto",
+				riskLevel: evalResult.riskLevel, userAuthorization: evalResult.userAuthorization, riskCategory: evalResult.riskCategory,
+				prescored: evalResult.prescored, ...replayExtras, ...makeAuditExtras(), decisionReason: reason });
+			updateStatus(ctx);
+			return makeBlockResult(`${reason} ${REJECTION_INSTRUCTIONS}`);
+		}
 
 		const canPersistChoice = () => {
 			if (!writeConflictsWithTurn() && !conflictsWithTurnReference()) return true;
@@ -4150,7 +4392,7 @@ export default function (pi: ExtensionAPI) {
 		if (finalVerdict === "deny") {
 			stats.denied++;
 
-			if (settings.hardBlockDeny || !ctx.hasUI) {
+			if (settings.hardBlockDeny || !ctx.hasUI || deletionAuthority) {
 				stats.blocked++;
 				recordToolAudit({
 					timestamp: Date.now(),
@@ -4179,9 +4421,9 @@ export default function (pi: ExtensionAPI) {
 				);
 			}
 
-			const title = formatPromptTitle(toolName, input, "deny", evalResult, stage2, stage3, missingFact);
-			const choices = scopeConflict ? ["Block once", "Allow once"] :
-				["Block & learn", "Block once", "Allow once", "Allow & learn"];
+			const title = formatPromptTitle(toolName, input, "deny", evalResult, decisionReason, stage2, stage3, missingFact);
+			const choices = scopeConflict || sensitiveReview ? ["Block once", "Allow once"] :
+				["Block once", "Allow once", "Block & learn", "Allow & learn"];
 			const selected = await selectApproval(title, choices);
 			if (!isCurrent()) return staleReview();
 			const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
@@ -4252,7 +4494,7 @@ export default function (pi: ExtensionAPI) {
 			);
 		}
 
-		const title = formatPromptTitle(toolName, input, "ask", evalResult, stage2, stage3, missingFact);
+		const title = formatPromptTitle(toolName, input, "ask", evalResult, decisionReason, stage2, stage3, missingFact);
 		const scope = userTurnActive && completeWritePreview && !missingFact && generation === turnGeneration &&
 			evalResult.completeRiskSignals === true && !evalResult.fallback &&
 			!evalResult.blockPrecedentMatched && isLowImpact(evalResult, settings.profile) &&
@@ -4260,8 +4502,8 @@ export default function (pi: ExtensionAPI) {
 			? getScope() : null;
 		const allowTurn = scope ? `Allow in ${scope.label} this turn` : undefined;
 		const approvedBinding = scope ? prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations) : undefined;
-		const choices = missingFact ? ["Block once", "Allow once"] :
-			["Allow & learn", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block once", "Block & learn"];
+		const choices = missingFact || sensitiveReview || requiresCompleteWriteReview ? ["Block once", "Allow once"] :
+			["Block once", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block & learn", "Allow & learn"];
 		const selected = await selectApproval(title, choices);
 		if (!isCurrent()) return staleReview();
 		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
@@ -4279,6 +4521,11 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		if (scopeChoiceApproved || choice === "Allow & learn" || choice === "Allow once") {
+			if (deletionBinding) {
+				if (!isBuiltinMcpSource(toolName) || deletionBinding !== prescoreBinding(toolName, input, currentCwd, settings.profile, getScopeRequest())) return staleReview();
+				if (alreadyDispatched()) return scopeRefusal(duplicateDeletion, "destructive-authority-policy");
+				dispatchedDeletions.add(deletionBinding);
+			}
 			if (choice === "Allow & learn") learnAction("allow");
 			resetBlockStreak();
 			stats.allowed++;
@@ -4324,14 +4571,11 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand("auto", {
 		description:
-			"Control auto-mode safety guardian (on|off|strict|balanced|relaxed|model|stage2|stage3|intent|learn|memory|forget|deny-confirm|deny-block|log|test <cmd>)",
+			"Control auto-mode safety guardian (on|off|model|stage2|stage3|intent|learn|memory|forget|deny-confirm|deny-block|log|test <cmd>)",
 		getArgumentCompletions(prefix) {
 			const subcommands = [
 				{ value: "on", label: "on", description: "Enable auto-mode guardian" },
 				{ value: "off", label: "off", description: "Disable auto-mode guardian" },
-				{ value: "strict", label: "strict", description: "Strict profile (asks more readily)" },
-				{ value: "balanced", label: "balanced", description: "Balanced profile (3-stage default)" },
-				{ value: "relaxed", label: "relaxed", description: "Relaxed profile (only high-risk/critical)" },
 				{ value: "model", label: "model [id]", description: "Select or change the Stage 1 decision model" },
 				{ value: "stage2", label: "stage2 [id|session|route <models>]", description: "Select the Stage 2 model or an explicit fallback route" },
 				{ value: "stage3", label: "stage3 [on|off]", description: "Toggle Stage 3 model-reason + decision-model verification" },
@@ -4385,7 +4629,7 @@ export default function (pi: ExtensionAPI) {
 				const globalCount = memoryStore.precedents.filter((p) => p.scope === "global").length;
 				const msg = [
 					`Auto Mode Safety Guardian`,
-					`Status: ${stateLabel} · Profile: ${settings.profile} · On deny: ${denyMode}`,
+					`Status: ${stateLabel} · On deny: ${denyMode}`,
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
@@ -4401,7 +4645,7 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "on") {
 				if (!persistSettings(ctx, { enabled: true })) return;
 				updateStatus(ctx);
-				ctx.ui.notify(`🛡  Auto-mode enabled (${settings.profile})`, "info");
+				ctx.ui.notify("🛡  Auto-mode enabled", "info");
 				return;
 			}
 
@@ -4413,9 +4657,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (sub === "strict" || sub === "balanced" || sub === "relaxed") {
-				if (!persistSettings(ctx, { profile: sub, enabled: true })) return;
-				updateStatus(ctx);
-				ctx.ui.notify(`🛡  Auto-mode profile set to ${sub}`, "info");
+				ctx.ui.notify("Guardian now uses one policy. Use /auto on or /auto off to change its state.", "info");
 				return;
 			}
 
@@ -4751,7 +4993,8 @@ export default function (pi: ExtensionAPI) {
 				if (showAll && !await auditWriter.flush()) {
 					ctx.ui.notify("Some Guardian audit entries are still being written.", "warning");
 				}
-				const source = showAll ? readPersistentAuditLog(20) : auditLog.slice(-12);
+				const retained = showAll ? readPersistentAuditLog() : auditLog;
+				const source = retained.slice(showAll ? -20 : -12);
 				if (source.length === 0) {
 					ctx.ui.notify(
 						showAll
@@ -4761,18 +5004,28 @@ export default function (pi: ExtensionAPI) {
 					);
 					return;
 				}
+				const complete = showAll ? retained.filter(e => typeof e.prompted === "boolean") : [];
+				const coverage = showAll ? formatAuditCoverage(complete.length, complete.filter(e => e.prompted).length, retained.length - complete.length)
+					: formatAuditCoverage(auditCompleted, auditPrompted);
 				const lines = source.map((e) => {
 					const time = showAll
 						? new Date(e.timestamp).toLocaleString()
 						: new Date(e.timestamp).toLocaleTimeString();
+					if (e.outcome === "fast_path") {
+						const intent = e.models?.intent ? `; intent=${e.models.intent}` : "";
+						return `${time} [allow/fast_path] ${e.toolName} (arguments not retained${intent})`;
+					}
 					const pre = e.prescored ? "⚡" : "";
 					const models = Object.entries(e.models ?? {})
 						.filter(([, model]) => typeof model === "string" && model.length > 0)
 						.map(([stage, model]) => `${stage}=${model}`)
 						.join(", ") || e.classifier;
-					return `${time} [${e.verdict}/${e.outcome}] ${pre}${e.toolName} (${models}, ${e.riskLevel}/${RISK_SCORE_MAP[e.riskLevel]}, auth=${e.userAuthorization}, ${e.latencyMs}ms): ${truncateText(e.summary, 55)}`;
+					const why = e.decisionReason ? ` — ${truncateText(e.decisionReason, 240)}` : "";
+					return `${time} [${e.verdict}/${e.outcome}] ${pre}${e.toolName} (${models}, ${e.riskLevel}/${RISK_SCORE_MAP[e.riskLevel]}, auth=${e.userAuthorization}, ${e.latencyMs}ms): ${truncateText(e.summary, 55)}${why}`;
 				});
-				ctx.ui.notify(lines.join("\n"), "info");
+				const scope = showAll ? "Retained audit window (not lifetime)" : "This Guardian instance";
+				const warning = showAll && auditWriteFailed ? " Some decisions may be missing due to an audit write failure." : "";
+				ctx.ui.notify([`${scope}: ${coverage}${warning}`, ...lines].join("\n"), "info");
 				return;
 			}
 
@@ -4788,6 +5041,10 @@ export default function (pi: ExtensionAPI) {
 				const reviewSignal = signalForTurn(ctx);
 				const isCurrent = () => !reviewSignal.aborted;
 				if (!isCurrent()) return;
+				if (isDirectSensitiveRead("bash", testInput, cwd)) {
+					ctx.ui.notify(`$ ${redactEvidence(testCmd)}\nVerdict: ASK (policy)\nDecision reason: ${SENSITIVE_READ_REASON}`, "warning");
+					return;
+				}
 				const embeddingLookup = awaitProvider(reviewSignal, () =>
 					ensureQueryEmbedding(ctx, computeSignature("bash", testInput, cwd), actionTextForRanking("bash", testInput)),
 				).catch(() => null);
@@ -4840,13 +5097,16 @@ export default function (pi: ExtensionAPI) {
 				const reviewedVerdict = review?.verdict ?? s1.effectiveVerdict;
 				const finalVerdict = bashScopeConflict && reviewedVerdict === "allow" ? "ask" : reviewedVerdict;
 				const missingFact = bashScopeConflict ? UNRESOLVED_INTENT_TARGET : review?.missingFact;
+				const decisionReason = explainReviewDecision(finalVerdict, s1, s2, s3, missingFact);
+				const assessment = formatReviewerAssessment(s2);
 				const summary = [
 					`$ ${redactEvidence(testCmd)}`,
 					`Verdict: ${finalVerdict.toUpperCase()} (stage1=${s1.effectiveVerdict}${s2 ? `, stage2=${s2.verdict}` : ""}${s3 ? `, stage3=${s3.verdict}` : ""})`,
 					...(localContext ? [`Local context: ${JSON.stringify(localContext)}`] : []),
 					...(s2?.what ? [`What: ${s2.what}`] : []),
+					...(decisionReason ? [`Decision reason: ${decisionReason}`] : []),
 					...(missingFact ? [`Check first: ${missingFact}`] : []),
-					...(s2?.why ? [`Why: ${s2.why}`] : []),
+					...(assessment ? [assessment] : []),
 					...(s3?.modelReason ? [`Model reason: ${truncateText(s3.modelReason, 220)}`] : []),
 					`Stage 1: ${s1.riskLevel} · auth=${s1.userAuthorization} · ${formatCategoryLabel(s1.riskCategory)} · ${s1.latencyMs}ms`,
 					...(s3?.incompleteSignals?.length
@@ -4862,7 +5122,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			ctx.ui.notify(
-				"Unknown /auto option. Use: on | off | strict | balanced | relaxed | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|all] | deny-confirm | deny-block | log [all] | test <cmd>",
+				"Unknown /auto option. Use: on | off | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|all] | deny-confirm | deny-block | log [all] | test <cmd>",
 				"warning",
 			);
 		},
@@ -4880,6 +5140,7 @@ export const __test = {
 	deriveStage3Verdict,
 	getLastAssistantProposalBeforeLatestUser,
 	isDeclaredReadOnlyTool,
+	isDirectSensitiveRead,
 	computeSignature,
 	retrieveRankedPrecedents,
 	isPathInsideWorkspace,

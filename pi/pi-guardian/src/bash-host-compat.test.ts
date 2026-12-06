@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,6 +83,42 @@ test("ripgrep accepts a Git root while excluding Git metadata at every depth", (
 		expect(planReadOnlyBash("ls -a", cwd, checks, lookup)).toBeNull();
 		writeFileSync(join(cwd, ".env"), "SYNTHETIC=fixture");
 		expect(planReadOnlyBash("rg -n foo .", cwd, checks, lookup)).toBeNull();
+	});
+});
+
+test("status-only binary searches allow one literal in one eligible file, without emitting data", () => {
+	workspace((cwd, root) => {
+		const fixture = "src/artifact.bin";
+		writeFileSync(join(cwd, fixture), "\0PassPhrase=synthetic-fixture-value\0");
+		writeFileSync(join(cwd, ".env"), "PassPhrase=synthetic-fixture-value\n");
+		writeFileSync(join(root, "outside.bin"), "outside\n");
+		symlinkSync(join(root, "outside.bin"), join(cwd, "src", "outside.bin"));
+		const shape = "rg --quiet --text --fixed-strings --";
+		const command = `${shape} PassPhrase ${fixture}`;
+		const lookup = () => "/usr/bin/rg";
+		expect(planReadOnlyBash(command, cwd, checks, lookup) ?? "").toContain("'--quiet' '--text' '--fixed-strings'");
+		for (const unsafe of [
+			`rg --text --fixed-strings -- PassPhrase ${fixture}`,
+			`rg --quiet --text --only-matching -- PassPhrase ${fixture}`,
+			`rg --quiet --text --fixed-strings --files -- PassPhrase ${fixture}`,
+			`rg --quiet --text --fixed-strings -- PassPhrase`,
+			`strings ${fixture} | rg -i -m 15 PassPhrase`,
+			`${command} ; echo test`, `${shape} PassPhrase ${fixture} .env`,
+			`${shape} PassPhrase .env`, `${shape} PassPhrase src/outside.bin`, `${shape} PassPhrase src`,
+			`${shape} PassPhrase -`, `${shape} PassPhrase .git/config`, `${shape} PassPhrase ../outside.bin`,
+			`${shape} 'Pass Phrase' ${fixture}`,
+		]) expect(planReadOnlyBash(unsafe, cwd, checks, lookup)).toBeNull();
+		withEnv({ RIPGREP_CONFIG_PATH: join(root, "ripgrep.conf") }, () => {
+			expect(planReadOnlyBash(command, cwd, checks, lookup)).toBeNull();
+		});
+		if (spawnSync("rg", ["--version"]).status !== 0) return; // Real execution when the trusted host has ripgrep.
+		expect(verdicts(command, cwd)).toEqual([null, "fast_path", "fast_path"]);
+		for (const [needle, status] of [["PassPhrase", 0], ["NotPresent", 1]] as const) {
+			const plan = planReadOnlyBash(`${shape} ${needle} ${fixture}`, cwd, checks);
+			expect(plan).not.toBeNull();
+			const result = spawnSync("/bin/sh", ["-c", plan!], { cwd, encoding: "utf8" });
+			expect({ status: result.status, stdout: result.stdout, stderr: result.stderr }).toEqual({ status, stdout: "", stderr: "" });
+		}
 	});
 });
 
