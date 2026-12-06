@@ -8,7 +8,7 @@ Keeps Pi's native 2-line editor layout (no enclosing box, no heavy powerline pil
 ── ⠋ Working... ───────────────────────────────────────────────────────────────────────────
  <your prompt text>
 ───────────────────────────────────────────────────────────────────────────────────────────
-   gemini-4-neon · high  ·    ~/projects/app  ·    main ⇡1 *2  ──18%───────200k  64 tk/s  ·  ↑2.0k ↓1.5k  ·    88% R18k  ·    200/1.0k
+   gemini-4-neon · high  ·    ~/projects/app  ·    main ⇡1 *2  ──18%───────200k  64 tk/s  ·  ↑2.0k ↓1.5k  ·    88% R18k
 ```
 
 ## Prerequisites
@@ -68,10 +68,12 @@ Every feature is isolated into its own module and can be toggled live via `/foot
 | `tokens` | `true` | Cumulative session token I/O (`↑` / `↓`) |
 | `tps` | `true` | Live streaming and finalized generation throughput (`tk/s`) |
 | `cache` | `true` | Latest prompt cache hit rate + cached read tokens |
-| `copilotQuota` | `true` | GitHub Copilot premium quota indicator (auto-hides if `github-copilot` auth is absent) |
+| `providerUsage` | `true` | Account usage for the active model provider |
+| `copilotQuota` | `true` | Include GitHub Copilot in `providerUsage` (keeps existing settings working) |
 | `context` | `true` | Context window progress track or right-side badge |
 | `autoMode` | `true` | Optional companion hook for `pi-guardian` (`auto-mode:state` event bus) |
 | `copilotRoute` | `true` | Optional companion hook for `copilot-auto` / `github-copilot-fusion` routing |
+| `goal` | `true` | Inline `pi-goal` status with elapsed time or token budget when reported |
 
 ### Configuration (`~/.pi/agent/nerd-footer.json`)
 
@@ -91,15 +93,25 @@ Every feature is isolated into its own module and can be toggled live via `/foot
     "tokens": true,
     "tps": true,
     "cache": true,
+    "providerUsage": true,
     "copilotQuota": false,
     "context": true,
     "autoMode": false,
-    "copilotRoute": false
+    "copilotRoute": false,
+    "goal": true
   }
 }
 ```
 
 Existing `nerd-footer.json` files without the `modules` key continue to work seamlessly (omitted module flags default to `true`).
+
+### Provider usage
+
+The footer shows account quota only for the active model's provider, separately from session token counts. Time windows show **percent remaining** with separate clock (``), week (`󰨳`), and month (`󰸗`) glyphs, e.g. ` 93% 󰨳 52% 󰸗 68%`. Quota without a time window uses a gauge (``), e.g. ` 200/1.0k` for Copilot premium requests.
+
+Adapters use Pi's configured credentials; no separate login is needed. The footer loads usage in the background at startup and once per minute, with throttled updates after work settles. Missing credentials, unavailable endpoints, and unreported windows are hidden. To turn off usage display and polling, use `/footer disable providerUsage`.
+
+To add a provider, implement `ProviderUsageAdapter` in `src/providers/quota/` and register it in `adapters.ts`. Adapters return normalized percent, count, or unlimited meters; polling and rendering do not depend on the provider.
 
 ## Source Layout
 
@@ -118,7 +130,7 @@ src/
 │   ├── git.ts               # Async git porcelain v2 poller & parser
 │   ├── mcp.ts               # Configured vs connected MCP server tracker
 │   ├── usage.ts             # Cached session usage & live tk/s tracker
-│   ├── copilot-quota.ts     # Optional GitHub Copilot quota poller
+│   ├── quota/              # Provider adapters and shared account-usage poller
 │   └── companions.ts        # Optional pi-guardian & copilot-auto hooks
 └── __tests__/               # Unit tests (bun test)
 ```

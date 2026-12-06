@@ -933,7 +933,7 @@ function collectJsonSecretStrings(
 }
 
 /**
- * Load exact credential strings from `~/.pi/agent/auth.json` and `~/.pi/agent/mcp.json` on demand
+ * Load exact credential strings from local Pi and oMLX settings on demand
  * strictly for the current `tool_result` scrubbing pass — never retained in a module-level cache,
  * never logged, and never persisted.
  */
@@ -942,8 +942,10 @@ function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: str
 	const sources = [
 		{ path: join(agentDir, "auth.json"), label: "auth.json" },
 		{ path: join(agentDir, "mcp.json"), label: "mcp.json" },
+		{ path: join(homedir(), ".omlx", "settings.json"), label: "omlx/settings.json" },
 	];
 	const combined: Array<{ secret: string; label: string }> = [];
+	if (process.env.OMLX_API_KEY) combined.push({ secret: process.env.OMLX_API_KEY, label: "OMLX_API_KEY" });
 
 	for (const src of sources) {
 		try {
@@ -1907,6 +1909,7 @@ const READ_SENSITIVE_PATH_PATTERNS = [
 	/(^|\/)\.npmrc$/,
 	/(^|\/)\.pypirc$/,
 	/(^|\/)\.docker\/config\.json$/,
+	/(^|\/)\.omlx\/settings\.json$/,
 	/(^|\/)auth\.json$/,
 	/(^|\/)mcp\.json$/,
 	/(^|\/)\.mcp\.json$/,

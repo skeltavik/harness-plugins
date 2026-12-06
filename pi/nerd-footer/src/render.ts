@@ -6,12 +6,16 @@ import { resolveModelDisplay } from "./providers/companions.ts";
 import { getModelGlyph, getThinkingColorToken, SYMBOLS } from "./symbols.ts";
 import type {
 	AutoModeStatusState,
-	CopilotQuotaState,
+	DaybreakStatus,
 	DisplayedTps,
 	FooterSettings,
 	GitStatusState,
+	IconGap,
+	ProviderUsageMeter,
+	ProviderUsageSnapshot,
 	TextMeasureOps,
 	UsageStats,
+	UsageWindow,
 } from "./types.ts";
 
 export interface StatusBarRenderInput {
@@ -28,14 +32,53 @@ export interface StatusBarRenderInput {
 	modelReasoning: boolean;
 	thinkingLevel: string | null;
 	copilotRoute: string | undefined;
+	daybreakStatus: DaybreakStatus | null;
+	goalStatus: string | undefined;
 	gitStatus: GitStatusState | null;
 	autoModeState: AutoModeStatusState | null;
 	mcpCounts: { connected: number; total: number };
 	usage: UsageStats;
 	tps: DisplayedTps | null;
-	copilotQuota: CopilotQuotaState | null;
+	providerUsage: readonly ProviderUsageSnapshot[];
 	contextPercent: number | null;
 	contextWindow: number;
+}
+
+const USAGE_WINDOWS: Record<UsageWindow["unit"], { glyph: string; suffix?: string }> = {
+	minute: { glyph: SYMBOLS.quotaHour },
+	hour: { glyph: SYMBOLS.quotaHour },
+	day: { glyph: SYMBOLS.quotaDay, suffix: "d" },
+	week: { glyph: SYMBOLS.quotaWeek, suffix: "w" },
+	month: { glyph: SYMBOLS.quotaMonth, suffix: "mo" },
+};
+
+function renderUsageMeter(theme: Theme, meter: ProviderUsageMeter, gap: IconGap): string {
+	let text: string;
+	let color: ThemeColor;
+	if (meter.kind === "count") {
+		text = `${formatTokens(meter.used)}/${formatTokens(meter.limit)}`;
+		const usedRatio = meter.used / meter.limit;
+		color = usedRatio >= 1 && !meter.overagePermitted ? "error" : usedRatio >= 0.8 ? "warning" : "border";
+	} else if (meter.kind === "percent") {
+		text = `${Math.round(meter.remaining)}%`;
+		color = meter.remaining <= 10 ? "error" : meter.remaining <= 25 ? "warning" : "border";
+	} else {
+		text = "∞";
+		color = "success";
+	}
+	let glyph: string = SYMBOLS.quota;
+	let label = meter.label ? sanitizeStatusText(meter.label) : "";
+	if (meter.window) {
+		const { unit, count } = meter.window;
+		const window = USAGE_WINDOWS[unit];
+		glyph = window.glyph;
+		// Calendar glyphs alone identify one-week and one-month windows.
+		if (!label && window.suffix && !(count === 1 && (unit === "week" || unit === "month"))) {
+			label = `${count}${window.suffix}`;
+		}
+	}
+	const prefix = label ? theme.fg("dim", `${label}:`) : "";
+	return withIcon(theme.fg("muted", glyph), prefix + theme.fg(color, text), gap);
 }
 
 export function renderStatusBar(input: StatusBarRenderInput): string {
@@ -59,8 +102,14 @@ export function renderStatusBar(input: StatusBarRenderInput): string {
 			modules.copilotRoute,
 		);
 		const thinking = input.modelReasoning && !hideThinkingLevel ? input.thinkingLevel : null;
+		const daybreakActive = input.modelProvider === "openai-codex"
+			&& input.daybreakStatus !== null && input.daybreakStatus !== "checking catalog";
 		const modelGlyph = getModelGlyph(input.modelId, input.modelProvider);
-		let modelSeg = theme.fg("border", icon(modelGlyph, modelLabel));
+		const displayLabel = daybreakActive ? "Daybreak Blue" : modelLabel;
+		const modelColor: ThemeColor = !daybreakActive ? "border"
+			: input.daybreakStatus === "confirmed" ? "success"
+			: input.daybreakStatus === "unconfirmed" ? "warning" : "muted";
+		let modelSeg = theme.fg(modelColor, icon(modelGlyph, displayLabel));
 		if (thinking && thinking !== "off") {
 			modelSeg += `${theme.fg("dim", SYMBOLS.dot)}${theme.fg(getThinkingColorToken(thinking), thinking)}`;
 		}
@@ -68,6 +117,12 @@ export function renderStatusBar(input: StatusBarRenderInput): string {
 			modelSeg += `${theme.fg("dim", SYMBOLS.dot)}${theme.fg("muted", sanitizeStatusText(input.copilotRoute))}`;
 		}
 		leftSegments.push(modelSeg);
+	}
+
+	// Keep goal status ahead of path and Git when space runs out.
+	if (modules.goal && input.goalStatus) {
+		const status = sanitizeStatusText(input.goalStatus).trim();
+		if (status) leftSegments.push(theme.fg("accent", icon(SYMBOLS.goal, status)));
 	}
 
 	// 2. Path (muted parent, bright basename)
@@ -177,35 +232,12 @@ export function renderStatusBar(input: StatusBarRenderInput): string {
 		rightSegments.push(cacheSeg);
 	}
 
-	// 10. GitHub Copilot quota
-	if (modules.copilotQuota && input.copilotQuota) {
-		const q = input.copilotQuota;
-		let label: string;
-		let token: ThemeColor;
-		if (q.unlimited) {
-			label = "∞";
-			token = "success";
-		} else if (q.entitlement > 0) {
-			label = `${formatTokens(q.used)}/${formatTokens(q.entitlement)}`;
-			const usedRatio = q.used / q.entitlement;
-			token =
-				usedRatio >= 1
-					? q.overagePermitted
-						? "warning"
-						: "error"
-					: usedRatio >= 0.8
-						? "warning"
-						: "border";
-		} else {
-			label = `${Math.round(q.percentRemaining)}%`;
-			token =
-				q.percentRemaining <= 10
-					? "error"
-					: q.percentRemaining <= 25
-						? "warning"
-						: "border";
+	// 10. Account usage for the active model's provider only.
+	if (modules.providerUsage) {
+		const snapshot = input.providerUsage.find(({ provider }) => provider === input.modelProvider);
+		if (snapshot?.meters.length) {
+			rightSegments.push(snapshot.meters.map(m => renderUsageMeter(theme, m, iconGap)).join(" "));
 		}
-		rightSegments.push(theme.fg(token, icon(SYMBOLS.copilot, label)));
 	}
 
 	// 11. Context window (either embedded track in gap, or right-side badge)

@@ -135,6 +135,8 @@ Precedents describe the kind of action, its operation and target, rather than me
 
 Local text matching (`lexical`) is the default. Optional embeddings use a Pi provider with an OpenAI-compatible endpoint. Set `similarityBackend` to `"embeddings"` and `embeddingModel` to a full model ID such as `"openai/text-embedding-3-large"`. This adds an embedding request for classified calls as needed and sends a redacted action signature and up to 2,000 characters of text to that provider. Guardian stores vectors with precedents and falls back to lexical matching if embeddings aren't available or comparable. Check the active backend with `/auto similarity`; switch back with `/auto similarity lexical`.
 
+For local oMLX embeddings, run oMLX at `127.0.0.1:8000`, then use `"embeddingModel": "omlx/<modelId>"` in `auto-mode.json`. Use the exact model ID shown by oMLX. Requests go only to `http://127.0.0.1:8000/v1/embeddings` without redirects. Guardian uses `OMLX_API_KEY` or the key from `~/.omlx/settings.json` if present. This setting changes the embedding provider, not the classifier.
+
 ## Commands
 
 | Command | Description |
