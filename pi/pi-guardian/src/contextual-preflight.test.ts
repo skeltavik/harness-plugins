@@ -117,8 +117,9 @@ test.each([
 		const toolName = "mcp__fixture__list_issues";
 		const input = { project: "Docs" };
 		const allowed = authorization === "high";
+		// Explicit exclusions stop before classification; this covers a lookup whose target was never confirmed.
 		const request = allowed ? "Toon de issues uit mijn project Docs, zonder wijzigingen."
-			: "Toon de issues alleen uit project Examples. Open project Docs niet.";
+			: "Toon de issues voor deze bespreking.";
 		guardian({
 			on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
 			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
