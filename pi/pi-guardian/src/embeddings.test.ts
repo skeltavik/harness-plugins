@@ -159,13 +159,13 @@ test("the embedding source follows the effective endpoint and model", async () =
 	expect((await resolveEmbeddingBackend(context, "gateway/model"))?.source).not.toBe(first?.source);
 });
 
-test("embedding configuration requires a model in auto-mode.json", () => {
+test("embedding configuration preserves auto and explicit model selectors", () => {
 	const root = mkdtempSync(join(tmpdir(), "guardian-embedding-settings-"));
 	const path = join(root, "auto-mode.json");
 	try {
 		expect(loadSettings(path).embeddingModel).toBeUndefined();
 		writeFileSync(path, JSON.stringify({ similarityBackend: "embeddings", embeddingModel: "auto" }));
-		expect(loadSettings(path).embeddingModel).toBeUndefined();
+		expect(loadSettings(path).embeddingModel).toBe("auto");
 		writeFileSync(path, JSON.stringify({ similarityBackend: "embeddings", embeddingModel: " gateway/vendor/model " }));
 		expect(loadSettings(path).embeddingModel).toBe("gateway/vendor/model");
 		writeFileSync(path, JSON.stringify({
@@ -465,10 +465,11 @@ test("cancelling one embedding does not abort a different preflight", () => with
 	await cached;
 }));
 
-test("a sibling's query invalidates a prescore when it adds learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
+test("prescore and sibling share an embedding and rank the same evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
 	await prescore("speculative");
 	await setImmediate();
-	expect(classified).toEqual([[]]);
+	expect(classified).toEqual([]);
+	expect(requests).toHaveLength(1);
 
 	const sibling = call();
 	await setImmediate();
@@ -480,13 +481,14 @@ test("a sibling's query invalidates a prescore when it adds learned evidence", (
 	await setImmediate();
 	expect(requests).toHaveLength(1);
 	await final;
-	expect(classified).toEqual([[], ["note-0"], ["note-0"]]);
+	expect(classified).toEqual([["note-0"], ["note-0"]]);
 }));
 
 test("an embedding failure preserves a prescore with the same learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
 	await prescore("speculative");
 	await setImmediate();
-	expect(classified).toEqual([[]]);
+	expect(classified).toEqual([]);
+	expect(requests).toHaveLength(1);
 
 	const final = call(0, undefined, "speculative");
 	await setImmediate();
