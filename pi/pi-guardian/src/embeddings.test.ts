@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,6 +139,103 @@ test("legacy unqualified models still use the Copilot adapter", async () => {
 		const [url, options] = fetch.mock.calls[0]!;
 		expect(String(url)).toBe("https://legacy.invalid/embeddings");
 		expect(new Headers(options?.headers).get("Copilot-Integration-Id")).toBe("vscode-chat");
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+test("qualified Copilot embedding specs use required headers even when registry auth has no headers", async () => {
+	const model = "github-copilot/text-embedding-3-small";
+	const token = "fixture-token";
+	const context = {
+		modelRegistry: {
+			getProvider: (id: string) => {
+				expect(id).toBe("github-copilot");
+				return { baseUrl: "https://api.individual.githubcopilot.com" };
+			},
+			getProviderAuth: async (id: string) => {
+				expect(id).toBe("github-copilot");
+				return { auth: { apiKey: token } };
+			},
+		},
+	} as unknown as ExtensionContext;
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async (_url, options) => {
+		const headers = new Headers(options?.headers);
+		// Simulate Copilot rejecting requests that omit client identification.
+		if (!["Copilot-Integration-Id", "Editor-Version", "Editor-Plugin-Version", "User-Agent", "Authorization"]
+			.every(name => headers.has(name))) return new Response(null, { status: 403 });
+		return Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] });
+	});
+	try {
+		const backend = await resolveEmbeddingBackend(context, model);
+		expect(backend?.model).toBe(model);
+		expect(await backend?.embed(["first", "second"])).toEqual([[1, 0], [0, 1]]);
+		const [url, options] = fetch.mock.calls[0]!;
+		expect(String(url)).toBe("https://api.individual.githubcopilot.com/embeddings");
+		const headers = new Headers(options?.headers);
+		expect(headers.get("Copilot-Integration-Id")).toBe("vscode-chat");
+		expect(headers.get("Editor-Version")).toMatch(/^vscode\//);
+		expect(headers.get("Editor-Plugin-Version")).toMatch(/^copilot-chat\//);
+		expect(headers.get("User-Agent")).toMatch(/^GitHubCopilotChat\//);
+		expect(headers.get("Authorization")).toBe("Bearer fixture-token");
+		expect(headers.get("Content-Type")).toBe("application/json");
+		expect(options?.redirect).toBe("error");
+		expect(JSON.parse(String(options?.body))).toEqual({ model: "text-embedding-3-small", input: ["first", "second"] });
+		expect(backend?.source).toBe(createHash("sha256").update(JSON.stringify([model, String(url)])).digest("hex"));
+		const legacy = await resolveEmbeddingBackend(context, "text-embedding-3-small");
+		expect(legacy?.source).toBe(createHash("sha256").update(JSON.stringify(["text-embedding-3-small", String(url)])).digest("hex"));
+		expect(legacy?.source).not.toBe(backend?.source);
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+test("Copilot embedding auth preserves endpoint overrides, case-insensitive header precedence and null deletions", async () => {
+	const context = {
+		modelRegistry: {
+			getProvider: () => ({ baseUrl: "https://provider.invalid/v1", headers: {
+				"user-agent": "fixture-provider-agent", "Editor-Version": null, "X-Provider": "retained", "X-Shared": "provider",
+			} }),
+			getProviderAuth: async () => ({ auth: { apiKey: "fixture-token", baseUrl: "https://auth.invalid/api/?version=2", headers: {
+				"User-Agent": "fixture-auth-agent", "Editor-Plugin-Version": null, "X-Shared": "auth",
+			} } }),
+		},
+	} as unknown as ExtensionContext;
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async () => Response.json({ data: [{ embedding: [1] }] }));
+	try {
+		for (const spec of ["github-copilot/text-embedding-3-small", "text-embedding-3-small"]) {
+			expect(await fetchEmbeddings(context, spec, ["fixture"])).toEqual([[1]]);
+			const [url, options] = fetch.mock.calls.at(-1)!;
+			expect(String(url)).toBe("https://auth.invalid/api/embeddings?version=2");
+			const headers = new Headers(options?.headers);
+			expect(headers.get("User-Agent")).toBe("fixture-auth-agent");
+			expect(headers.has("Editor-Version")).toBe(false);
+			expect(headers.has("Editor-Plugin-Version")).toBe(false);
+			expect(headers.get("X-Provider")).toBe("retained");
+			expect(headers.get("X-Shared")).toBe("auth");
+			expect(headers.get("Copilot-Integration-Id")).toBe("vscode-chat");
+			expect(headers.get("Authorization")).toBe("Bearer fixture-token");
+		}
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+test("qualified Copilot derives the token endpoint when the registry has no base URL", async () => {
+	const context = {
+		modelRegistry: {
+			getProvider: () => ({}),
+			getProviderAuth: async () => ({ auth: {} }),
+			getApiKeyForProvider: async () => "fixture-token;proxy-ep=proxy.enterprise.fixture.invalid;",
+		},
+	} as unknown as ExtensionContext;
+	const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [{ embedding: [1] }] }));
+	try {
+		expect(await fetchEmbeddings(context, "github-copilot/text-embedding-3-small", ["fixture"])).toEqual([[1]]);
+		expect(String(fetch.mock.calls[0]?.[0])).toBe("https://api.enterprise.fixture.invalid/embeddings");
+		expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("Copilot-Integration-Id")).toBe("vscode-chat");
 	} finally {
 		fetch.mockRestore();
 	}

@@ -24,7 +24,7 @@ export async function resolveEmbeddingBackend(ctx: ExtensionContext, model: stri
 	const provider = model.slice(0, separator);
 	if (!modelId) return null;
 	try {
-		const auth = await withProviderDeadline(EMBEDDING_TIMEOUT_MS, [ctx.signal], async (signal) => separator < 0
+		const auth = await withProviderDeadline(EMBEDDING_TIMEOUT_MS, [ctx.signal], async (signal) => separator < 0 || provider === "github-copilot"
 			? resolveLegacyCopilotAuth(ctx, signal)
 			: provider === "omlx" ? resolveOmlxAuth() : resolveEmbeddingAuth(ctx, provider));
 		if (!auth || ctx.signal?.aborted) return null;
