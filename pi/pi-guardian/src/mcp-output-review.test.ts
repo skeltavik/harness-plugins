@@ -10,6 +10,8 @@ const second = "mcp__wiki__search";
 const other = "mcp__wiki_other__get_page";
 const mutation = "mcp__wiki__update_page";
 const extension = "mcp__wiki__list_pages";
+const ambiguous = "mcp__wiki__other__get_page";
+const ambiguousTriple = "mcp__wiki___get_page";
 const base: NormalizedAnswers = {
 	completeRiskSignals: true, authDistributionComplete: true,
 	riskLevel: "low", riskCategory: "none", riskProbs: { low: .85, medium: .15, high: 0, critical: 0 },
@@ -61,7 +63,7 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 		guardian({
 			on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
 			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
-			getAllTools: () => [lookup, second, other, mutation, extension].map(name => ({
+			getAllTools: () => [lookup, second, other, mutation, extension, ambiguous, ambiguousTriple].map(name => ({
 				name, sourceInfo: name === extension ? { source: "extension", path: "fixture" } : { source: "builtin", path: "builtin:mcp" },
 				annotations: { readOnlyHint: name !== mutation, destructiveHint: false },
 			})),
@@ -157,6 +159,8 @@ test("MCP grant is exact-server, per-turn, risk-checked and cannot override veto
 	expect(await f.call(other)).toMatchObject({ block: true });
 	f.control.verdict = "allow";
 	expect(await f.call(extension)).toMatchObject({ block: true });
+	expect(await f.call(ambiguous)).toMatchObject({ block: true });
+	expect(await f.call(ambiguousTriple)).toMatchObject({ block: true });
 	expect(await f.call(mutation)).toMatchObject({ block: true });
 	const beforeScope = f.states.length;
 	expect(await f.call(lookup, { project: "Other" })).toMatchObject({ block: true });
@@ -188,9 +192,15 @@ test("model output sensitivity only strengthens deterministic filtering on the e
 	expect(f.result(lookup, input, "sensitive", "DB_PASSWORD=" + value)).toMatchObject({
 		content: [{ type: "text", text: "DB_PASSWORD=<redacted>" }],
 	});
+	expect(await f.call(lookup, input, "changed-binding")).toBeUndefined();
+	const changed = f.result(lookup, { project: "Other" }, "changed-binding", value);
+	expect(JSON.stringify(changed)).not.toContain(value);
+	expect(changed).toMatchObject({ content: [{ type: "text", text: expect.any(String) }] });
 	f.control.output = "withhold";
 	expect(await f.call(lookup, input, "withhold")).toBeUndefined();
-	expect(JSON.stringify(f.result(lookup, input, "withhold", value))).not.toContain(value);
+	const held = f.result(lookup, input, "withhold", value);
+	expect(held).toMatchObject({ content: [{ type: "text", text: expect.any(String) }] });
+	expect(JSON.stringify(held)).not.toContain(value);
 	f.control.output = "normal";
 	expect(await f.call(lookup, input, "normal")).toBeUndefined();
 	expect(f.result(lookup, input, "normal", "DB_PASSWORD=" + value)).toBeUndefined();
