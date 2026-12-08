@@ -377,9 +377,15 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		let reason: ChatFailure | undefined;
 		const observer = args[19];
 		args[19] = error => { reason = error; observer?.(error); };
+		args[16] ??= { decisionMs: 0 };
 		try {
 			const result = await runStage2VerifyAndExplain(...args);
-			finish({ success: !!result, reason: args[1]?.aborted ? "aborted" : reason });
+			// A truncated fail-safe ask/deny is usable for enforcement, but it
+			// still represents provider degradation. A complete fallback clears
+			// the timing error, so a recovered review counts as successful.
+			const failure = args[16].stage2Error;
+			finish({ success: !!result && !failure && !args[1]?.aborted,
+				reason: args[1]?.aborted ? "aborted" : failure ?? reason });
 			return result;
 		} catch (error) {
 			finish({ success: false, reason: args[1]?.aborted ? "aborted" : "provider_error" });
