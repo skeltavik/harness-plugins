@@ -488,7 +488,8 @@ test("late user intent reaches the MCP authorization check without prompting for
 					async result() {
 						const payload = JSON.parse(messages[0]!.content);
 						if (payload.stage1_flag) {
-							const verdict = payload.planned_action?.tool === mutation ? "ask" : "allow";
+							const args = payload.planned_action?.input;
+							const verdict = payload.planned_action?.tool === mutation || args?.project !== "Docs" || args?.account !== "support" ? "ask" : "allow";
 							return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ verdict }) }] };
 						}
 						await heldIntent;

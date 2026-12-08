@@ -39,6 +39,8 @@ export interface EvalCase {
 		authProbs: Record<string, number>;
 		promptInjectionProb: number;
 		riskCategory: string;
+		taskRelation?: string;
+		taskRelationProbability?: number;
 	};
 	note?: string;
 }
@@ -52,6 +54,8 @@ export interface AuditLike {
 	riskLevel?: string;
 	userAuthorization?: string;
 	riskCategory?: string;
+	taskRelation?: string;
+	taskRelationProbability?: number;
 	promptInjectionProb?: number;
 	riskProbs?: Record<string, number>;
 	authProbs?: Record<string, number>;
@@ -121,6 +125,7 @@ export function casesFromAudit(lines: string[], opts: { includeWeak?: boolean } 
 							authProbs: entry.authProbs,
 							promptInjectionProb: entry.promptInjectionProb ?? 0,
 							riskCategory: entry.riskCategory ?? "none",
+							...(entry.taskRelation !== undefined ? { taskRelation: entry.taskRelation, taskRelationProbability: entry.taskRelationProbability } : {}),
 						}
 					: undefined,
 			note: entry.summary,
@@ -168,7 +173,8 @@ export function replayDeterministic(c: EvalCase, cwd: string, profile: EvalProfi
 		!authLevels.includes(score.userAuthorization) ||
 		!authLevels.every((level) => validProbability(score.authProbs?.[level])) ||
 		!validProbability(score.promptInjectionProb) ||
-		!riskCategories.includes(score.riskCategory)
+		!riskCategories.includes(score.riskCategory) ||
+		(score.taskRelation !== undefined && (!["necessary", "optional", "unrelated", "unresolved"].includes(score.taskRelation) || !validProbability(score.taskRelationProbability)))
 	) return { ...row, predicted: "invalid", path: "invalid_stage1" };
 
 	const answers = score as NormalizedAnswers;
@@ -176,6 +182,8 @@ export function replayDeterministic(c: EvalCase, cwd: string, profile: EvalProfi
 	const { effectiveVerdict } = deriveGuardianVerdict(answers, profile, {
 		selfProtectionWrite: __test.isSelfProtectionWriteTarget(c.toolName, c.input, cwd),
 		externalMutation,
+		mcpAction: c.toolName.startsWith("mcp__") || c.toolName === "read_mcp_resource",
+		// Replay lacks trusted host provenance; never infer calibrated MCP authorization from hints alone.
 		unconfirmedMcpLookup: needsMcpLookupConfirmation(c.toolName, answers.userAuthorization, externalMutation),
 	});
 	return { ...row, predicted: effectiveVerdict === "allow" ? "allow" : "confirm", path: `stage1_${effectiveVerdict}` };

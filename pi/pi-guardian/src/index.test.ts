@@ -339,16 +339,22 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 		expect(
 			__test.isStage3Eligible({ ...baseStage1, promptInjectionProb: 0.45 }, "ask", "bash", { command: "echo hi" }, cwd),
 		).toBe(false);
-		// Low-impact noisy prompt_injection (risk=low, cat=none) IS eligible for Stage 3 verification
+		// A noisy injection score on an otherwise authorized lookup remains
+		// reviewable, but Stage 3 must not manufacture MCP target authorization.
 		expect(
 			__test.isStage3Eligible(
-				{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65 },
+				{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65,
+					userAuthorization: "medium", authProbs: { unknown: 0, low: 0, medium: 1, high: 0 } },
 				"ask",
 				"mcp__mail__list_messages",
 				{ folder: "inbox" },
 				cwd,
 			),
 		).toBe(true);
+		expect(__test.isStage3Eligible(
+			{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65 },
+			"ask", "mcp__mail__list_messages", { folder: "inbox" }, cwd,
+		)).toBe(false);
 		expect(
 			__test.isStage3Eligible(baseStage1, "ask", "edit", { path: "/home/user/.pi/agent/extensions/auto-mode.ts" }, cwd),
 		).toBe(false);
