@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 
-type RecordToWrite = { path: string; line: string; maxBytes: number; bytes: number };
+type RecordToWrite = { path: string; line: string; maxBytes: number; bytes: number; settled?: (written: boolean) => void };
 const QUEUE_LIMIT = 128;
 const BYTE_LIMIT = 512 * 1024;
 const FLUSH_MS = 5500;
@@ -16,14 +16,15 @@ export class AuditWriter {
 
 	constructor(private readonly onFailure: (reason: string) => void, private readonly onSuccess?: () => void) {}
 
-	enqueue(path: string, line: string, maxBytes: number): void {
-		if (this.closed) return;
+	enqueue(path: string, line: string, maxBytes: number, settled?: (written: boolean) => void): void {
+		if (this.closed) { settled?.(false); return; }
 		const bytes = Buffer.byteLength(line) + 1;
 		if (this.queued.length + Number(Boolean(this.pending)) >= QUEUE_LIMIT || this.bytes + bytes > BYTE_LIMIT) {
 			this.onFailure("audit queue full");
+			settled?.(false);
 			return;
 		}
-		this.queued.push({ path, line, maxBytes, bytes });
+		this.queued.push({ path, line, maxBytes, bytes, settled });
 		this.bytes += bytes;
 		if (!this.pending) this.sendNext();
 	}
@@ -39,7 +40,9 @@ export class AuditWriter {
 		try {
 			const worker = this.worker ??= this.startWorker();
 			worker.ref();
-			worker.postMessage(next);
+			// The observer is local-only; workers receive only the existing record.
+			const { settled: _settled, ...record } = next;
+			worker.postMessage(record);
 		} catch {
 			this.discard("worker could not start");
 		}
@@ -53,8 +56,10 @@ export class AuditWriter {
 		});
 		worker.on("message", (written: boolean) => {
 			if (this.worker !== worker || !this.pending) return;
-			this.bytes -= this.pending.bytes;
+			const record = this.pending;
+			this.bytes -= record.bytes;
 			this.pending = undefined;
+			record.settled?.(written);
 			if (!written) this.onFailure("write failed");
 			else this.onSuccess?.();
 			this.sendNext();
@@ -70,6 +75,8 @@ export class AuditWriter {
 
 	private discard(reason: string): void {
 		if (this.pending || this.queued.length) this.onFailure(reason);
+		this.pending?.settled?.(false);
+		for (const record of this.queued) record.settled?.(false);
 		this.pending = undefined;
 		this.queued.length = 0;
 		this.bytes = 0;
