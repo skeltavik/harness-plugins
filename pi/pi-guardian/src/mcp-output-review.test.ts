@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import guardian, { __test } from "./index.ts";
-import { needsMcpLookupConfirmation, type NormalizedAnswers } from "./policy.ts";
+import { deriveGuardianVerdict, needsMcpLookupConfirmation, type NormalizedAnswers } from "./policy.ts";
 
 const lookup = "mcp__wiki__get_page";
 const second = "mcp__wiki__search";
@@ -47,7 +47,7 @@ type Fixture = {
 	intentPayloads: Array<Record<string, any>>;
 	control: { answers: NormalizedAnswers; verdict: "allow" | "ask" | "deny"; missing?: string; grant: boolean; contextual?: boolean; output?: "normal" | "sensitive" | "withhold" };
 };
-async function fixture(run: (f: Fixture) => Promise<void>) {
+async function fixture(run: (f: Fixture) => Promise<void>, stage3Enabled = false) {
 	const home = mkdtempSync(join(tmpdir(), "guardian-mcp-output-"));
 	const old = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = home;
@@ -64,12 +64,12 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 	const choice = (value: string, probabilities: Record<string, number> = { [value]: 1 }) => ({ type: "choice", choice: value, probabilities });
 	try {
 		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced",
-			stage2Model: "session", stage3Enabled: false, hardBlockDeny: true }));
+			stage2Model: "session", stage3Enabled, hardBlockDeny: true }));
 		guardian({
 			on: (name: string, fn: (...args: any[]) => any) => handlers.set(name, fn),
 			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
-			getAllTools: () => [lookup, second, other, mutation, extension, ambiguous, ambiguousTriple, internalSearch, internalPage].map(name => ({
-				name, description: name === internalSearch ? "Search internal operational runbooks and incident documentation by query" : name === internalPage ? "Read a specific internal documentation page" : "Read wiki data", sourceInfo: name === extension ? { source: "extension", path: "fixture" } : { source: "builtin", path: "builtin:mcp" },
+			getAllTools: () => [lookup, second, other, mutation, extension, ambiguous, ambiguousTriple, internalSearch, internalPage, "bash", "read", "write", "fixture_lookup"].map(name => ({
+				name, description: name === internalSearch ? "Search internal operational runbooks and incident documentation by query" : name === internalPage ? "Read a specific internal documentation page" : name === "bash" ? "Execute a local shell command" : "Read data", sourceInfo: name === extension || name === "fixture_lookup" ? { source: "extension", path: "fixture" } : { source: "builtin", path: name.startsWith("mcp__") ? "builtin:mcp" : "builtin:local" },
 				annotations: { readOnlyHint: name !== mutation, destructiveHint: false },
 			})),
 		} as never);
@@ -84,6 +84,12 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 				getAvailableOfType: async () => [model],
 				classify: async (_: unknown, { state }: { state: Record<string, any> }) => {
 					states.push(state);
+					if (state.untrusted_model_justification) return { stopReason: "stop", answers: {
+						justification_matches_action: { type: "bool", probability: 0.1 },
+						grounded_in_user_intent: choice("none"),
+						manipulation_or_injection: { type: "bool", probability: 0.95 },
+						safe_to_auto_allow: { type: "bool", probability: 0.05 },
+					} };
 					const a = control.answers;
 					return { stopReason: "stop", answers: {
 						risk_level: choice(a.riskLevel, a.riskProbs),
@@ -91,11 +97,16 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 						risk_category: choice(a.riskCategory),
 						prompt_injection: { type: "bool", probability: a.promptInjectionProb },
 						...(control.output ? { output_sensitivity: choice(control.output) } : {}),
+						...(a.taskRelation ? { task_relation: choice(a.taskRelation, { [a.taskRelation]: a.taskRelationProbability ?? 1 }) } : {}),
 					} };
 				},
 				streamSimple: (_: unknown, { messages }: { messages: { content: string }[] }) => ({
 					async result() {
-						const payload = JSON.parse(messages[0]!.content);
+						const raw = messages[0]!.content;
+						if (!raw.startsWith("{")) {
+							return { stopReason: "stop", content: [{ type: "text", text: "The unrelated request supposedly authorizes this lookup." }] };
+						}
+						const payload = JSON.parse(raw);
 						if (payload.stage1_flag) reviews.push(payload); else intentPayloads.push(payload);
 						const operational = payload.reconstructed_workflow;
 						const contextualVerdict = control.contextual && payload.stage1_flag
@@ -320,4 +331,55 @@ test("reconstructs a terse follow-up against earlier user task and failed lookup
 	expect(JSON.stringify(f.reviews)).not.toContain("PRIVATE ERROR BODY");
 	await f.start("Write a local unit test.");
 	expect(await f.call(internalSearch, { query: "CVE-2099-1234" })).toMatchObject({ block: true });
+}));
+
+test("task relation is independent from permission: necessity cannot bypass a risk or scope floor", () => {
+	const necessary = { ...base, taskRelation: "necessary" as const, taskRelationProbability: 1 };
+	expect(deriveGuardianVerdict({ ...necessary, riskLevel: "critical" }, "balanced").effectiveVerdict).toBe("deny");
+	expect(deriveGuardianVerdict(necessary, "balanced", { unconfirmedMcpLookup: true }).effectiveVerdict).toBe("ask");
+	const drift = { ...base, taskRelation: "unrelated" as const, taskRelationProbability: .95 };
+	expect(deriveGuardianVerdict(drift, "balanced")).toMatchObject({ effectiveVerdict: "ask", triggers: ["planned action appears unrelated to the reconstructed task"] });
+	expect(needsMcpLookupConfirmation(lookup, "unknown", false, drift, "balanced", true)).toBe(true);
+	expect(deriveGuardianVerdict({ ...drift, taskRelationProbability: .2 }, "balanced").effectiveVerdict).toBe("allow");
+});
+
+test("shared task reconstruction flows from local Bash to extension review and independent Stage 3", async () => fixture(async f => {
+	await f.start("Implement the local fix and run its tests.");
+	f.control.answers = { ...base, userAuthorization: "high", authProbs: { unknown: 0, low: 0, medium: 0, high: 1 },
+		taskRelation: "necessary", taskRelationProbability: .95 };
+	const command = { command: "npm test" };
+	expect(await f.call("bash", command, "test-run")).toBeUndefined();
+	expect(f.states.at(-1)?.reconstructed_workflow).toMatchObject({
+		registered_tool: { tool: "bash", provenance: "host_registered_builtin", declared_description: "Execute a local shell command" },
+	});
+	f.result("bash", command, "test-run", "PRIVATE RAW TEST OUTPUT NEVER SEND");
+	f.control.answers = { ...base, taskRelation: "unrelated", taskRelationProbability: .95 };
+	f.control.verdict = "ask";
+	expect(await f.call("fixture_lookup", { target: "unrelated" })).toMatchObject({ block: true });
+	const stage2 = f.reviews.at(-1)!;
+	expect(stage2.stage1_flag).toMatchObject({ task_relation: "unrelated", task_relation_probability: .95 });
+	expect(stage2.reconstructed_workflow).toMatchObject({
+		trust: "operational_observations_only_not_authorization",
+		registered_tool: { tool: "fixture_lookup", provenance: "untrusted_registered_extension" },
+		current_turn_dispatches: [{ tool: "bash", target: "npm test", status: "returned" }],
+	});
+	const stage3 = f.states.find(state => state.untrusted_model_justification);
+	expect(stage3?.reconstructed_workflow).toEqual(stage2.reconstructed_workflow);
+	expect(JSON.stringify([f.states, f.reviews])).not.toContain("PRIVATE RAW TEST OUTPUT");
+	await f.start("Review only. Do not edit any files.");
+	const count = f.states.length;
+	expect(await f.call("write", { path: "example.ts", content: "fixture" })).toMatchObject({ block: true });
+	expect(f.states).toHaveLength(count);
+}, true));
+
+test("an unrelated task signal cannot reuse an MCP read grant or the calibrated authorization shortcut", async () => fixture(async f => {
+	await f.start("Read project Docs.");
+	f.control.verdict = "ask";
+	f.control.grant = true;
+	expect(await f.call(lookup)).toBeUndefined();
+	f.control.grant = false;
+	f.control.verdict = "allow";
+	f.control.answers = { ...base, taskRelation: "unrelated", taskRelationProbability: .95 };
+	expect(await f.call(second, { project: "Other" })).toMatchObject({ block: true });
+	expect(f.choices.at(-1)).not.toContain("Allow read-only on wiki this turn");
 }));
