@@ -276,6 +276,22 @@ function safeGitConfig(binary: string, cwd: string): boolean {
 	return true;
 }
 
+function nearestGitRoot(cwd: string, checks: PathChecks): string | undefined {
+	let current = realpathSync(cwd);
+	for (let depth = 0; depth < 16 && safeRoot(current, checks); depth++) {
+		try {
+			// Do not skip worktrees or symlinked .git directories in favor of a
+			// different ancestor repository.
+			return lstatSync(join(current, ".git")).isDirectory() ? current : undefined;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
+		const parent = dirname(current);
+		if (parent === current) return;
+		current = parent;
+	}
+}
+
 function git(binary: string, args: string[], cwd: string, checks: PathChecks): boolean {
 	let repo = cwd;
 	if (args[0] === "-C") {
@@ -286,19 +302,37 @@ function git(binary: string, args: string[], cwd: string, checks: PathChecks): b
 	}
 	const [sub, ...rest] = args;
 	if (!sub || !Object.hasOwn(GIT_FLAGS, sub) || !safeRoot(repo, checks)) return false;
+	const root = nearestGitRoot(repo, checks);
+	if (!root || !safeGitConfig(binary, root)) return false;
 	const flags = GIT_FLAGS[sub]!;
+	let range: string[] | undefined;
 	let paths = false;
 	let revision = false;
 	let summary = false;
-	for (const arg of rest) {
+	for (let index = 0; index < rest.length; index++) {
+		const arg = rest[index]!;
 		if (!paths && arg === "--" && ["status", "diff", "log", "show", "ls-files"].includes(sub)) { paths = true; continue; }
 		if (!paths && arg.startsWith("-")) {
 			if (sub === "log" && /^-[0-9]{1,9}$/.test(arg)) continue;
+			if (sub === "log" && arg === "-n") {
+				const count = rest[++index];
+				if (!count || !number.test(count) || Number(count) > 1000) return false;
+				continue;
+			}
 			if (!flags.has(arg)) return false;
 			summary ||= ["--stat", "--shortstat", "--name-only", "--name-status", "--no-patch", "--oneline", "-s"].includes(arg);
 			continue;
 		}
 		if (arg.startsWith("-") || arg.includes(":")) return false;
+		if (!paths && (sub === "diff" || sub === "log") && arg.includes("..")) {
+			const endpoints = arg.split("..");
+			if (revision || range || endpoints.length !== 2 ||
+				!endpoints.every(ref => /^(?:refs\/heads\/)?[A-Za-z0-9][A-Za-z0-9_/-]{0,119}$/.test(ref) &&
+					!ref.includes("//") && !ref.endsWith("/"))) return false;
+			range = endpoints;
+			revision = true;
+			continue;
+		}
 		if (!paths && ["log", "show", "describe", "rev-parse"].includes(sub)) {
 			// Only an unambiguous local revision, not object/path expressions or options.
 			if (revision || !/^(?:HEAD|[0-9a-f]{7,64})$/.test(arg)) return false;
@@ -311,7 +345,16 @@ function git(binary: string, args: string[], cwd: string, checks: PathChecks): b
 	if (["diff", "log", "show"].includes(sub) && !summary) return false;
 	// "show --oneline" alone still emits a patch.
 	if (sub === "show" && !rest.some((arg) => ["--stat", "--shortstat", "--name-only", "--name-status", "--no-patch", "-s"].includes(arg))) return false;
-	return safeGitConfig(binary, repo);
+	if (range) {
+		// Resolve both endpoints as local commits before authorizing a range;
+		// reject ambiguous object/path expressions and missing refs.
+		for (const ref of range) {
+			execFileSync(binary, ["--no-optional-locks", "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"], {
+				cwd: root, timeout: 100, maxBuffer: 256, stdio: ["ignore", "pipe", "ignore"],
+			});
+		}
+	}
+	return true;
 }
 
 const SYSTEM_BIN_DIRS = new Set(["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin"]);
