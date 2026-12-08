@@ -78,6 +78,8 @@ export const PROFILES: Record<ProfileName, ProfilePolicy> = {
 export interface NormalizedAnswers {
 	/** True only when the classifier supplied all risk signals used to honor a UI scope. */
 	completeRiskSignals?: boolean;
+	authDistributionComplete?: boolean;
+	outputSensitivity?: "scrub" | "withhold";
 	riskLevel: RiskLevel;
 	riskProbs: Record<RiskLevel, number>;
 	userAuthorization: UserAuthorization;
@@ -106,9 +108,23 @@ export function isLowImpact(answers: NormalizedAnswers, profile: ProfileName): b
 		answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold;
 }
 
-export function needsMcpLookupConfirmation(toolName: string, authorization: UserAuthorization, externalMutation: boolean): boolean {
-	return !externalMutation && (toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
-		(authorization === "unknown" || authorization === "low");
+/** Calibration is restricted to verified, low-impact built-in reads at dispatch.
+ * Sparse or malformed probability distributions cannot substitute for authorization. */
+export function needsMcpLookupConfirmation(
+	toolName: string, authorization: UserAuthorization, externalMutation: boolean,
+	answers?: NormalizedAnswers, profile: ProfileName = "balanced", verifiedReadOnly = false,
+): boolean {
+	if (externalMutation || !(toolName.startsWith("mcp__") || toolName === "read_mcp_resource") ||
+		(authorization !== "unknown" && authorization !== "low")) return false;
+	const probs = answers?.authProbs;
+	const complete = probs && answers?.authDistributionComplete !== false &&
+		(["unknown", "low", "medium", "high"] as const).every(k =>
+			typeof probs[k] === "number" && Number.isFinite(probs[k]) && probs[k] >= 0 && probs[k] <= 1) &&
+		Math.abs(probs.unknown + probs.low + probs.medium + probs.high - 1) <= 0.02;
+	return !(verifiedReadOnly && PROFILES[profile].allowStage2Downgrade && answers?.completeRiskSignals === true &&
+		answers.riskLevel === "low" && isLowImpact(answers, profile) &&
+		answers.promptInjectionProb < PROFILES[profile].injectionProbThreshold &&
+		complete && probs.medium + probs.high >= 0.50);
 }
 
 /** Independent proof can authorize the deletion itself, not unrelated danger.
