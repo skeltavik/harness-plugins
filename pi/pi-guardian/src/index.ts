@@ -896,19 +896,17 @@ function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 		// Let that key be scanned independently rather than consuming its name.
 		// Without separating whitespace, token=abc123 is the credential
 		// value itself, not another assignment. Redact the entire value.
-		if (!quote || /\s$/u.test(assignment[2]!)) {
-			nextAssignment.lastIndex = valueStart;
-			const following = nextAssignment.exec(text);
-			// Consume the whole following delimiter, including its whitespace.
-			// A value starting beyond the current token or at a separate quote
-			// is evidence of another assignment. Otherwise, an ambiguous bare
-			// key=value belongs to the original credential's value.
-			const followingValueStart = nextAssignment.lastIndex;
-			if (following && keyHasSecretKeyword(following[1]!) &&
-				(followingValueStart > valueEnd ||
-					(/\s$/u.test(assignment[2]!) &&
-						/^(?:["']|\\["'])/.test(text.slice(followingValueStart, followingValueStart + 2))))) continue;
-		}
+		// Check the following assignment even when the candidate value is a
+		// quoted key immediately adjacent to the outer delimiter. A following
+		// delimiter beyond the candidate value proves that the key is not the
+		// complete value. Never consume a key and expose its following secret.
+		nextAssignment.lastIndex = valueStart;
+		const following = nextAssignment.exec(text);
+		const followingValueStart = nextAssignment.lastIndex;
+		if (following && keyHasSecretKeyword(following[1]!) &&
+			(followingValueStart > valueEnd ||
+				(/\s$/u.test(assignment[2]!) &&
+					/^(?:["']|\\["'])/.test(text.slice(followingValueStart, followingValueStart + 2))))) continue;
 
 		spans.push({ start: valueStart, end: valueEnd, replacement: quote + "<redacted>" + quote + raw.slice(val.length) });
 		scanned = valueEnd;
