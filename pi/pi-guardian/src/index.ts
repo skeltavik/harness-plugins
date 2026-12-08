@@ -791,7 +791,7 @@ function redactCredentialAssignments(text: string): string {
 	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)/g;
 	const values = /(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/y;
 	const escapedQuotes = /(\\["'])([^\r\n]*?)\1/y;
-	const nextAssignment = /(["']?[A-Za-z0-9_.-]{2,64}["']?)\s*[:=]/y;
+	const nextAssignment = /(["']?[A-Za-z0-9_.-]{2,64}["']?)\s*[:=]\s*/y;
 	const regions: Array<{ end: number; delimiter: string }> = [];
 	let cursor = 0;
 	let out = "";
@@ -860,13 +860,15 @@ function redactCredentialAssignments(text: string): string {
 		if (/\s$/u.test(assignment[2]!)) {
 			nextAssignment.lastIndex = valueStart;
 			const following = nextAssignment.exec(text);
-			// A separately quoted value or a spaced key delimiter is evidence
-			// of a following assignment. An ambiguous bare key=value is
-			// safer to redact as the original credential's value.
+			// Consume the whole following delimiter, including its whitespace.
+			// A value starting beyond the current token or at a separate quote
+			// is evidence of another assignment. Otherwise, an ambiguous bare
+			// key=value belongs to the original credential's value.
+			const followingValueStart = nextAssignment.lastIndex;
 			if (following && keyHasSecretKeyword(following[1]!) &&
-				(following[0].length > match[0].length ||
+				(followingValueStart > valueEnd ||
 					(!quote &&
-						/^(?:["']|\\["'])/.test(text.slice(nextAssignment.lastIndex, nextAssignment.lastIndex + 2))))) continue;
+						/^(?:["']|\\["'])/.test(text.slice(followingValueStart, followingValueStart + 2))))) continue;
 		}
 
 		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
@@ -5418,3 +5420,4 @@ export const __test = {
 	loadMemory,
 	upsertLearnedPrecedent,
 };
+
