@@ -6,7 +6,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 type Observation = "yes" | "no" | "unknown";
 type Action =
 	| { kind: "local_delete"; path: string }
-	| { kind: "git_force_push"; remote: string; target: string; mode: "force" | "force_with_lease" };
+	| { kind: "git_force_push"; remote: string; target: string; explicitDestination: boolean; mode: "force" | "force_with_lease" };
 export type ActionContext =
 	| { action: Action["kind"]; source: "unavailable" }
 	| {
@@ -31,11 +31,17 @@ function parse(tool: string, input: Record<string, unknown>): Action | undefined
 	const command = input.command;
 	if (tool !== "bash" || typeof command !== "string" || command.length > 768) return;
 	// A small recognition grammar, not a shell interpreter. Ambiguous targets get no facts.
-	const rm = /^rm[ \t]+-(?:rf|fr|r|R|Rf|fR)(?:[ \t]+--)?[ \t]+((?:[A-Za-z0-9_./][A-Za-z0-9_./-]*))$/u.exec(command.trim());
-	if (rm?.[1] && rm[1] !== "." && !rm[1].endsWith("/") && !rm[1].split("/").includes("..")) return { kind: "local_delete", path: rm[1] };
-	const push = /^git[ \t]+push[ \t]+(--force(?:-with-lease)?)[ \t]+([A-Za-z0-9][A-Za-z0-9_.-]{0,63})[ \t]+[A-Za-z0-9][A-Za-z0-9/_-]{0,119}:(?:refs\/heads\/)?([A-Za-z0-9][A-Za-z0-9/_-]{0,119})$/u.exec(command.trim());
+	const rm = /^rm[ \t]+(-[rRf]+(?:[ \t]+-[rRf]+)*)(?:[ \t]+--)?[ \t]+([A-Za-z0-9_./][A-Za-z0-9_./-]*)$/u.exec(command.trim());
+	if (rm?.[2] && /[rR]/.test(rm[1]!)) {
+		const path = rm[2].replace(/\/+$/u, "");
+		if (path && path !== "." && !path.split("/").includes("..") &&
+			path.split("/").some(part => part && part !== ".") && !path.endsWith("/.")) return { kind: "local_delete", path };
+	}
+	const push = /^git[ \t]+push[ \t]+(-f|--force(?:-with-lease)?)[ \t]+([A-Za-z0-9][A-Za-z0-9_.-]{0,63})[ \t]+([A-Za-z0-9][A-Za-z0-9/_-]{0,119})(?::(?:refs\/heads\/)?([A-Za-z0-9][A-Za-z0-9/_-]{0,119}))?$/u.exec(command.trim());
 	if (!push?.[2] || !push[3]) return;
-	return { kind: "git_force_push", mode: push[1] === "--force" ? "force" : "force_with_lease", remote: push[2], target: push[3] };
+	const target = push[4] ?? push[3].replace(/^refs\/heads\//, "");
+	if (!target || target.endsWith("/") || target.includes("//")) return;
+	return { kind: "git_force_push", mode: push[1] === "--force-with-lease" ? "force_with_lease" : "force", remote: push[2], target, explicitDestination: !!push[4] };
 }
 
 export function recognizesContextualAction(tool: string, input: Record<string, unknown>): boolean {
@@ -89,15 +95,16 @@ async function inspectDelete(path: string, cwd: string, signal: AbortSignal): Pr
 async function inspectPush(action: Extract<Action, { kind: "git_force_push" }>, cwd: string, signal: AbortSignal): Promise<ActionContext> {
 	const prefix = `refs/remotes/${action.remote}/`;
 	const remote = action.remote.replaceAll(".", "\\.");
-	const [configured, head] = await Promise.all([
+	const [configured, head, pushMapping] = await Promise.all([
 		readGit(cwd, ["config", "--local", "--no-includes", "--name-only", "--get-regexp", `^remote\\.${remote}\\.url$`], signal),
 		readGit(cwd, ["symbolic-ref", "--quiet", `${prefix}HEAD`], signal),
+		action.explicitDestination ? Promise.resolve({ code: 1, output: "" }) : readGit(cwd, ["config", "--local", "--no-includes", "--get-all", `remote.${action.remote}.push`], signal),
 	]);
 	const actual = head.output.trim();
 	return {
 		action: action.kind, source: "local_git_metadata", force_mode: action.mode,
 		remote_configured: configured.code === 0 && configured.output.trim() ? "yes" : configured.code === 1 ? "no" : "unknown",
-		local_remote_head_matches_target: head.code === 0 && actual.startsWith(prefix) ? (actual === prefix + action.target ? "yes" : "no") : "unknown",
+		local_remote_head_matches_target: pushMapping.code === 1 && head.code === 0 && actual.startsWith(prefix) ? (actual === prefix + action.target ? "yes" : "no") : "unknown",
 		remote_protection: "unknown", remote_sharing: "unknown",
 	};
 }
