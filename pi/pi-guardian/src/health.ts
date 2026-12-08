@@ -94,17 +94,19 @@ export class SessionHealth {
 			done = true;
 			if (result.success) {
 				review.succeeded++;
-				review.consecutiveFailures = 0;
 				if (result.cleared) review.cleared++;
 				if (result.escalated) review.escalated++;
-				if (epoch === this.warningEpoch) this.warned.delete(stage);
+				if (epoch === this.warningEpoch) {
+					review.consecutiveFailures = 0;
+					this.warned.delete(stage);
+				}
 				return;
 			}
 			review.failed++;
 			const reason = healthFailure(result.reason);
 			review.failuresByReason[reason] = (review.failuresByReason[reason] ?? 0) + 1;
 			// Turn cancellation is observable, but does not signal provider degradation.
-			if (reason === "aborted") return;
+			if (reason === "aborted" || epoch !== this.warningEpoch) return;
 			review.consecutiveFailures++;
 			if (stage !== "stage3" && review.consecutiveFailures >= 3) {
 				this.warn(ctx, stage, "⚠ " + (stage === "intent" ? "Intent" : "Stage 2") +
@@ -124,7 +126,7 @@ export class SessionHealth {
 			else counters.embeddings.misses++;
 			if (kind === "error") {
 				counters.embeddings.failed++;
-				counters.embeddings.lastError = healthFailure(reason);
+				if (reason !== "aborted") counters.embeddings.lastError = healthFailure(reason);
 			} else if (kind === "hit" || reason === "recovered") delete counters.embeddings.lastError;
 		};
 	}
@@ -142,7 +144,7 @@ export class SessionHealth {
 				if (epoch === this.warningEpoch) this.warned.delete("embeddings");
 			} else {
 				counters.embeddings.backfillFailed++;
-				counters.embeddings.lastError = healthFailure(reason);
+				if (reason !== "aborted" && epoch === this.warningEpoch) counters.embeddings.lastError = healthFailure(reason);
 				if (status.enabled && status.total > 0 && status.embedded === 0 && reason !== "aborted") {
 					this.warn(ctx, "embeddings", "⚠ Embeddings: 0/" + status.total +
 						" precedents embedded (" + healthFailure(reason) + ").", epoch);
@@ -153,8 +155,10 @@ export class SessionHealth {
 
 	beginAuditWrite() {
 		const counters = this.counters;
+		let done = false;
 		return (written: boolean) => {
-			if (counters !== this.counters) return;
+			if (done || counters !== this.counters) return;
+			done = true;
 			if (written) counters.audit.written++;
 			else counters.audit.failed++;
 			counters.audit.degraded = !written;
