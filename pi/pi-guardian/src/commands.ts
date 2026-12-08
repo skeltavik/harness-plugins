@@ -286,7 +286,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				const mode = (rest[0] || "").toLowerCase();
 				if (mode === "lexical" || mode === "embeddings") {
 					if (mode === "embeddings" && !configuredEmbeddingModel({ ...loadSettings(getSettingsPath()), similarityBackend: "embeddings" })) {
-						ctx.ui.notify("No embedding model configured in Guardian or Pi runtime.settings. Using lexical similarity.", "warning");
+						ctx.ui.notify("No embedding model configured in Guardian or Pi settings. Using lexical similarity.", "warning");
 					}
 					if (!persistSettings(ctx, { similarityBackend: mode })) return;
 				} else if (mode) {
