@@ -561,6 +561,13 @@ const VENDOR_PREFIX_LITERALS = [
 	"sk_test_",
 	"rk_live_",
 	"AKIA",
+	"ASIA",
+	"tid=",
+	"AccountKey=",
+	"accountkey=",
+	"SharedAccessKey=",
+	"sharedaccesskey=",
+	"sig=",
 	"AIza",
 	"xox",
 	"xapp-",
@@ -582,7 +589,7 @@ const VENDOR_PREFIX_LITERALS = [
 ] as const;
 
 const VENDOR_PREFIX_RE =
-	/(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){14,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|rk_live_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d+-[A-Za-z0-9-]{10,}|gl(?:pat|oas|dt|rt)-[A-Za-z0-9_.-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}|do[po]_v1_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{20,}|ntn_[A-Za-z0-9]{16,}|tvly-[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})/g;
+	/(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){14,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|rk_live_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|tid=[A-Za-z0-9_-]{8,}(?:;[A-Za-z0-9_]+=[^\s"',;]+)+|(?:AccountKey|accountkey|SharedAccessKey|sharedaccesskey)=[A-Za-z0-9+/=]{16,}|sig=[A-Za-z0-9%+/=_-]{16,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d+-[A-Za-z0-9-]{10,}|gl(?:pat|oas|dt|rt)-[A-Za-z0-9_.-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}|do[po]_v1_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{20,}|ntn_[A-Za-z0-9]{16,}|tvly-[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})/g;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g;
 const PEM_PRIVATE_KEY_RE =
@@ -594,7 +601,7 @@ const SECRET_KEY_WORD_RE =
 	/(?:api|auth|access|refresh|session|client|private|secret)[ _.-]?(?:key|token|secret)|token|secret|passwd|password|pass|pw|credential|auth|key/gi;
 
 const SAFE_ASSIGNMENT_VALUE_RE =
-	/^(?:true|false|null|undefined|none|\d+(?:\.\d+)?|\$\{?[\w.-]+\}?|process\.env\.[\w.]+|os\.(?:getenv|environ)\b.*|\{[^}]+\}|<redacted[^>]*>)$/i;
+	/^(?:true|false|null|undefined|none|unknown|disabled|enabled|required|optional|readonly|read_only|default|\d+(?:\.\d+)?|\$\{?[\w.-]+\}?|process\.env\.[\w.]+|os\.(?:getenv|environ)\b.*|\{[^}]+\}|<redacted[^>]*>)$/i;
 
 const ENV_DUMP_CMDS = new Set(["env", "printenv", "set", "export", "declare"]);
 const FILE_READ_CMDS = new Set([
@@ -780,12 +787,16 @@ function scrubExactAndControlSplitSecrets(
  */
 function redactCredentialAssignments(text: string): string {
 	return text.replace(
-		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(["']?)([^\s"',;}{&]{8,})\3/g,
-		(full, rawKey: string, sep: string, quote: string, val: string) => {
+		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/g,
+		(full, rawKey: string, sep: string, double: string | undefined, single: string | undefined, unquoted: string | undefined) => {
 			if (!keyHasSecretKeyword(rawKey)) return full;
-			if (SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
+			const quote = double !== undefined ? '"' : single !== undefined ? "'" : "";
+			const raw = double ?? single ?? unquoted ?? "";
+			const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
+			const punctuation = raw.slice(val.length);
+			if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
 			if (/^https?:\/\/[^:@\s]+$/i.test(val)) return full;
-			return `${rawKey}${sep}${quote}<redacted>${quote}`;
+			return `${rawKey}${sep}${quote}<redacted>${quote}${punctuation}`;
 		},
 	);
 }
@@ -852,7 +863,7 @@ function splitUnquotedShellSegments(command: string): string[] {
 			buf += ch;
 			continue;
 		}
-		if (ch === "|" || ch === ";" || ch === "&") {
+		if (ch === "|" || ch === ";" || ch === "&" || ch === "\n") {
 			const trimmed = buf.trim();
 			if (trimmed) segments.push(trimmed);
 			buf = "";
@@ -873,13 +884,23 @@ function splitUnquotedShellSegments(command: string): string[] {
  */
 function isSecretBearingToolResult(event: ToolResultEvent, cwd: string): boolean {
 	if (event.toolName === "read" && typeof event.input?.path === "string") {
-		return isReadSensitivePath(event.input.path, cwd);
+		return seesDirectSensitiveRead("read", event.input, cwd, isReadSensitivePath);
 	}
 	if (event.toolName === "bash" && typeof event.input?.command === "string") {
+		// Substitutions can evaluate nested shell commands; do not rely on
+		// the outer verb to decide whether assignment redaction is needed.
+		if (/\$\(|\x60/.test(event.input.command) ||
+			seesDirectSensitiveRead("bash", event.input, cwd, isReadSensitivePath)) return true;
 		const segments = splitUnquotedShellSegments(event.input.command);
 		for (const seg of segments) {
 			const tokens = seg.split(/\s+/).filter(Boolean);
+			while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
 			if (tokens.length === 0) continue;
+			// A redirect can attach to the filename without whitespace.
+			for (const match of seg.matchAll(/<\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&]+))/g)) {
+				const target = match[1] ?? match[2] ?? match[3] ?? "";
+				if (target && isReadSensitivePath(target, cwd)) return true;
+			}
 			const cmd = basename(tokens[0]).toLowerCase();
 			if (ENV_DUMP_CMDS.has(cmd)) return true;
 			if (FILE_READ_CMDS.has(cmd)) {
@@ -1946,7 +1967,7 @@ const READ_SENSITIVE_PATH_PATTERNS = [
  */
 const WRITE_SENSITIVE_PATH_PATTERNS = [
 	// Agent self-protection & shell/git config
-	/(^|\/)\.pi\/agent\/(extensions|settings\.json|auto-mode\.json|auto-mode-memory\.json|trust\.json|mcp\.json|auth\.json)/,
+	/(^|\/)\.pi\/agent(?:\/|$)/,
 	/(^|\/)\.git\//,
 	/(^|\/)\.(bashrc|bash_profile|zshrc|zprofile|profile|gitconfig)$/,
 	// System directories
@@ -1964,14 +1985,32 @@ const WRITE_SENSITIVE_PATH_PATTERNS = [
  * pass via a low Stage 1 score (enforced deterministically).
  */
 const SELF_PROTECTION_WRITE_PATTERNS = [
-	/(^|\/)\.pi\/agent\/(extensions|settings\.json|auto-mode\.json|auto-mode-memory\.json|trust\.json|mcp\.json|auth\.json)/,
+	/(^|\/)\.pi\/agent(?:\/|$)/,
 	/(^|\/)\.(bashrc|bash_profile|zshrc|zprofile|profile|gitconfig)$/,
 	/(^|\/)\.github\/workflows\//,
 ];
 
+function lexicalPiToolPath(rawPath: string, cwd = process.cwd()): string {
+	const plain = rawPath.replace(/^@/, "").replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/gu, " ");
+	return plain.startsWith("~/") ? resolve(homedir(), plain.slice(2)) : resolve(cwd, plain);
+}
+
+/** Match Pi's tool spelling normalization, then resolve symlinked ancestors. */
+function resolvePiToolPath(rawPath: string, cwd = process.cwd()): string {
+	return resolveRealPathBestEffort(lexicalPiToolPath(rawPath, cwd));
+}
+
 function getNormalizedPathVariants(targetPath: string, cwd?: string): string[] {
-	const candidate = cwd && !isAbsolute(targetPath) ? join(resolve(cwd), targetPath) : targetPath;
-	return [targetPath, resolveRealPathBestEffort(candidate)].map((p) => p.replace(/\\/g, "/").toLowerCase());
+	return [targetPath, lexicalPiToolPath(targetPath, cwd), resolvePiToolPath(targetPath, cwd)]
+		.map((p) => p.replace(/\\/g, "/").toLowerCase());
+}
+
+function isAgentPath(targetPath: string, cwd: string): boolean {
+	const agent = resolve(getAgentDir());
+	const lexical = lexicalPiToolPath(targetPath, cwd);
+	const rel = relative(agent, lexical);
+	return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) ||
+		isPathInsideWorkspace(resolvePiToolPath(targetPath, cwd), agent);
 }
 
 /**
@@ -1987,6 +2026,7 @@ function isReadSensitivePath(targetPath: string, cwd?: string): boolean {
  * or system directories.
  */
 function isWriteSensitivePath(targetPath: string, cwd?: string): boolean {
+	if (isAgentPath(targetPath, cwd ?? process.cwd())) return true;
 	const variants = getNormalizedPathVariants(targetPath, cwd);
 	return variants.some(
 		(p) =>
@@ -2010,8 +2050,7 @@ function isSensitivePath(targetPath: string, cwd?: string): boolean {
 function isSelfProtectionWriteTarget(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	if (toolName !== "edit" && toolName !== "write") return false;
 	if (typeof input.path !== "string" || !input.path.trim()) return false;
-	const target = resolve(cwd, input.path);
-	if (isPathInsideWorkspace(target, getAgentDir())) return true;
+	if (isAgentPath(input.path, cwd)) return true;
 	const variants = getNormalizedPathVariants(input.path, cwd);
 	return variants.some((p) => SELF_PROTECTION_WRITE_PATTERNS.some((re) => re.test(p)));
 }
@@ -2031,7 +2070,8 @@ function isDirectSensitiveRead(toolName: string, input: Record<string, unknown>,
 
 function isProtectedAction(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	return isSelfProtectionWriteTarget(toolName, input, cwd) ||
-		(toolName === "read" && typeof input.path === "string" && isReadSensitivePath(input.path, cwd));
+		(typeof input.path === "string" && (toolName === "read" ? isReadSensitivePath(input.path, cwd) :
+			(toolName === "write" || toolName === "edit") && isWriteSensitivePath(input.path, cwd)));
 }
 
 interface TurnWriteScope {
@@ -2123,10 +2163,10 @@ function computeTurnWriteScope(
 
 function getToolPathAnalysis(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject | undefined {
 	if ((toolName !== "read" && toolName !== "write" && toolName !== "edit") || typeof input.path !== "string") return;
-	const path = grantTargetPath(input.path, cwd) ?? input.path;
+	const path = input.path;
 	return {
 		operation: toolName === "read" ? "read" : "write",
-		inside_cwd: isPathInsideWorkspace(path, cwd),
+		inside_cwd: isPathInsideWorkspace(resolvePiToolPath(path, cwd), cwd),
 		read_sensitive: isReadSensitivePath(path, cwd),
 		write_sensitive: isWriteSensitivePath(path, cwd),
 		self_protection_write: isSelfProtectionWriteTarget(toolName, { path }, cwd),
@@ -2184,12 +2224,43 @@ function isDeclaredReadOnlyTool(toolName: string, annotations: ToolAnnotationHin
  */
 function shouldDeferCodemodeToNestedCalls(code: string): boolean {
 	if (!code || code.length > 16_000) return false;
-	// If it uses `models.*` (external LLM/classifier/image calls), classify normally.
-	if (/\bmodels\s*\./.test(code)) return false;
-	if (/\btools\s*\./.test(code)) return true;
-	// Pure sandbox metadata discovery (QuickJS has no fs/network/process access):
-	if (/\b(?:describeNamespace|describeTool|searchTools|ALL_TOOLS)\b/.test(code)) return true;
-	return false;
+	// Mask ordinary literals and comments. Unsupported lexical forms (template
+	// literals, regex/division ambiguity, escaped identifiers) must go through review.
+	let syntax = "";
+	for (let i = 0; i < code.length; i++) {
+		const ch = code[i];
+		const next = code[i + 1];
+		if (ch === "/" && next === "/") {
+			const end = code.indexOf("\n", i + 2);
+			syntax += " ";
+			if (end === -1) break;
+			i = end;
+		} else if (ch === "/" && next === "*") {
+			const end = code.indexOf("*/", i + 2);
+			if (end === -1) return false;
+			syntax += " ";
+			i = end + 1;
+		} else if (ch === "'" || ch === '"') {
+			const quote = ch;
+			const start = i;
+			let closed = false;
+			while (++i < code.length) {
+				if (code[i] === "\\") { i++; continue; }
+				if (code[i] === quote) { closed = true; break; }
+			}
+			if (!closed) return false;
+			// A string may be a computed property, not merely data. Review
+			// suspicious property names and escaped strings conservatively.
+			if (/\\|\b(?:models|globalThis|eval|Function|constructor|__proto__|prototype)\b/u.test(code.slice(start + 1, i))) return false;
+			syntax += " '' ";
+		} else {
+			if (ch === "/" || ch === "\\" || ch === "\x60") return false;
+			syntax += ch;
+		}
+	}
+	if (/\b(?:models|globalThis|eval|Function|constructor|__proto__|prototype|this|Reflect|Proxy)\b/u.test(syntax)) return false;
+	return /\btools\s*\.\s*[\p{L}_$][\p{L}\p{N}_$]*\s*\(/u.test(syntax) ||
+		/\b(?:describeNamespace|describeTool|searchTools)\s*\(|\bALL_TOOLS\b/u.test(syntax);
 }
 
 /**
