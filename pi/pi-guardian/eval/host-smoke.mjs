@@ -323,7 +323,7 @@ if (process.argv[2] !== "--isolated") {
 			await runner.getCommand("auto").handler("stage2 session", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
 			await runner.getCommand("auto").handler("stage2 auto", runner.createCommandContext());
-			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
+			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "auto");
 			await runner.getCommand("auto").handler("stage2 route gateway/vendor/verifier session", runner.createCommandContext());
 			await runner.getCommand("auto").handler("stage2 route auto", runner.createCommandContext());
 			assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, ["gateway/vendor/verifier", "session"]);
@@ -335,7 +335,7 @@ if (process.argv[2] !== "--isolated") {
 			const guardianSettings = JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8"));
 			assert.equal(guardianSettings.classifier, "openai/offline-fixture", "Ambiguous auto selection changed the configured classifier");
 			assert.equal(guardianSettings.embeddingModel, undefined);
-			assert.equal(guardianSettings.similarityBackend, "lexical");
+			assert.equal(guardianSettings.similarityBackend, "embeddings");
 			const guardianSettingsPath = join(agentDir, "auto-mode.json");
 			const auto = runner.getCommand("auto");
 			const commandCtx = runner.createCommandContext();

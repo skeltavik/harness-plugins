@@ -1,7 +1,7 @@
 import type { ClassifierApi, ClassifierContext, ClassifierModel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { awaitProvider, withProviderDeadline } from "./provider-request.ts";
-import type { Stage2ModelSpec } from "./settings.ts";
+import { readHostModelSpec, type Stage2ModelSpec } from "./settings.ts";
 
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 
@@ -83,7 +83,7 @@ export function findChatModel(available: readonly ChatModel[], spec: string): Ch
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function pickStage2Models(ctx: ExtensionContext, configuredSpec: Stage2ModelSpec = "session"): ChatModel[] {
+export function pickStage2Models(ctx: ExtensionContext, configuredSpec: Stage2ModelSpec = "auto"): ChatModel[] {
 	if (typeof configuredSpec !== "string") {
 		const available = new Map(listAvailableChatModels(ctx).map((model) => [`${model.provider}/${model.id}`, model]));
 		const chain = new Map<string, ChatModel>();
@@ -96,15 +96,18 @@ export function pickStage2Models(ctx: ExtensionContext, configuredSpec: Stage2Mo
 		return [...chain.values()];
 	}
 
-	const spec = configuredSpec.trim() || "session";
-	if (spec === "session" || spec === "auto") return ctx.model ? [ctx.model] : [];
+	const spec = configuredSpec.trim() || "auto";
+	if (spec === "session") return ctx.model ? [ctx.model] : [];
 
-	const primary = findChatModel(listAvailableChatModels(ctx), spec);
+	const selector = spec === "auto" ? readHostModelSpec("smallModel") : spec;
+	const primary = selector ? findChatModel(listAvailableChatModels(ctx), selector) : undefined;
 	const chain = primary ? [primary] : [];
 	const active = ctx.model;
 	if (active && (active.provider !== primary?.provider || active.id !== primary.id)) chain.push(active);
 	return chain;
 }
+
+export type ChatFailure = "timeout" | "length" | "empty" | "parse_error" | "provider_error" | "aborted" | "no_model";
 
 interface ChatRequest {
 	systemPrompt: string;
@@ -112,6 +115,7 @@ interface ChatRequest {
 	maxTokens: number;
 	timeoutMs: number;
 	signal?: AbortSignal;
+	onFailure?: (error: ChatFailure) => void;
 }
 
 export async function requestChatText(
@@ -119,30 +123,51 @@ export async function requestChatText(
 	model: ChatModel,
 	request: ChatRequest,
 ): Promise<{ text: string; modelId: string; complete: boolean } | null> {
+	const off = model.reasoning ? model.thinkingLevelMap?.off : undefined;
+	const requiresReasoning = model.reasoning === true && off === null;
+	const reasoning = model.thinkingLevelMap?.minimal === null ? "low" as const : "minimal" as const;
+	const maxTokens = requiresReasoning
+		? Math.min(model.maxTokens || Number.MAX_SAFE_INTEGER, Math.max(request.maxTokens + 4096, request.maxTokens * 4))
+		: request.maxTokens;
+	const started = Date.now();
 	try {
 		const result = await withProviderDeadline(request.timeoutMs, [ctx.signal, request.signal], (signal) => ctx.modelRegistry.streamSimple(model, {
 			systemPrompt: request.systemPrompt,
 			messages: [{ role: "user", content: request.userText, timestamp: Date.now() }],
 		}, {
-			maxTokens: request.maxTokens,
+			maxTokens,
+			...(requiresReasoning ? { reasoning } : {}),
 			signal,
 			sessionId: ctx.sessionManager.getSessionId?.(),
 			disableContinuation: true,
 			// Pi currently omits reasoning when off. Some Responses models need an explicit "none".
-			onPayload: model.api === "openai-responses" && model.thinkingLevelMap?.off === "none"
+			onPayload: typeof off === "string" && (model.api === "openai-responses" || model.api === "openai-completions")
 				? (payload) => payload && typeof payload === "object"
-					? { ...payload, reasoning: { effort: "none" } }
+					? model.api === "openai-responses"
+						? { ...payload, reasoning: { effort: off } }
+						: { ...payload, reasoning_effort: off }
 					: payload
 				: undefined,
 		}).result());
-		if (ctx.signal?.aborted || request.signal?.aborted || result.stopReason === "error" || result.stopReason === "aborted") return null;
+		if (ctx.signal?.aborted || request.signal?.aborted || result.stopReason === "aborted") {
+			request.onFailure?.("aborted");
+			return null;
+		}
+		if (result.stopReason === "error") {
+			request.onFailure?.("provider_error");
+			return null;
+		}
 		const text = result.content
 			.filter((block) => block.type === "text")
 			.map((block) => block.text ?? "")
 			.join("")
 			.trim();
+		if (result.stopReason === "length") request.onFailure?.("length");
+		else if (!text) request.onFailure?.("empty");
 		return { text, modelId: responseModelId(model, result), complete: result.stopReason === "stop" };
 	} catch {
+		request.onFailure?.(ctx.signal?.aborted || request.signal?.aborted ? "aborted"
+			: Date.now() - started >= request.timeoutMs ? "timeout" : "provider_error");
 		return null;
 	}
 }

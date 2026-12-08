@@ -92,10 +92,14 @@ function splitShellSegments(command: string): string[] {
 }
 
 /**
- * Leading command words of the first "meaningful" shell segment (skipping `cd`, env assignments,
+ * Leading command words of the highest-impact meaningful shell segment (skipping `cd`, env assignments,
  * `export`, `set -e`, `sleep`, comments), e.g. `cd repo && git push --force origin feat` -> `git push`.
  */
-export function shellVerb(command: string): string | undefined {
+export function shellVerb(command: string, isExternalMutation: (segment: string) => boolean = (segment) =>
+	/\bgit\s+push\b|\bgh\s+(?:pr|issue|release)\s+(?:create|edit|merge|close|comment|review|delete)\b|\b(?:curl|gh\s+api)\b[^\n]*\s(?:-X|--request|--method)\s+(?:POST|PUT|PATCH|DELETE)\b/i.test(segment),
+): string | undefined {
+	let selected: string | undefined;
+	let highest = -1;
 	for (const seg of splitShellSegments(command)) {
 		const tokens = seg.split(/\s+/).filter(Boolean);
 		while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
@@ -105,9 +109,11 @@ export function shellVerb(command: string): string | undefined {
 		// Command + its first subcommand word (flags skipped): `git push`, `gh pr`, `npm install`.
 		// Deliberately coarse so a category covers all arguments of the same subcommand.
 		const sub = tokens.slice(1).find((tok) => !tok.startsWith("-"));
-		return sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
+		const verb = !/^(?:rm|rmdir|unlink|shred)$/i.test(first) && sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
+		const rank = isExternalMutation(seg) ? 4 : DELETE_RE.test(seg) ? 3 : NETWORK_CMD_RE.test(seg) ? 2 : 1;
+		if (rank > highest) { highest = rank; selected = verb; }
 	}
-	return undefined;
+	return selected;
 }
 
 /** File kind used in file-tool categories: well-known build/config basenames, otherwise the extension. */
@@ -146,7 +152,7 @@ export function deriveActionSignature(
 	}
 	if ((toolName === "bash" || toolName === "powershell") && typeof input.command === "string") {
 		const cmd = input.command;
-		const verb = shellVerb(cmd);
+		const verb = shellVerb(cmd, (segment) => helpers.looksLikeExternalMutation(toolName, { ...input, command: segment }));
 		let operation: OperationClass = "execute";
 		let target: TargetClass = "workspace";
 		if (helpers.looksLikeExternalMutation(toolName, input)) operation = "external_mutation";

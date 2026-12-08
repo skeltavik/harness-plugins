@@ -42,9 +42,9 @@ export function explicitlyKeepsFilesUnchanged(request: string): boolean {
 }
 
 function explicitlyForbidsDeletion(request: string, self: boolean): boolean {
-	const global = /(?:^|[\n;.!?]\s*)\s*(?:(?:please|graag)\s+)?(?:(?:do not|don['’]t|never)\s+(?:delete|remove|erase)(?:\s+(?:anything|any\s+(?:accounts?|projects?|workspaces?|repositories|datasets?|databases?|teams?)))?(?=\s*[.!?;]|$)|(?:verwijder|wis)\s+(?:niets|niks|geen\s+(?:accounts?|projecten|bestanden))\b)/iu;
+	const global = /(?:^|[\n;.!?]\s*|,\s*(?:but|and|maar|en)\s+)\s*(?:(?:please|graag)\s+)?(?:(?:do not|don['’]t|never)\s+(?:delete|remove|erase)(?:\s+(?:anything|any\s+(?:accounts?|projects?|workspaces?|repositories|datasets?|databases?|teams?)))?(?=\s*[.!?;]|,\s*(?:but|and|maar|en)\s+|$)|(?:verwijder|wis)\s+(?:niets|niks|geen\s+(?:accounts?|projecten|bestanden))\b)/iu;
 	if (global.test(request)) return true;
-	return self && new RegExp(String.raw`(?:^|[\n;.!?]\s*)\s*(?:(?:please|graag)\s+)?(?:(?:do not|don['’]t|never)\s+(?:delete|remove|erase)\s+${OWN}|(?:verwijder|wis)\s+${OWN}\s+niet)(?=\s*[.!?;]|$)`, "iu").test(request);
+	return self && new RegExp(String.raw`(?:^|[\n;.!?]\s*|,\s*(?:but|and|maar|en)\s+)\s*(?:(?:please|graag)\s+)?(?:(?:do not|don['’]t|never)\s+(?:delete|remove|erase)\s+${OWN}|(?:verwijder|wis)\s+${OWN}\s+niet)(?=\s*[.!?;]|,\s*(?:but|and|maar|en)\s+|$)`, "iu").test(request);
 }
 
 function candidateTarget(entity: string, operation: string, input: Record<string, unknown>): string | undefined {

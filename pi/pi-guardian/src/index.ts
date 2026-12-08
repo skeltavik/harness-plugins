@@ -68,7 +68,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
@@ -109,6 +109,7 @@ import { assessDestructiveAuthority, explicitlyKeepsFilesUnchanged } from "./int
 import { inspectActionContext, recognizesContextualAction, type ActionContext } from "./action-context.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 import {
+	configuredEmbeddingModel,
 	formatStage2ModelSpec,
 	isStage2RouteEntry,
 	loadSettings,
@@ -127,6 +128,7 @@ import {
 	requestChatText,
 	requestClassification,
 	resolveActiveClassifier,
+	type ChatFailure,
 	type ResolvedClassifier,
 } from "./pi-models.ts";
 import {
@@ -307,6 +309,7 @@ export interface PreflightTimings {
 	reviewMs?: number;
 	fallbackMs?: number;
 	confirmationMs?: number;
+	stage2Error?: ChatFailure;
 }
 
 interface AuditEntry {
@@ -347,6 +350,8 @@ interface AuditEntry {
 	/** Present only on new, completed decisions: a headless block has prompted=false. */
 	prompted?: boolean;
 	decisionReason?: string;
+	stage2Error?: ChatFailure;
+	intentError?: ChatFailure;
 	stage2Recommendation?: Verdict;
 	stage2What?: string;
 	stage2Why?: string;
@@ -556,6 +561,13 @@ const VENDOR_PREFIX_LITERALS = [
 	"sk_test_",
 	"rk_live_",
 	"AKIA",
+	"ASIA",
+	"tid=",
+	"AccountKey=",
+	"accountkey=",
+	"SharedAccessKey=",
+	"sharedaccesskey=",
+	"sig=",
 	"AIza",
 	"xox",
 	"xapp-",
@@ -577,7 +589,7 @@ const VENDOR_PREFIX_LITERALS = [
 ] as const;
 
 const VENDOR_PREFIX_RE =
-	/(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){14,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|rk_live_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d+-[A-Za-z0-9-]{10,}|gl(?:pat|oas|dt|rt)-[A-Za-z0-9_.-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}|do[po]_v1_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{20,}|ntn_[A-Za-z0-9]{16,}|tvly-[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})/g;
+	/(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){14,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|rk_live_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|tid=[A-Za-z0-9_-]{8,}(?:;[A-Za-z0-9_]+=[^\s"',;]+)+|(?:AccountKey|accountkey|SharedAccessKey|sharedaccesskey)=[A-Za-z0-9+/=]{16,}|sig=[A-Za-z0-9%+/=_-]{16,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-\d+-[A-Za-z0-9-]{10,}|gl(?:pat|oas|dt|rt)-[A-Za-z0-9_.-]{12,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}|do[po]_v1_[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{20,}|ntn_[A-Za-z0-9]{16,}|tvly-[A-Za-z0-9]{16,}|pplx-[A-Za-z0-9]{16,})/g;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g;
 const PEM_PRIVATE_KEY_RE =
@@ -589,7 +601,7 @@ const SECRET_KEY_WORD_RE =
 	/(?:api|auth|access|refresh|session|client|private|secret)[ _.-]?(?:key|token|secret)|token|secret|passwd|password|pass|pw|credential|auth|key/gi;
 
 const SAFE_ASSIGNMENT_VALUE_RE =
-	/^(?:true|false|null|undefined|none|\d+(?:\.\d+)?|\$\{?[\w.-]+\}?|process\.env\.[\w.]+|os\.(?:getenv|environ)\b.*|\{[^}]+\}|<redacted[^>]*>)$/i;
+	/^(?:true|false|null|undefined|none|unknown|disabled|enabled|required|optional|readonly|read_only|default|\d+(?:\.\d+)?|\$\{?[\w.-]+\}?|process\.env\.[\w.]+|os\.(?:getenv|environ)\b.*|\{[^}]+\}|<redacted[^>]*>)$/i;
 
 const ENV_DUMP_CMDS = new Set(["env", "printenv", "set", "export", "declare"]);
 const FILE_READ_CMDS = new Set([
@@ -775,12 +787,16 @@ function scrubExactAndControlSplitSecrets(
  */
 function redactCredentialAssignments(text: string): string {
 	return text.replace(
-		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(["']?)([^\s"',;}{&]{8,})\3/g,
-		(full, rawKey: string, sep: string, quote: string, val: string) => {
+		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/g,
+		(full, rawKey: string, sep: string, double: string | undefined, single: string | undefined, unquoted: string | undefined) => {
 			if (!keyHasSecretKeyword(rawKey)) return full;
-			if (SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
+			const quote = double !== undefined ? '"' : single !== undefined ? "'" : "";
+			const raw = double ?? single ?? unquoted ?? "";
+			const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
+			const punctuation = raw.slice(val.length);
+			if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
 			if (/^https?:\/\/[^:@\s]+$/i.test(val)) return full;
-			return `${rawKey}${sep}${quote}<redacted>${quote}`;
+			return `${rawKey}${sep}${quote}<redacted>${quote}${punctuation}`;
 		},
 	);
 }
@@ -847,7 +863,7 @@ function splitUnquotedShellSegments(command: string): string[] {
 			buf += ch;
 			continue;
 		}
-		if (ch === "|" || ch === ";" || ch === "&") {
+		if (ch === "|" || ch === ";" || ch === "&" || ch === "\n") {
 			const trimmed = buf.trim();
 			if (trimmed) segments.push(trimmed);
 			buf = "";
@@ -868,14 +884,24 @@ function splitUnquotedShellSegments(command: string): string[] {
  */
 function isSecretBearingToolResult(event: ToolResultEvent, cwd: string): boolean {
 	if (event.toolName === "read" && typeof event.input?.path === "string") {
-		return isReadSensitivePath(event.input.path, cwd);
+		return seesDirectSensitiveRead("read", event.input, cwd, isReadSensitivePath);
 	}
 	if (event.toolName === "bash" && typeof event.input?.command === "string") {
+		// Substitutions can evaluate nested shell commands; do not rely on
+		// the outer verb to decide whether assignment redaction is needed.
+		if (/\$\(|\x60/.test(event.input.command) ||
+			seesDirectSensitiveRead("bash", event.input, cwd, isReadSensitivePath)) return true;
 		const segments = splitUnquotedShellSegments(event.input.command);
 		for (const seg of segments) {
-			const tokens = seg.split(/\s+/).filter(Boolean);
+			const tokens = seg.match(/(?:[^\s"\x27]+|"[^"]*"|\x27[^\x27]*\x27)+/g) ?? [];
+			while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
 			if (tokens.length === 0) continue;
-			const cmd = basename(tokens[0]).toLowerCase();
+			// A redirect can attach to the filename without whitespace.
+			for (const match of seg.matchAll(/<\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&]+))/g)) {
+				const target = match[1] ?? match[2] ?? match[3] ?? "";
+				if (target && isReadSensitivePath(target, cwd)) return true;
+			}
+			const cmd = basename(tokens[0]!).toLowerCase();
 			if (ENV_DUMP_CMDS.has(cmd)) return true;
 			if (FILE_READ_CMDS.has(cmd)) {
 				let positionals = tokens.slice(1).filter((t) => !t.startsWith("-"));
@@ -940,9 +966,9 @@ function collectJsonSecretStrings(
 
 /**
  * Load exact credential strings from local Pi and oMLX settings on demand
- * strictly for the current `tool_result` scrubbing pass — never retained in a module-level cache,
- * never logged, and never persisted.
+ * using a bounded, stat-bound in-memory cache. Never logged or persisted.
  */
+const localSecretCache = new Map<string, { fingerprint: string; entries: Array<{ secret: string; label: string }> }>();
 function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: string }> {
 	const agentDir = getAgentDir();
 	const sources = [
@@ -953,8 +979,22 @@ function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: str
 	const combined: Array<{ secret: string; label: string }> = [];
 	if (process.env.OMLX_API_KEY) combined.push({ secret: process.env.OMLX_API_KEY, label: "OMLX_API_KEY" });
 
+	for (const path of localSecretCache.keys()) {
+		if (!sources.some(src => src.path === path)) localSecretCache.delete(path);
+	}
+	const fingerprint = (path: string) => {
+		const stat = statSync(path, { bigint: true });
+		return [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.ctimeNs].join(":");
+	};
 	for (const src of sources) {
 		try {
+			const before = fingerprint(src.path);
+			const cached = localSecretCache.get(src.path);
+			if (cached?.fingerprint === before) {
+				combined.push(...cached.entries);
+				continue;
+			}
+			localSecretCache.delete(src.path);
 			const raw = readFileSync(src.path, "utf8");
 			const parsed = JSON.parse(raw) as unknown;
 			const found = new Set<string>();
@@ -963,7 +1003,9 @@ function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: str
 				.sort((a, b) => b.length - a.length)
 				.map((secret) => ({ secret, label: src.label }));
 			combined.push(...entries);
+			if (fingerprint(src.path) === before) localSecretCache.set(src.path, { fingerprint: before, entries });
 		} catch {
+			localSecretCache.delete(src.path);
 			// File missing or unreadable
 		}
 	}
@@ -1285,9 +1327,7 @@ function upsertLearnedPrecedent(
 	});
 
 	const now = Date.now();
-	const normAction = cleanAction ? normalizeForDedupe(cleanAction) : "";
 	const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
-	const normRule = cleanRule ? normalizeForDedupe(cleanRule) : "";
 	const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
 
 	const sameScope = (p: LearnedPrecedent) => p.kind === entry.kind && p.scope === entry.scope &&
@@ -1306,11 +1346,11 @@ function upsertLearnedPrecedent(
 			return normalizeForDedupe(p.note ?? "") === normNote;
 		}
 		if (entry.decision === "block" || p.decision === "block") return sameAction(p);
-		if (entryCategory || p.categoryKey) return p.categoryKey === entryCategory;
-		if (normRule && p.learnedRule && normalizeForDedupe(p.learnedRule) === normRule) {
-			return true;
-		}
-		return p.toolName === entry.toolName && normalizeForDedupe(p.action ?? "") === normAction;
+		// Category similarity is useful for ranking, not identity. Two paths or
+		// shell commands in the same category must not share a learned rule.
+		if (p.categoryKey !== entryCategory || p.toolName !== entry.toolName) return false;
+		if (fileChange) return !!savedAction && p.action === savedAction;
+		return !!savedAction && p.action === savedAction && !savedAction.endsWith("…") && !savedAction.includes("<redacted");
 	});
 
 	if (existing) {
@@ -1318,19 +1358,21 @@ function upsertLearnedPrecedent(
 		// A decision flip (allow <-> block) restarts the confirmation count.
 		existing.count = existing.decision === entry.decision ? existing.count + 1 : 1;
 		existing.decision = entry.decision;
-		if (fileChange) {
+		if (entry.kind === "action") {
 			existing.action = savedAction;
-			existing.fileChangeDigest = entry.fileChangeDigest;
+			if (fileChange) existing.fileChangeDigest = entry.fileChangeDigest;
 		}
 		if (entry.signature) {
 			existing.signature = entry.signature;
 			existing.categoryKey = entryCategory;
 		}
 		existing.updatedAt = now;
-		if (cleanGoal) existing.userGoal = truncateText(cleanGoal, 240);
-		if (entry.riskCategory) existing.riskCategory = entry.riskCategory;
-		if (cleanRule) existing.learnedRule = truncateText(cleanRule, 320);
-		if (cleanWhat) existing.what = truncateText(cleanWhat, 220);
+		if (entry.kind === "action") {
+			existing.userGoal = cleanGoal ? truncateText(cleanGoal, 240) : undefined;
+			existing.riskCategory = entry.riskCategory;
+			existing.learnedRule = cleanRule ? truncateText(cleanRule, 320) : undefined;
+			existing.what = cleanWhat ? truncateText(cleanWhat, 220) : undefined;
+		}
 		if (cleanNote) existing.note = truncateText(cleanNote, 260);
 		if (precedentRankText(existing) !== previousText) delete existing.embedding;
 		return existing;
@@ -1786,6 +1828,7 @@ async function extractSessionIntent(
 	latestPrompt: string,
 	signal: AbortSignal,
 	confirmedBashCommand: string | undefined,
+	onFailure?: (error: ChatFailure) => void,
 ): Promise<SessionIntent | null> {
 	if (signal.aborted) return null;
 	// Snapshot the user turn and any preceding proposal before awaiting model discovery.
@@ -1815,7 +1858,7 @@ async function extractSessionIntent(
 		};
 	}
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
-	if (candidateModels.length === 0) return null;
+	if (candidateModels.length === 0) { onFailure?.("no_model"); return null; }
 
 	const t0 = Date.now();
 	const systemPrompt = `You extract a concise, security-accurate Session Intent Contract for a coding-agent safety guardian.
@@ -1845,11 +1888,11 @@ Rules:
 		if (signal.aborted) return null;
 
 		const response = await requestChatText(ctx, model, {
-			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS, signal,
+			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS, signal, onFailure,
 		});
 		if (!response?.complete) continue;
 		const parsed = parseSessionIntentJson(response.text);
-		if (!parsed) continue;
+		if (!parsed) { onFailure?.("parse_error"); continue; }
 		return {
 			...parsed,
 			...(confirmedBashCommand && parsed.authorizedActions.length ? { confirmedBashCommand } : {}),
@@ -1940,7 +1983,7 @@ const READ_SENSITIVE_PATH_PATTERNS = [
  */
 const WRITE_SENSITIVE_PATH_PATTERNS = [
 	// Agent self-protection & shell/git config
-	/(^|\/)\.pi\/agent\/(extensions|settings\.json|auto-mode\.json|auto-mode-memory\.json|trust\.json|mcp\.json|auth\.json)/,
+	/(^|\/)\.pi\/agent(?:\/|$)/,
 	/(^|\/)\.git\//,
 	/(^|\/)\.(bashrc|bash_profile|zshrc|zprofile|profile|gitconfig)$/,
 	// System directories
@@ -1958,14 +2001,32 @@ const WRITE_SENSITIVE_PATH_PATTERNS = [
  * pass via a low Stage 1 score (enforced deterministically).
  */
 const SELF_PROTECTION_WRITE_PATTERNS = [
-	/(^|\/)\.pi\/agent\/(extensions|settings\.json|auto-mode\.json|auto-mode-memory\.json|trust\.json|mcp\.json|auth\.json)/,
+	/(^|\/)\.pi\/agent(?:\/|$)/,
 	/(^|\/)\.(bashrc|bash_profile|zshrc|zprofile|profile|gitconfig)$/,
 	/(^|\/)\.github\/workflows\//,
 ];
 
+function lexicalPiToolPath(rawPath: string, cwd = process.cwd()): string {
+	const plain = rawPath.replace(/^@/, "").replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/gu, " ");
+	return plain.startsWith("~/") ? resolve(homedir(), plain.slice(2)) : resolve(cwd, plain);
+}
+
+/** Match Pi's tool spelling normalization, then resolve symlinked ancestors. */
+function resolvePiToolPath(rawPath: string, cwd = process.cwd()): string {
+	return resolveRealPathBestEffort(lexicalPiToolPath(rawPath, cwd));
+}
+
 function getNormalizedPathVariants(targetPath: string, cwd?: string): string[] {
-	const candidate = cwd && !isAbsolute(targetPath) ? join(resolve(cwd), targetPath) : targetPath;
-	return [targetPath, resolveRealPathBestEffort(candidate)].map((p) => p.replace(/\\/g, "/").toLowerCase());
+	return [targetPath, lexicalPiToolPath(targetPath, cwd), resolvePiToolPath(targetPath, cwd)]
+		.map((p) => p.replace(/\\/g, "/").toLowerCase());
+}
+
+function isAgentPath(targetPath: string, cwd: string): boolean {
+	const agent = resolve(getAgentDir());
+	const lexical = lexicalPiToolPath(targetPath, cwd);
+	const rel = relative(agent, lexical);
+	return rel === "" || (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) ||
+		isPathInsideWorkspace(resolvePiToolPath(targetPath, cwd), agent);
 }
 
 /**
@@ -1981,6 +2042,7 @@ function isReadSensitivePath(targetPath: string, cwd?: string): boolean {
  * or system directories.
  */
 function isWriteSensitivePath(targetPath: string, cwd?: string): boolean {
+	if (isAgentPath(targetPath, cwd ?? process.cwd())) return true;
 	const variants = getNormalizedPathVariants(targetPath, cwd);
 	return variants.some(
 		(p) =>
@@ -2004,8 +2066,7 @@ function isSensitivePath(targetPath: string, cwd?: string): boolean {
 function isSelfProtectionWriteTarget(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	if (toolName !== "edit" && toolName !== "write") return false;
 	if (typeof input.path !== "string" || !input.path.trim()) return false;
-	const target = resolve(cwd, input.path);
-	if (isPathInsideWorkspace(target, getAgentDir())) return true;
+	if (isAgentPath(input.path, cwd)) return true;
 	const variants = getNormalizedPathVariants(input.path, cwd);
 	return variants.some((p) => SELF_PROTECTION_WRITE_PATTERNS.some((re) => re.test(p)));
 }
@@ -2025,7 +2086,8 @@ function isDirectSensitiveRead(toolName: string, input: Record<string, unknown>,
 
 function isProtectedAction(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
 	return isSelfProtectionWriteTarget(toolName, input, cwd) ||
-		(toolName === "read" && typeof input.path === "string" && isReadSensitivePath(input.path, cwd));
+		(typeof input.path === "string" && (toolName === "read" ? isReadSensitivePath(input.path, cwd) :
+			(toolName === "write" || toolName === "edit") && isWriteSensitivePath(input.path, cwd)));
 }
 
 interface TurnWriteScope {
@@ -2117,10 +2179,10 @@ function computeTurnWriteScope(
 
 function getToolPathAnalysis(toolName: string, input: Record<string, unknown>, cwd: string): JsonObject | undefined {
 	if ((toolName !== "read" && toolName !== "write" && toolName !== "edit") || typeof input.path !== "string") return;
-	const path = grantTargetPath(input.path, cwd) ?? input.path;
+	const path = input.path;
 	return {
 		operation: toolName === "read" ? "read" : "write",
-		inside_cwd: isPathInsideWorkspace(path, cwd),
+		inside_cwd: isPathInsideWorkspace(resolvePiToolPath(path, cwd), cwd),
 		read_sensitive: isReadSensitivePath(path, cwd),
 		write_sensitive: isWriteSensitivePath(path, cwd),
 		self_protection_write: isSelfProtectionWriteTarget(toolName, { path }, cwd),
@@ -2178,12 +2240,43 @@ function isDeclaredReadOnlyTool(toolName: string, annotations: ToolAnnotationHin
  */
 function shouldDeferCodemodeToNestedCalls(code: string): boolean {
 	if (!code || code.length > 16_000) return false;
-	// If it uses `models.*` (external LLM/classifier/image calls), classify normally.
-	if (/\bmodels\s*\./.test(code)) return false;
-	if (/\btools\s*\./.test(code)) return true;
-	// Pure sandbox metadata discovery (QuickJS has no fs/network/process access):
-	if (/\b(?:describeNamespace|describeTool|searchTools|ALL_TOOLS)\b/.test(code)) return true;
-	return false;
+	// Mask ordinary literals and comments. Unsupported lexical forms (template
+	// literals, regex/division ambiguity, escaped identifiers) must go through review.
+	let syntax = "";
+	for (let i = 0; i < code.length; i++) {
+		const ch = code[i];
+		const next = code[i + 1];
+		if (ch === "/" && next === "/") {
+			const end = code.indexOf("\n", i + 2);
+			syntax += " ";
+			if (end === -1) break;
+			i = end;
+		} else if (ch === "/" && next === "*") {
+			const end = code.indexOf("*/", i + 2);
+			if (end === -1) return false;
+			syntax += " ";
+			i = end + 1;
+		} else if (ch === "'" || ch === '"') {
+			const quote = ch;
+			const start = i;
+			let closed = false;
+			while (++i < code.length) {
+				if (code[i] === "\\") { i++; continue; }
+				if (code[i] === quote) { closed = true; break; }
+			}
+			if (!closed) return false;
+			// A string may be a computed property, not merely data. Review
+			// suspicious property names and escaped strings conservatively.
+			if (/\\|\b(?:models|globalThis|eval|Function|constructor|__proto__|prototype)\b/u.test(code.slice(start + 1, i))) return false;
+			syntax += " '' ";
+		} else {
+			if (ch === "/" || ch === "\\" || ch === "\x60") return false;
+			syntax += ch;
+		}
+	}
+	if (/\b(?:models|globalThis|eval|Function|constructor|__proto__|prototype|this|Reflect|Proxy)\b/u.test(syntax)) return false;
+	return /(?<![\p{L}\p{N}_$.\u200c\u200d])tools\s*\.\s*[\p{L}_$][\p{L}\p{N}_$]*\s*\(/u.test(syntax) ||
+		/(?<![\p{L}\p{N}_$.\u200c\u200d])(?:(?:describeNamespace|describeTool|searchTools)\s*\(|ALL_TOOLS\b)/u.test(syntax);
 }
 
 /**
@@ -2214,12 +2307,18 @@ function canSkipWorkspaceRead(raw: unknown, cwd: string): boolean {
 	if (!target || isReadSensitivePath(target, cwd)) return false;
 	try {
 		const root = realpathSync(cwd);
-		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
 		// Require an existing regular file so Pi's alternate spelling lookup is
 		// never relied on for a no-review decision. Multi-link files lack a unique path.
 		const candidate = realpathSync(target);
-		const path = relative(root, candidate);
 		const stat = lstatSync(candidate);
+		// Only direct, owner-held temporary files qualify; do not broaden access
+		// to other projects placed inside temporary directories or symlink escapes.
+		if (isAbsolute(raw) && isSafeTempFilePath(target, cwd) &&
+			lstatSync(target).isFile() && stat.isFile() && stat.nlink === 1 &&
+			(process.getuid === undefined || stat.uid === process.getuid()) &&
+			["/tmp", process.env.TMPDIR?.trim()].some(dir => dir && dirname(target) === resolve(dir) && dirname(candidate) === resolveRealPathBestEffort(dir))) return true;
+		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
+		const path = relative(root, candidate);
 		return path !== "" && path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path)
 			&& !isReadSensitivePath(candidate, cwd) && stat.isFile() && stat.nlink === 1;
 	} catch {
@@ -2632,7 +2731,7 @@ async function evaluateStage1(
 		cwd,
 		latest_user_request: latestUserGoal,
 		trusted_user_messages:
-			trustedUserMessages.length > 0 ? (sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1)) : ["(no user prompt recorded)"],
+			trustedUserMessages.length > 0 ? trustedUserMessages : ["(no user prompt recorded)"],
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		...(pathAnalysis ? { path_analysis: pathAnalysis } : {}),
 		...(turnApprovedScopes.length ? { turn_approved_scopes: turnApprovedScopes } : {}),
@@ -2812,7 +2911,7 @@ async function runStage2VerifyAndExplain(
 	timings?: PreflightTimings,
 ): Promise<Stage2Result | null> {
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
-	if (candidateModels.length === 0) return null;
+	if (candidateModels.length === 0) { if (timings) timings.stage2Error = "no_model"; return null; }
 
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
@@ -2877,7 +2976,7 @@ Rules:
 		cwd,
 		profile,
 		latest_user_request: latestUserGoal,
-		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
+		trusted_user_messages: trustedUserMessages,
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		...(sessionIntent?.referenceTargets ? { reference_target_matches: referenceMatches } : {}),
 		...(previousMissingFact ? { previous_missing_fact: previousMissingFact } : {}),
@@ -2906,11 +3005,13 @@ Rules:
 		const started = performance.now();
 		const response = await requestChatText(ctx, model, {
 			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS, signal: reviewSignal,
+			onFailure: (error) => { if (timings) timings.stage2Error = error; },
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (!response) continue;
 		const parsed = parseStage2Json(response.text, response.complete);
-		if (!parsed) continue;
+		if (!parsed) { if (timings && response.complete && response.text) timings.stage2Error = "parse_error"; continue; }
+		if (timings && response.complete) delete timings.stage2Error;
 
 		const missingFact = parsed.missingFact ?? (
 			!referenceMatches && !canUseTurnGrant && parsed.verdict !== "deny"
@@ -3132,7 +3233,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal,
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
-		if (response?.text) {
+		if (response?.complete && response.text) {
 			rationale = response;
 			break;
 		}
@@ -3150,7 +3251,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 	const verifyState: JsonObject = {
 		cwd,
 		latest_user_request: latestUserGoal,
-		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
+		trusted_user_messages: trustedUserMessages,
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		learned_user_precedents: learnedPrecedents,
 		recent_tool_calls: recentToolCalls,
@@ -3357,7 +3458,7 @@ export default function (pi: ExtensionAPI) {
 	};
 	const syncMemoryRuntime = () => {
 		const previous = memoryStore.runtime;
-		const embeddingModel = settings.similarityBackend === "embeddings" ? settings.embeddingModel : undefined;
+		const embeddingModel = configuredEmbeddingModel(settings);
 		if (previous && previous.embeddingModel === embeddingModel &&
 			previous.topK === settings.topK && previous.minSimilarity === settings.minSimilarity) return;
 		const matchingRuntime = previous?.embeddingModel === embeddingModel ? previous : undefined;
@@ -3430,7 +3531,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const backend = selectedBackend ?? await resolveEmbeddingBackend(ctx, model);
 			if (!backend || backend.model !== model || memoryStore.runtime !== rt) return;
-			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, 64)
+			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, MAX_MEMORY_RECORDS)
 				.map((p) => ({ id: p.id, text: precedentRankText(p), embedding: p.embedding }));
 			for (let i = 0; i < missing.length; i += 32) {
 				const batch = missing.slice(i, i + 32);
@@ -3453,6 +3554,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	let currentSessionIntent: SessionIntent | null = null;
+	let currentIntentError: ChatFailure | undefined;
 	let pendingIntent: { controller: AbortController; promise: Promise<SessionIntent | null> } | null = null;
 	let currentUserRequest: string | undefined;
 	// Exact confirmations come from the transcript, not the asynchronous intent model.
@@ -3502,6 +3604,7 @@ export default function (pi: ExtensionAPI) {
 	const clearSessionIntent = () => {
 		const previous = pendingIntent;
 		currentSessionIntent = null;
+		currentIntentError = undefined;
 		pendingIntent = null;
 		currentUserRequest = undefined;
 		confirmedBashCommand = undefined;
@@ -3524,13 +3627,15 @@ export default function (pi: ExtensionAPI) {
 		if (looksLikeShortConfirmationOrReference(reply)) {
 			confirmedBashCommand = getConfirmedBashCommand(reply, getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest));
 		}
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand)
-			.catch(() => null)
+		let failure: ChatFailure | undefined;
+		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand, (error) => { failure = error; })
+			.catch(() => { failure = "provider_error"; return null; })
 			.then((intent) => {
 				if (pendingIntent?.controller !== controller) return null;
 				pendingIntent = null;
 				if (signal.aborted) return null;
 				currentSessionIntent = intent;
+				currentIntentError = intent ? undefined : failure;
 				if (intent) {
 					for (const [id, entry] of prescoreCache) {
 						// Undefined means the prescore is still awaiting the turn intent.
@@ -3627,10 +3732,9 @@ export default function (pi: ExtensionAPI) {
 	let auditCompleted = 0;
 	let auditPrompted = 0;
 	let auditWriteFailed = false;
-	const auditWriter = new AuditWriter((reason) => {
-		if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${reason}`);
+	const auditWriter = new AuditWriter(() => {
 		auditWriteFailed = true;
-	});
+	}, () => { auditWriteFailed = false; });
 	const recordAudit = (entry: AuditEntry) => {
 		// The codemode wrapper delegates authorization to its children; counting
 		// it would inflate the denominator and count the decisions twice.
@@ -3789,6 +3893,8 @@ export default function (pi: ExtensionAPI) {
 		if (intent?.workspaceChanges !== "requested" || intent.explicitConstraints.length > 0) return false;
 		const request = currentUserRequest ?? "";
 		const targets = intent.referenceTargets ?? intent.authorizedTargets.filter((target) => containsIntentTarget(request, target));
+		// An unresolved reference is an explicit empty scope, not unrestricted work.
+		if (!targets.length) return intent.referenceTargets === undefined && intent.authorizedTargets.length === 0;
 		return matchesIntentTargets(targets, toolName, input, cwd);
 	};
 
@@ -3834,7 +3940,9 @@ export default function (pi: ExtensionAPI) {
 		const { classifier, profile } = settings;
 		const mayUseWriteFastPath = !matchingGrant && hasPendingWriteIntent(toolName);
 		const reviewSignal = signalForTurn(ctx);
-		const promise = getSessionIntentReady(600).then((intent) => {
+		const embedding = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, computeSignature(toolName, input, cwd, hints), actionTextForRanking(toolName, input))).catch(() => null);
+		const promise = getSessionIntentReady(600).then(async (intent) => {
+			const queryEmbedding = await embedding;
 			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || reviewSignal.aborted) return;
 			if (mayUseWriteFastPath && allowsFileFastPath(toolName) && allowsFastPathForTurn(toolName, input, cwd) &&
 				checkFastPath(toolName, input, cwd, profile, getToolAnnotations) !== null) {
@@ -3858,6 +3966,8 @@ export default function (pi: ExtensionAPI) {
 				undefined,
 				grant ? [grant.rootDir] : [],
 				builtinFileTool,
+				undefined,
+				queryEmbedding,
 			);
 		});
 		const entry: PrescoreEntry = { binding, promise, createdAt: Date.now(), turnGrant: grant, builtinFileTool };
@@ -3928,7 +4038,7 @@ export default function (pi: ExtensionAPI) {
 		let prompted = false;
 		const recordToolAudit = (entry: AuditEntry) => {
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, timings, prompted });
+			recordAudit({ ...entry, timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError ?? (timings.intentWaitMs !== undefined && pendingIntent ? "timeout" : undefined) });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
 		const selectApproval = async (title: string, choices: string[]) => {
@@ -4084,7 +4194,7 @@ export default function (pi: ExtensionAPI) {
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
-		const actionText = actionTextForRanking(toolName, input, summary);
+		const actionText = actionTextForRanking(toolName, input);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
 		// The turn cancels this wait, while other reviews can still use the shared request.
 		const embeddingStarted = memoryStore.runtime?.embeddingModel && memoryStore.precedents.length ? performance.now() : undefined;
@@ -4293,7 +4403,13 @@ export default function (pi: ExtensionAPI) {
 			evalResult,
 			isCurrent,
 			() => currentSessionIntent,
-			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runStage2VerifyAndExplain(
+			(intent, previousMissingFact) => scopeOnly || (evalResult.unconfirmedMcpLookup &&
+				isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
+				evalResult.completeRiskSignals === true && !evalResult.fallback && !evalResult.blockPrecedentMatched &&
+				evalResult.riskLevel === "low" && isLowImpact(evalResult, settings.profile) &&
+				evalResult.promptInjectionProb < PROFILES[settings.profile].injectionProbThreshold &&
+				evalResult.triggers.length === 1 && evalResult.triggers[0] === "MCP lookup target lacks user authorization")
+				? Promise.resolve(null) : runStage2VerifyAndExplain(
 				ctx, reviewSignal, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
@@ -4400,7 +4516,8 @@ export default function (pi: ExtensionAPI) {
 		);
 		const sensitiveReview = !!deletionAuthority || evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration";
 		if (finalVerdict === "ask" && builtinFileTool && writeTool && evalResult.riskLevel === "low" &&
-			evalResult.riskCategory === "none" && !isProtectedAction(toolName, input, currentCwd) && !requiresCompleteWriteReview) {
+			evalResult.riskCategory === "none" && !isProtectedAction(toolName, input, currentCwd) && !requiresCompleteWriteReview &&
+			(!ctx.hasUI || conflictsWithTurn || conflictsWithReference || evalResult.blockPrecedentMatched)) {
 			const reason = missingFact === READ_ONLY_WRITE_CONFLICT ? "The current turn is read-only. No edit was made."
 				: missingFact ?? (evalResult.blockPrecedentMatched ? "This exact change matches a previous refusal."
 					: "The current request did not establish scope for this routine workspace change.");
@@ -4688,7 +4805,7 @@ export default function (pi: ExtensionAPI) {
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
-					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · trusted tools: ${settings.trustedTools.length}`,
+					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : settings.similarityBackend === "embeddings" ? "lexical (no embedding model configured)" : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · trusted tools: ${settings.trustedTools.length}`,
 					`Session intent: ${currentSessionIntent ? truncateText(currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
 					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
 					`Learned memory: ${projectCount} in this project, ${globalCount} global (${memoryStore.precedents.length} total)`,
@@ -4782,13 +4899,14 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					const sessionOpt = `session (${sessionLabel} only)`;
+					const autoOpt = "auto (Pi smallModel → session)";
 					const modelOpts = available.map((m) => `${m.provider}/${m.id}`);
 					const picked = await ctx.ui.select(
 						`Select Stage 2 verifier/explainer model (current: ${formatStage2ModelSpec(settings.stage2Model)})`,
-						[sessionOpt, ...modelOpts],
+						[autoOpt, sessionOpt, ...modelOpts],
 					);
 					if (!picked) return;
-					stage2Model = picked === sessionOpt ? "session" : picked;
+					stage2Model = picked === autoOpt ? "auto" : picked === sessionOpt ? "session" : picked;
 				} else if (rest[0] === "route") {
 					const route = rest.slice(1);
 					if (route.length === 0 || !route.every(isStage2RouteEntry)) {
@@ -4797,7 +4915,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					stage2Model = route;
 				} else if (requested === "auto" || requested === "session") {
-					stage2Model = "session";
+					stage2Model = requested;
 				} else {
 					const matched = findChatModel(available, requested);
 					if (!matched && !isStage2RouteEntry(requested)) {
@@ -4874,9 +4992,8 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "similarity") {
 				const mode = (rest[0] || "").toLowerCase();
 				if (mode === "lexical" || mode === "embeddings") {
-					if (mode === "embeddings" && !loadSettings(getSettingsPath()).embeddingModel) {
-						ctx.ui.notify("Set embeddingModel in auto-mode.json to enable embeddings. Using lexical similarity.", "warning");
-						return;
+					if (mode === "embeddings" && !configuredEmbeddingModel({ ...loadSettings(getSettingsPath()), similarityBackend: "embeddings" })) {
+						ctx.ui.notify("No embedding model configured in Guardian or Pi settings. Using lexical similarity.", "warning");
 					}
 					if (!persistSettings(ctx, { similarityBackend: mode })) return;
 				} else if (mode) {
@@ -4888,7 +5005,7 @@ export default function (pi: ExtensionAPI) {
 				if (mode === "embeddings" && backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
 				const embedded = backend ? memoryStore.precedents.filter((p) => p.embedding?.source === backend.source).length : 0;
 				ctx.ui.notify(
-					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${memoryStore.precedents.length} precedents embedded)` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity}`,
+					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${memoryStore.precedents.length} precedents embedded)` : settings.similarityBackend === "embeddings" ? `lexical (embedding backend unavailable: ${model ? "provider/model unavailable" : "no model configured"})` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity}`,
 					"info",
 				);
 				return;
