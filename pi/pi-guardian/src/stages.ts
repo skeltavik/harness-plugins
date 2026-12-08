@@ -3,7 +3,7 @@ import type { ClassifierAnswer, ClassifierApi, ClassifierModel, ClassifierQuesti
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ActionContext } from "./action-context.ts";
 import { type Stage2ModelSpec } from "./settings.ts";
-import { pickStage2Models, requestChatText, requestClassification, resolveActiveClassifier, type ResolvedClassifier } from "./pi-models.ts";
+import { pickStage2Models, requestChatText, requestClassification, resolveActiveClassifier, type ChatFailure, type ResolvedClassifier } from "./pi-models.ts";
 import { deriveGuardianVerdict, deriveStage3Verdict, isLowImpact, needsMcpLookupConfirmation, PROFILES, type GroundingStrength, type NormalizedAnswers, type ProfileName, type RiskCategory, type RiskLevel, type Stage3VerificationAnswers, type TaskRelation, type UserAuthorization, type Verdict } from "./policy.ts";
 import { REQUEST_TIMEOUT_MS, STAGE2_TIMEOUT_MS, STAGE3_REASON_TIMEOUT_MS, UNRESOLVED_INTENT_TARGET, READ_ONLY_WRITE_CONFLICT, truncateText } from "./shared.ts";
 import { type DecisionEvaluation, type Stage2Result, type Stage3Result, type PreflightTimings, type ToolAnnotationHints } from "./types.ts";
@@ -395,9 +395,10 @@ export async function runStage2VerifyAndExplain(
 	timings?: PreflightTimings,
 	verifiedMcpLookup = false,
 	workflowContext?: JsonObject,
+	onFailure?: (reason: ChatFailure) => void,
 ): Promise<Stage2Result | null> {
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
-	if (candidateModels.length === 0) { if (timings) timings.stage2Error = "no_model"; return null; }
+	if (candidateModels.length === 0) { if (timings) timings.stage2Error = "no_model"; onFailure?.("no_model"); return null; }
 
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
@@ -493,17 +494,17 @@ Rules:
 	}));
 
 	for (const [index, model] of candidateModels.entries()) {
-		if (reviewSignal?.aborted) return null;
+		if (reviewSignal?.aborted) { onFailure?.("aborted"); return null; }
 
 		const started = performance.now();
 		const response = await requestChatText(ctx, model, {
 			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS, signal: reviewSignal,
-			onFailure: (error) => { if (timings) timings.stage2Error = error; },
+			onFailure: (error) => { if (timings) timings.stage2Error = error; onFailure?.(error); },
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (!response) continue;
 		const parsed = parseStage2Json(response.text, response.complete);
-		if (!parsed) { if (timings && response.complete && response.text) timings.stage2Error = "parse_error"; continue; }
+		if (!parsed) { if (response.complete && response.text) { if (timings) timings.stage2Error = "parse_error"; onFailure?.("parse_error"); } continue; }
 		if (timings && response.complete) delete timings.stage2Error;
 
 		const missingFact = parsed.missingFact ?? (
@@ -693,6 +694,7 @@ export async function runStage3ReasonAndVerify(
 	queryEmbedding?: QueryEmbedding | null,
 	timings?: PreflightTimings,
 	workflowContext?: JsonObject,
+	onFailure?: (reason: ChatFailure) => void,
 ): Promise<Stage3Result | null> {
 	// Prefer the active session model (so the acting model explains itself), falling back to fast Stage 2 model
 	// if the active reasoning model times out or errors.
@@ -701,7 +703,7 @@ export async function runStage3ReasonAndVerify(
 		...(ctx.model ? [ctx.model] : []),
 		...stage2Fallbacks.filter((m) => !ctx.model || m.provider !== ctx.model.provider || m.id !== ctx.model.id),
 	];
-	if (reasonCandidates.length === 0) return null;
+	if (reasonCandidates.length === 0) { onFailure?.("no_model"); return null; }
 
 	const t0 = Date.now();
 	const cwd = ctx.cwd || process.cwd();
@@ -724,10 +726,10 @@ Do not claim user approval that was not explicitly given. ${TASK_CONTEXT_GUIDANC
 
 	let rationale: Awaited<ReturnType<typeof requestChatText>> = null;
 	for (const [index, candidateModel] of reasonCandidates.entries()) {
-		if (reviewSignal.aborted) return null;
+		if (reviewSignal.aborted) { onFailure?.("aborted"); return null; }
 		const started = performance.now();
 		const response = await requestChatText(ctx, candidateModel, {
-			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal,
+			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal, onFailure,
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (response?.complete && response.text) {
@@ -768,8 +770,9 @@ Do not claim user approval that was not explicitly given. ${TASK_CONTEXT_GUIDANC
 
 	try {
 		const classifier = await resolveActiveClassifier(ctx, stage1.classifierSpec, signal);
-		if (reviewSignal.aborted) return null;
+		if (reviewSignal.aborted) { onFailure?.("aborted"); return null; }
 		const answers = await callStage3DecisionModel(ctx, classifier, redactEvidence(verifyState), signal);
+		if (answers.incompleteSignals?.length) onFailure?.("parse_error");
 		const derived = deriveStage3Verdict(answers, profile);
 		const referenceUnresolved = derived.verdict === "allow" && !matchesIntentReference(sessionIntent, toolName, input, cwd);
 		return {
@@ -788,6 +791,7 @@ Do not claim user approval that was not explicitly given. ${TASK_CONTEXT_GUIDANC
 			inputTokens: answers.inputTokens,
 		};
 	} catch {
+		onFailure?.(reviewSignal.aborted ? "aborted" : controller.signal.aborted ? "timeout" : "provider_error");
 		// Decision-model verification failed -> fail closed to `ask` while still surfacing the model's reason
 		return {
 			verdict: "ask",
