@@ -315,6 +315,7 @@ export interface PreflightTimings {
 }
 
 interface AuditEntry {
+	outputSensitivity?: "scrub" | "withhold";
 	timestamp: number;
 	classifier: string;
 	models?: {
@@ -2755,7 +2756,7 @@ async function callRegistryClassifier(
 
 	return {
 		outputSensitivity,
-		authDistributionComplete: !!auth && ["unknown", "low", "medium", "high"].every(k => isClassifierProbability(auth[k])),
+		authDistributionComplete: !!auth && (["unknown", "low", "medium", "high"] as const).every(k => isClassifierProbability(auth[k])),
 		modelId: result.modelId,
 		incompleteRiskSignals,
 		completeRiskSignals: incompleteRiskSignals.length === 0 && catAns?.type === "choice" && catAns.choice === "none",
@@ -3061,6 +3062,8 @@ async function runStage2VerifyAndExplain(
 		isLowImpact(stage1, profile) && stage1.promptInjectionProb < 0.85 &&
 		stage1.triggers.length === 1 && stage1.triggers[0]!.startsWith("prompt_injection=");
 	const canUseTurnGrant = turnApprovedScopes.length === 1 && safeForTurnGrant(stage1, profile);
+	const mcpAuthorizationUnresolved = (toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
+		(stage1.userAuthorization === "unknown" || stage1.userAuthorization === "low");
 	const referenceMatches = matchesIntentReference(sessionIntent, toolName, input, cwd);
 
 	const canDowngrade =
@@ -3069,7 +3072,7 @@ async function runStage2VerifyAndExplain(
 		!stage1.fallback &&
 		!stage1.incompleteRiskSignals?.length &&
 		!stage1.blockPrecedentMatched &&
-		(!stage1.unconfirmedMcpLookup || eligibleMcpLookup(stage1, profile, verifiedMcpLookup)) &&
+		(!(stage1.unconfirmedMcpLookup || mcpAuthorizationUnresolved) || eligibleMcpLookup(stage1, profile, verifiedMcpLookup)) &&
 		!protectedAction &&
 		!credentialRisk &&
 		!((toolName === "write" || toolName === "edit") && sessionIntent?.workspaceChanges === "read_only") &&
@@ -3241,6 +3244,8 @@ function isStage3Eligible(
 	if (verdictAfterStage2 !== "ask") return false;
 	if (stage1.fallback || stage1.incompleteRiskSignals?.length) return false;
 	if (stage1.blockPrecedentMatched || stage1.unconfirmedMcpLookup) return false;
+	if ((toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
+		(stage1.userAuthorization === "unknown" || stage1.userAuthorization === "low")) return false;
 	if (stage1.riskLevel === "critical") return false;
 	const isLowImpactOnlyInjection = stage1.riskLevel === "low" && stage1.riskCategory === "none";
 	if (stage1.promptInjectionProb >= 0.4 && !isLowImpactOnlyInjection) return false;
@@ -3695,7 +3700,7 @@ export default function (pi: ExtensionAPI) {
 	const turnWriteGrants = new Map<string, TurnWriteScope>();
 	const turnMcpReadGrants = new Set<string>();
 	// Only sensitivity decisions (no raw tool data) are retained until their result.
-	const outputPolicies = new Map<string, { tool: string; mode: "scrub" | "withhold" }>();
+	const outputPolicies = new Map<string, { tool: string; binding?: string; mode: "scrub" | "withhold" }>();
 	let outputPolicyOverflow = false;
 	const dispatchedDeletions = new Set<string>();
 	const invalidateTurnReviews = () => {
@@ -4119,14 +4124,16 @@ export default function (pi: ExtensionAPI) {
 	 * have an extra layer of protection against accidental disclosure in tool output.
 	 */
 	pi.on("tool_result", (event: ToolResultEvent, ctx) => {
-		if (!settings.enabled) return undefined;
 		const policy = outputPolicies.get(event.toolCallId);
+		if (!settings.enabled && !policy && !outputPolicyOverflow) return undefined;
 		outputPolicies.delete(event.toolCallId);
 		const { result, scrubbedCount } = scrubToolResultEvent(
 			event,
 			loadLocalSecretValuesForScrubbing(),
 			ctx.cwd || process.cwd(),
-			outputPolicyOverflow || (policy && policy.tool !== event.toolName) ? "withhold" : policy?.mode,
+			outputPolicyOverflow || (policy && (policy.tool !== event.toolName || !policy.binding ||
+				policy.binding !== prescoreBinding(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx.cwd || process.cwd(), "strict", "")))
+				? "withhold" : policy?.mode,
 		);
 		if (!result || scrubbedCount === 0) return undefined;
 		stats.secretsScrubbed += scrubbedCount;
@@ -4177,10 +4184,11 @@ export default function (pi: ExtensionAPI) {
 		const recordToolAudit = (entry: AuditEntry) => {
 			if (outputSensitivity && (entry.outcome.startsWith("allowed") || entry.outcome === "fast_path")) {
 				if (outputPolicies.size >= 512) outputPolicyOverflow = true;
-				else outputPolicies.set(event.toolCallId, { tool: toolName, mode: outputSensitivity });
+				else outputPolicies.set(event.toolCallId, { tool: toolName,
+					binding: prescoreBinding(toolName, input, currentCwd, "strict", ""), mode: outputSensitivity });
 			}
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError ?? (timings.intentWaitMs !== undefined && pendingIntent ? "timeout" : undefined) });
+			recordAudit({ ...entry, ...(outputSensitivity ? { outputSensitivity } : {}), timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError ?? (timings.intentWaitMs !== undefined && pendingIntent ? "timeout" : undefined) });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
 		const selectApproval = async (title: string, choices: string[]) => {
@@ -4406,6 +4414,8 @@ export default function (pi: ExtensionAPI) {
 		// If scope was the sole reason for a safe read to ask, and the trusted-turn
 		// interpretation arrived while Stage 1 was running, classify the same exact
 		// action once with that context. Never turn a risk or refusal into a retry.
+		const initialOutputSensitivity = evalResult.outputSensitivity ??
+			(evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration" ? "scrub" : undefined);
 		let lookupIntentRechecked = false;
 		let lookupReviewIntent = activeIntent;
 		let extraClassifierMs = 0;
@@ -4504,7 +4514,10 @@ export default function (pi: ExtensionAPI) {
 			evalResult.triggers = ["destructive operation requires further review of independent risk signals"];
 		}
 		const mcpServer = mcpServerNamespace(toolName);
-		const verifiedMcpRead = () => !!mcpServer && isBuiltinMcpSource(toolName) &&
+		const mcpBinding = prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations);
+		const verifiedMcpRead = () => (!!mcpServer || toolName === "read_mcp_resource") && !!mcpBinding &&
+			mcpBinding === prescoreBinding(toolName, input, currentCwd, settings.profile, getGoal(), getToolAnnotations(toolName)) &&
+			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
 			isDeclaredReadOnlyTool(toolName, getToolAnnotations(toolName)) &&
 			!looksLikeExternalMutation(toolName, input, getToolAnnotations(toolName)) &&
 			!getDeletionAuthority() && !conflictsWithStructuredScope(toolName, input, getScopeRequest()) &&
@@ -4520,7 +4533,8 @@ export default function (pi: ExtensionAPI) {
 			evalResult.unconfirmedMcpLookup = false;
 			evalResult.triggers = [mcpGrant ? "turn_mcp_read_grant" : "calibrated_mcp_authorization"];
 		}
-		outputSensitivity = evalResult.outputSensitivity ??
+		outputSensitivity = initialOutputSensitivity === "withhold" || evalResult.outputSensitivity === "withhold" ? "withhold" :
+			initialOutputSensitivity ?? evalResult.outputSensitivity ??
 			(evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration" ? "scrub" : undefined);
 		const scopeOnly = (evalResult.effectiveVerdict === "allow" && (writeConflictsWithTurn() || conflictsWithTurnReference())) ||
 			(!!deletionQuestion && deletionRiskReviewed && !evalResult.blockPrecedentMatched);
@@ -4589,6 +4603,7 @@ export default function (pi: ExtensionAPI) {
 		const conflictsWithReference = conflictsWithTurnReference();
 		const mcpVerified = mcpLookupEligible() && stage2?.verdict === "allow" &&
 			stage2.recommendation === "allow" && !stage2.missingFact && !review.missingFact &&
+			review.intent === currentSessionIntent &&
 			!conflictsWithTurn && !conflictsWithReference;
 		const unconfirmedMcpLookup = evalResult.unconfirmedMcpLookup && !mcpVerified;
 		const scopeConflict = conflictsWithTurn || conflictsWithReference || unconfirmedMcpLookup;
