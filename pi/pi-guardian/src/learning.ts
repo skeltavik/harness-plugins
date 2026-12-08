@@ -109,7 +109,7 @@ export function shellVerb(command: string, isExternalMutation: (segment: string)
 		// Command + its first subcommand word (flags skipped): `git push`, `gh pr`, `npm install`.
 		// Deliberately coarse so a category covers all arguments of the same subcommand.
 		const sub = tokens.slice(1).find((tok) => !tok.startsWith("-"));
-		const verb = sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
+		const verb = !/^(?:rm|rmdir|unlink|shred)$/i.test(first) && sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
 		const rank = isExternalMutation(seg) ? 4 : DELETE_RE.test(seg) ? 3 : NETWORK_CMD_RE.test(seg) ? 2 : 1;
 		if (rank > highest) { highest = rank; selected = verb; }
 	}
