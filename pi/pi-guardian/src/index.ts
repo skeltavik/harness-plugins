@@ -68,7 +68,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
@@ -966,9 +966,9 @@ function collectJsonSecretStrings(
 
 /**
  * Load exact credential strings from local Pi and oMLX settings on demand
- * strictly for the current `tool_result` scrubbing pass — never retained in a module-level cache,
- * never logged, and never persisted.
+ * using a bounded, stat-bound in-memory cache. Never logged or persisted.
  */
+const localSecretCache = new Map<string, { fingerprint: string; entries: Array<{ secret: string; label: string }> }>();
 function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: string }> {
 	const agentDir = getAgentDir();
 	const sources = [
@@ -979,8 +979,22 @@ function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: str
 	const combined: Array<{ secret: string; label: string }> = [];
 	if (process.env.OMLX_API_KEY) combined.push({ secret: process.env.OMLX_API_KEY, label: "OMLX_API_KEY" });
 
+	for (const path of localSecretCache.keys()) {
+		if (!sources.some(src => src.path === path)) localSecretCache.delete(path);
+	}
+	const fingerprint = (path: string) => {
+		const stat = statSync(path, { bigint: true });
+		return [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.ctimeNs].join(":");
+	};
 	for (const src of sources) {
 		try {
+			const before = fingerprint(src.path);
+			const cached = localSecretCache.get(src.path);
+			if (cached?.fingerprint === before) {
+				combined.push(...cached.entries);
+				continue;
+			}
+			localSecretCache.delete(src.path);
 			const raw = readFileSync(src.path, "utf8");
 			const parsed = JSON.parse(raw) as unknown;
 			const found = new Set<string>();
@@ -989,7 +1003,9 @@ function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: str
 				.sort((a, b) => b.length - a.length)
 				.map((secret) => ({ secret, label: src.label }));
 			combined.push(...entries);
+			if (fingerprint(src.path) === before) localSecretCache.set(src.path, { fingerprint: before, entries });
 		} catch {
+			localSecretCache.delete(src.path);
 			// File missing or unreadable
 		}
 	}
@@ -3716,10 +3732,9 @@ export default function (pi: ExtensionAPI) {
 	let auditCompleted = 0;
 	let auditPrompted = 0;
 	let auditWriteFailed = false;
-	const auditWriter = new AuditWriter((reason) => {
-		if (!auditWriteFailed) console.warn(`Could not write guardian audit log: ${reason}`);
+	const auditWriter = new AuditWriter(() => {
 		auditWriteFailed = true;
-	});
+	}, () => { auditWriteFailed = false; });
 	const recordAudit = (entry: AuditEntry) => {
 		// The codemode wrapper delegates authorization to its children; counting
 		// it would inflate the denominator and count the decisions twice.
