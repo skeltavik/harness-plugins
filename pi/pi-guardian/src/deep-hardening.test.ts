@@ -159,12 +159,15 @@ test("credential values resembling assignments are redacted in their entirety", 
 		['DB_PASSWORD= token=abc123', 'DB_PASSWORD= <redacted>'],
 		['DB_PASSWORD:\ttoken=abc123', 'DB_PASSWORD:\t<redacted>'],
 		['DB_PASSWORD="token=abc123"', 'DB_PASSWORD="<redacted>"'],
+		['DB_PASSWORD= "token= abc123"', 'DB_PASSWORD= "<redacted>"'],
 		['DB_PASSWORD=token=fixture-secret-12345', 'DB_PASSWORD=<redacted>'],
 		['DB_PASSWORD=token=abc123 API_KEY=fixture-abcdef', 'DB_PASSWORD=<redacted> API_KEY=<redacted>'],
 		['START_CMD="client --password=token=abc123"', 'START_CMD="client --password=<redacted>"'],
 		['TOKEN= DB_PASSWORD=fixture-secret-12345', 'TOKEN= <redacted>'],
 		['TOKEN= DB_PASSWORD=\\"fixture-secret-12345\\"', 'TOKEN= DB_PASSWORD=\\"<redacted>\\"'],
 		['TOKEN= DB_PASSWORD = "fixture-secret-12345"', 'TOKEN= DB_PASSWORD = "<redacted>"'],
+		['TOKEN=\nDB_PASSWORD: fixture-secret-12345', 'TOKEN=\nDB_PASSWORD: <redacted>'],
+		['TOKEN= DB_PASSWORD= "fixture-secret-12345"', 'TOKEN= DB_PASSWORD= "<redacted>"'],
 	] as const;
 	for (const [source, expected] of cases) {
 		const event = { type: "tool_result", toolCallId: "credential-value", toolName: "read", input: { path: ".env" }, isError: false,
@@ -174,6 +177,26 @@ test("credential values resembling assignments are redacted in their entirety", 
 		expect(scrubbed.result?.content).toEqual([{ type: "text", text: expected }]);
 	}
 }));
+
+test("adjacent credential redaction survives delimiter whitespace and quoting combinations", () => {
+	const secret = "fixture-secret-12345";
+	for (const separator of [" ", "\t", "\n", "\r\n"]) {
+		for (const key of ["DB_PASSWORD", '"DB_PASSWORD"', "'DB_PASSWORD'"]) {
+			for (const before of ["", " ", "\t"]) {
+				for (const delimiter of ["=", ":"]) {
+					for (const after of ["", " ", "\t", "\n", "\r\n"]) {
+						for (const quote of ["", '"', "'", '\\"', "\\'"]) {
+							const source = `TOKEN=${separator}${key}${before}${delimiter}${after}${quote}${secret}${quote} MODE=debug`;
+							const scrubbed = __test.redactSecrets(source);
+							expect(scrubbed).not.toContain(secret);
+							expect(scrubbed).toContain("MODE=debug");
+						}
+					}
+				}
+			}
+		}
+	}
+});
 
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
 	for (const value of ["unknown.", "disabled", "enabled", "required", "optional", "readonly", "read_only", "default"]) {
@@ -244,3 +267,4 @@ test("secret cache invalidates on atomic rotation and removal", () => fixture((_
 	rmSync(path);
 	expect(__test.loadLocalSecretValuesForScrubbing()).not.toContainEqual(expect.objectContaining({ secret: fresh }));
 }));
+
