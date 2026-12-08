@@ -111,6 +111,26 @@ test("secret-bearing tool results scrub aliases, shell segments, substitutions a
 	}
 }));
 
+test("secret-bearing output scans nested assignments without consuming innocuous wrappers", () => fixture((root) => {
+	const cases = [
+		['START_CMD="client --password=fixture-secret-12345"', 'START_CMD="client --password=<redacted>"'],
+		['START_CMD="client --password=fixture-secret-12345 --token=fixture-token-67890 --verbose"', 'START_CMD="client --password=<redacted> --token=<redacted> --verbose"'],
+		["START_CMD='client --password=\"fixture pass phrase\" --verbose'", "START_CMD='client --password=\"<redacted>\" --verbose'"],
+		['START_CMD="client --password=\\"fixture pass phrase\\" --verbose"', 'START_CMD="client --password=\\"<redacted>\\" --verbose"'],
+		['WRAPPER="MODE=debug user_auth=unknown. password=fixture-secret-12345"', 'WRAPPER="MODE=debug user_auth=unknown. password=<redacted>"'],
+		['WRAPPER="MODE=debug" DB_PASSWORD="fixture pass phrase"', 'WRAPPER="MODE=debug" DB_PASSWORD="<redacted>"'],
+	] as const;
+	for (const [source, expected] of cases) {
+		const event = { type: "tool_result", toolCallId: "nested", toolName: "read", input: { path: ".env" }, isError: false,
+			content: [{ type: "text", text: source }] } as never;
+		const scrubbed = __test.scrubToolResultEvent(event, [], root);
+		expect(scrubbed.scrubbedCount).toBeGreaterThan(0);
+		expect(scrubbed.result?.content).toEqual([{ type: "text", text: expected }]);
+	}
+	const benign = 'START_CMD="client --verbose" MODE=debug user_auth=unknown.';
+	expect(__test.redactSecrets(benign)).toBe(benign);
+}));
+
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
 	for (const value of ["unknown.", "disabled", "enabled", "required", "optional", "readonly", "read_only", "default"]) {
 		const line = "user_auth=" + value;
