@@ -62,8 +62,8 @@ test("auto model settings resolve host models without replacing explicit session
 	const small = { provider: "fixture", id: "small" };
 	const session = { provider: "fixture", id: "session" };
 	const ctx = { model: session, modelRegistry: { getAvailable: () => [small, session] } } as never;
-	expect(pickStage2Models(ctx, "auto")).toEqual([small, session]);
-	expect(pickStage2Models(ctx, "session")).toEqual([session]);
+	expect(pickStage2Models(ctx, "auto").map(m => m.id)).toEqual(["small", "session"]);
+	expect(pickStage2Models(ctx, "session").map(m => m.id)).toEqual(["session"]);
 }));
 
 test("Pi aliases and symlink referents cannot hide protected paths", () => fixture((root, agent) => {
@@ -138,7 +138,7 @@ test("compound command signatures prioritize the highest-risk segment", () => {
 });
 
 test("distinct commands with one category do not overwrite each other's learned metadata", () => fixture((root) => {
-	const store = { version: 1 as const, precedents: [] };
+	const store: Parameters<typeof __test.upsertLearnedPrecedent>[0] = { version: 1, precedents: [] };
 	const common = { kind: "action", decision: "allow", scope: "project", projectCwd: root, toolName: "bash" } as const;
 	const a = "git push origin feature-a", b = "git push origin feature-b";
 	const signature = __test.computeSignature("bash", { command: a }, root);
