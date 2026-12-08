@@ -159,7 +159,8 @@ test("qualified Copilot embedding specs use required headers even when registry 
 			},
 		},
 	} as unknown as ExtensionContext;
-	const fetch = spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async (_url, options) => {
 		const headers = new Headers(options?.headers);
 		// Simulate Copilot rejecting requests that omit client identification.
 		if (!["Copilot-Integration-Id", "Editor-Version", "Editor-Plugin-Version", "User-Agent", "Authorization"]
@@ -201,7 +202,8 @@ test("Copilot embedding auth preserves endpoint overrides, case-insensitive head
 			} } }),
 		},
 	} as unknown as ExtensionContext;
-	const fetch = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [{ embedding: [1] }] }));
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async () => Response.json({ data: [{ embedding: [1] }] }));
 	try {
 		for (const spec of ["github-copilot/text-embedding-3-small", "text-embedding-3-small"]) {
 			expect(await fetchEmbeddings(context, spec, ["fixture"])).toEqual([[1]]);
