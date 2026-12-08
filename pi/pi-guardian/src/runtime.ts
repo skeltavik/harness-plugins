@@ -20,7 +20,8 @@ import { loadLocalSecretValuesForScrubbing, redactEvidence, scrubToolResultEvent
 import { type QueryEmbedding, type MemoryRuntime, type LearnedMemoryStore, loadMemory, updateMemory, precedentRankText, isFileChangeTool, queryEmbeddingKey, computeSignature } from "./memory.ts";
 import { actionTextForRanking, hasCompleteWritePreview, prescoreBinding } from "./payload.ts";
 import { type SessionIntent, extractUserText, type WorkflowStep, buildReasoningBlindSnapshot, looksLikeShortConfirmationOrReference, getConfirmedBashCommand, getLastAssistantProposalBeforeLatestUser, containsIntentTarget, matchesIntentTargets, extractSessionIntent } from "./intent.ts";
-import { evaluateStage1 } from "./stages.ts";
+import { evaluateStage1, runStage2VerifyAndExplain, runStage3ReasonAndVerify } from "./stages.ts";
+import { SessionHealth, TrackedPrescoreCache, type EmbeddingStatus } from "./health.ts";
 
 interface PrescoreEntry {
 	workflowContextDigest?: string;
@@ -35,6 +36,7 @@ interface PrescoreEntry {
 export function createGuardianRuntime(pi: ExtensionAPI) {
 	let sessionOverrides: Partial<AutoSettings> = {};
 	let settings = loadSettings(getSettingsPath());
+	const health = new SessionHealth();
 	const persistSettings = (ctx: ExtensionContext, change: SettingsChange) => {
 		let next: ReturnType<typeof updateSettings>;
 		try {
@@ -49,6 +51,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const previous = settings;
 		for (const key of Object.keys(next.patch) as Array<keyof AutoSettings>) delete sessionOverrides[key];
 		settings = { ...next.settings, ...sessionOverrides };
+		health.resetWarnings();
 		if (previous.classifier !== settings.classifier) lastResolvedClassifierSpec = null;
 		if (!settings.enabled || JSON.stringify(previous.stage2Model) !== JSON.stringify(settings.stage2Model)) {
 			clearSessionIntent();
@@ -59,7 +62,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	};
 	const memoryStore = loadMemory();
 	const auditLog: AuditEntry[] = [];
-	const prescoreCache = new Map<string, PrescoreEntry>();
+	const prescoreCache = new TrackedPrescoreCache<PrescoreEntry>(health);
 	const persistMemory = <T>(ctx: ExtensionContext, mutate: (latest: LearnedMemoryStore) => T): T | undefined => {
 		try {
 			const result = updateMemory(memoryStore, mutate);
@@ -109,6 +112,27 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	};
 	syncMemoryRuntime();
 
+	let observedEmbedding: { runtime: MemoryRuntime; source: string } | undefined;
+	const observeEmbedding = (rt: MemoryRuntime, backend: EmbeddingBackend | null) => {
+		if (memoryStore.runtime !== rt) return;
+		observedEmbedding = backend ? { runtime: rt, source: backend.source } : undefined;
+	};
+	const embeddingStatus = (): EmbeddingStatus => {
+		const rt = memoryStore.runtime;
+		const source = observedEmbedding?.runtime === rt ? observedEmbedding?.source : undefined;
+		return {
+			enabled: settings.similarityBackend === "embeddings",
+			model: rt?.embeddingModel ? truncateText(redactEvidence(rt.embeddingModel), 120) : undefined,
+			sourceKnown: !!source, total: memoryStore.precedents.length,
+			embedded: source ? memoryStore.precedents.filter(p => p.embedding?.source === source).length : 0,
+		};
+	};
+	const refreshEmbeddingStatus = async (ctx: ExtensionContext) => {
+		const rt = memoryStore.runtime;
+		if (rt?.embeddingModel) observeEmbedding(rt, await resolveEmbeddingBackend(ctx, rt.embeddingModel));
+		return embeddingStatus();
+	};
+
 	let lastQueryRequestId = 0;
 	const pendingQueryEmbeddings = new Map<string, {
 		cache: MemoryRuntime["queryEmbeddings"];
@@ -118,20 +142,24 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string): Promise<QueryEmbedding | null> => {
 		const rt = memoryStore.runtime;
 		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return null;
+		const finish = health.beginQuery();
 		const cache = rt.queryEmbeddings;
 		const signal = ctx.signal;
 		const key = queryEmbeddingKey(sig, actionText);
 		const requestId = ++lastQueryRequestId;
 		const isActive = () => memoryStore.runtime?.queryEmbeddings === cache && !signal?.aborted && ctx.signal === signal;
 		const backend = await resolveEmbeddingBackend(ctx, rt.embeddingModel);
-		if (!isActive()) return null;
+		if (!isActive()) { finish("error", "aborted"); return null; }
+		observeEmbedding(rt, backend);
 		if (!backend || !memoryStore.precedents.some((precedent) => precedent.embedding?.source === backend.source)) {
-			if (backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
+			if (backend) { finish("miss"); void embedMissingPrecedents(ctx, backend).catch(() => {}); }
+			else finish("error", "backend_unavailable");
 			return null;
 		}
 		const cached = cache.get(key);
 		if (cached?.source === backend.source) {
 			cached.requestId = Math.max(requestId, cached.requestId);
+			finish("hit");
 			return cached;
 		}
 
@@ -146,13 +174,18 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		}
 		try {
 			const result = await pending.done;
-			if (!result || !isActive()) return null;
+			if (!isActive()) { finish("error", "aborted"); return null; }
+			if (!result) { finish("error", "request_failed"); return null; }
+			finish("miss", "recovered");
 			// Use this attempt's vector locally even if a newer review owns the shared cache.
 			if (requestId > (cache.get(key)?.requestId ?? 0)) {
 				cache.set(key, { ...result, requestId });
 				if (cache.size > 64) cache.delete(cache.keys().next().value!);
 			}
 			return result;
+		} catch (error) {
+			finish("error", "request_failed");
+			throw error;
 		} finally {
 			if (pendingQueryEmbeddings.get(pendingKey) === pending) pendingQueryEmbeddings.delete(pendingKey);
 		}
@@ -164,15 +197,19 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const model = rt?.embeddingModel;
 		if (!model || embeddingBackfillRunning || memoryStore.precedents.length === 0) return;
 		embeddingBackfillRunning = true;
+		const finish = health.beginBackfill(ctx);
 		try {
 			const backend = selectedBackend ?? await resolveEmbeddingBackend(ctx, model);
-			if (!backend || backend.model !== model || memoryStore.runtime !== rt) return;
+			if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(), "aborted"); return; }
+			if (!backend || backend.model !== model) { observeEmbedding(rt, null); finish(false, embeddingStatus(), "backend_unavailable"); return; }
+			observeEmbedding(rt, backend);
 			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, MAX_MEMORY_RECORDS)
 				.map((p) => ({ id: p.id, text: precedentRankText(p), embedding: p.embedding }));
 			for (let i = 0; i < missing.length; i += 32) {
 				const batch = missing.slice(i, i + 32);
 				const vecs = await backend.embed(redactEvidence(batch.map((p) => p.text)).map((text) => truncateText(text, 2000)));
-				if (!vecs || memoryStore.runtime !== rt) return;
+				if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(), "aborted"); return; }
+				if (!vecs) { finish(false, embeddingStatus(), "request_failed"); return; }
 				if (!persistMemory(ctx, (latest) => {
 					batch.forEach(({ id, text, embedding }, j) => {
 						const current = latest.precedents.find((p) => p.id === id);
@@ -182,8 +219,12 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 						}
 					});
 					return true;
-				})) return;
+				})) { finish(false, embeddingStatus(), "persist_failed"); return; }
 			}
+			finish(true, embeddingStatus());
+		} catch (error) {
+			finish(false, embeddingStatus(), ctx.signal?.aborted ? "aborted" : "request_failed");
+			throw error;
 		} finally {
 			embeddingBackfillRunning = false;
 		}
@@ -296,13 +337,15 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		if (looksLikeShortConfirmationOrReference(reply)) {
 			confirmedBashCommand = getConfirmedBashCommand(reply, getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest));
 		}
+		const finish = health.beginReview("intent", ctx);
 		let failure: ChatFailure | undefined;
 		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand, (error) => { failure = error; })
 			.catch(() => { failure = "provider_error"; return null; })
 			.then((intent) => {
-				if (pendingIntent?.controller !== controller) return null;
+				if (pendingIntent?.controller !== controller) { finish({ success: false, reason: "aborted" }); return null; }
 				pendingIntent = null;
-				if (signal.aborted) return null;
+				if (signal.aborted) { finish({ success: false, reason: "aborted" }); return null; }
+				finish({ success: !!intent, reason: failure });
 				currentSessionIntent = intent;
 				currentIntentError = intent ? undefined : failure;
 				if (intent) {
@@ -326,6 +369,36 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 			return result === currentSessionIntent ? result : null;
 		} finally {
 			clearTimeout(timer);
+		}
+	};
+
+	const observeStage2: typeof runStage2VerifyAndExplain = async (...args) => {
+		const finish = health.beginReview("stage2", args[0]);
+		let reason: ChatFailure | undefined;
+		const observer = args[19];
+		args[19] = error => { reason = error; observer?.(error); };
+		try {
+			const result = await runStage2VerifyAndExplain(...args);
+			finish({ success: !!result, reason: args[1]?.aborted ? "aborted" : reason });
+			return result;
+		} catch (error) {
+			finish({ success: false, reason: args[1]?.aborted ? "aborted" : "provider_error" });
+			throw error;
+		}
+	};
+	const observeStage3: typeof runStage3ReasonAndVerify = async (...args) => {
+		const finish = health.beginReview("stage3", args[0]);
+		let reason: ChatFailure | undefined;
+		const observer = args[16];
+		args[16] = error => { reason = error; observer?.(error); };
+		try {
+			const result = await runStage3ReasonAndVerify(...args);
+			const success = !!result && !result.incompleteSignals?.length && !result.triggers.includes("stage3_verify_error");
+			finish({ success, reason: args[1]?.aborted ? "aborted" : reason });
+			return result;
+		} catch (error) {
+			finish({ success: false, reason: args[1]?.aborted ? "aborted" : "provider_error" });
+			throw error;
 		}
 	};
 
@@ -409,6 +482,8 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		// it would inflate the denominator and count the decisions twice.
 		if (entry.outcome === "deferred_nested") return;
 		const fast = entry.outcome === "fast_path";
+		health.recordDecision(entry);
+		const healthDelta = health.takeDelta();
 		const sanitized = fast ? { ...entry, summary: "(arguments not retained)" } : redactEvidence(entry);
 		auditCompleted++;
 		if (sanitized.prompted) auditPrompted++;
@@ -420,8 +495,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const persisted = fast ? {
 			timestamp: entry.timestamp, classifier: entry.classifier, toolName: entry.toolName,
 			verdict: "allow", outcome: "fast_path", prompted: false,
+			...(entry.timings ? { timings: { decisionMs: entry.timings.decisionMs } } : {}),
 		} : sanitized;
-		auditWriter.enqueue(getAuditLogPath(), JSON.stringify(persisted), MAX_AUDIT_FILE_BYTES);
+		auditWriter.enqueue(getAuditLogPath(), JSON.stringify({ ...persisted, health: healthDelta ?? {} }), MAX_AUDIT_FILE_BYTES, health.beginAuditWrite());
 	};
 
 	const prunePrescoreCache = () => {
@@ -458,6 +534,8 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		settings = { ...loadSettings(getSettingsPath()), ...sessionOverrides };
 		resetBlockStreak();
 		clearSessionIntent();
+		health.reset();
+		observedEmbedding = undefined;
 		syncMemoryRuntime();
 		if (settings.enabled) void embedMissingPrecedents(ctx).catch(() => {});
 		stats = {
@@ -688,6 +766,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	});
 
 	return {
+		health, embeddingStatus, refreshEmbeddingStatus, observeStage2, observeStage3,
 		get sessionOverrides() { return sessionOverrides; },
 		get settings() { return settings; },
 		persistSettings,
