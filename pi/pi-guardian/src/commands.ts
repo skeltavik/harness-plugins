@@ -1,3 +1,6 @@
+import { join } from "node:path";
+import { categoryKey } from "./learning.ts";
+import { loadSettings } from "./settings.ts";
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isValidTrustedToolPattern } from "./learning.ts";
