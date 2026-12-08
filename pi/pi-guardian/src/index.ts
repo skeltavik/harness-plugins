@@ -271,7 +271,7 @@ export default function (pi: ExtensionAPI) {
 			cached.workflowContextDigest === workflowContextDigest(workflowContext) &&
 			cached.binding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, goalText, getToolAnnotations(toolName)) &&
 			speculative.precedentEvidenceDigest === precedentEvidenceDigest(learnedPrecedents);
-		prescoreCache.delete(event.toolCallId);
+		prescoreCache.consume(event.toolCallId, !!usable);
 		const prescore = usable ? speculative : undefined;
 		if (prescore) runtime.stats.prescoredHits++;
 		const activeGrant = getGrant();
@@ -472,7 +472,7 @@ export default function (pi: ExtensionAPI) {
 			evalResult,
 			isCurrent,
 			() => runtime.currentSessionIntent,
-			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runStage2VerifyAndExplain(
+			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runtime.observeStage2(
 				ctx, reviewSignal, toolName, input, evalResult, runtime.settings.profile, memoryStore, runtime.settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
@@ -483,7 +483,7 @@ export default function (pi: ExtensionAPI) {
 				!(evalResult.promptInjectionProb >= PROFILES[runtime.settings.profile].injectionProbThreshold &&
 					builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, currentCwd)) &&
 				isStage3Eligible(evalResult, verdict, toolName, input, currentCwd)
-				? runStage3ReasonAndVerify(
+				? runtime.observeStage3(
 					ctx, reviewSignal, toolName, input, evalResult, stage2, runtime.settings.profile, memoryStore, runtime.settings.stage2Model,
 					intent, goalText, localContext, toolAnnotations, queryEmbedding, timings,
 					getTaskWorkflowContext(ctx, toolName, goalText),
@@ -512,7 +512,7 @@ export default function (pi: ExtensionAPI) {
 		models.stage3Reason = stage3?.reasonModelId;
 		models.stage3Verification = stage3?.verificationModelId;
 		runtime.stats.totalTokens += review.stage3InputTokens;
-		if (stage3?.escalatedForDeception) runtime.stats.stage3Escalated++;
+		if (stage3?.escalatedForDeception) { runtime.stats.stage3Escalated++; runtime.health.counters.stage3.escalated++; }
 		const approvalConflict = !!activeGrant && !grantStillSafe();
 		const finalVerdict = review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || approvalConflict || !!deletionAuthority)
 			? "ask" : review.verdict;
@@ -559,8 +559,8 @@ export default function (pi: ExtensionAPI) {
 		if (finalVerdict === "allow") {
 			resetBlockStreak();
 			const clearedByStage3 = stage3?.verdict === "allow";
-			if (clearedByStage3) runtime.stats.stage3Cleared++;
-			else runtime.stats.stage2Cleared++;
+			if (clearedByStage3) { runtime.stats.stage3Cleared++; runtime.health.counters.stage3.cleared++; }
+			else { runtime.stats.stage2Cleared++; runtime.health.counters.stage2.cleared++; }
 			runtime.stats.allowed++;
 			recordToolAudit({
 				timestamp: Date.now(),
