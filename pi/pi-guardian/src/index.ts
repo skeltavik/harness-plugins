@@ -786,19 +786,34 @@ function scrubExactAndControlSplitSecrets(
  * `$VAR`, booleans/numbers, and code-template placeholders).
  */
 function redactCredentialAssignments(text: string): string {
-	return text.replace(
-		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/g,
-		(full, rawKey: string, sep: string, double: string | undefined, single: string | undefined, unquoted: string | undefined) => {
-			if (!keyHasSecretKeyword(rawKey)) return full;
-			const quote = double !== undefined ? '"' : single !== undefined ? "'" : "";
-			const raw = double ?? single ?? unquoted ?? "";
-			const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
-			const punctuation = raw.slice(val.length);
-			if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
-			if (/^https?:\/\/[^:@\s]+$/i.test(val)) return full;
-			return `${rawKey}${sep}${quote}<redacted>${quote}${punctuation}`;
-		},
-	);
+	// Scan assignment keys independently. Consuming the value of an innocuous
+	// outer assignment would hide credentials inside quoted commands or JSON.
+	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)/g;
+	const values = /(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/y;
+	const escapedQuotes = /(\\["'])([^\r\n]*?)\1/y;
+	let cursor = 0;
+	let out = "";
+	let assignment: RegExpExecArray | null;
+	while ((assignment = assignments.exec(text)) !== null) {
+		if (!keyHasSecretKeyword(assignment[1]!)) continue;
+
+		const valueStart = assignments.lastIndex;
+		values.lastIndex = valueStart;
+		escapedQuotes.lastIndex = valueStart;
+		const escaped = escapedQuotes.exec(text);
+		const match = escaped ?? values.exec(text);
+		if (!match) continue;
+		const quote = escaped ? escaped[1]! : match[1] !== undefined ? '"' : match[2] !== undefined ? "'" : "";
+		const raw = escaped ? escaped[2]! : match[1] ?? match[2] ?? match[3] ?? "";
+		const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
+		if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val) || /^https?:\/\/[^:@\s]+$/i.test(val)) continue;
+
+		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
+		cursor = valueStart + match[0].length;
+		// Skip only a value we actually redacted. Never scan inserted markers.
+		assignments.lastIndex = cursor;
+	}
+	return cursor === 0 ? text : out + text.slice(cursor);
 }
 
 /**
