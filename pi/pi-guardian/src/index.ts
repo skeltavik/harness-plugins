@@ -786,30 +786,69 @@ function scrubExactAndControlSplitSecrets(
  * `$VAR`, booleans/numbers, and code-template placeholders).
  */
 function redactCredentialAssignments(text: string): string {
-	// Scan assignment keys independently. Consuming the value of an innocuous
-	// outer assignment would hide credentials inside quoted commands or JSON.
-	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)/g;
+	// Scan keys independently: a benign wrapper may contain secret assignments.
+	// Keep track of the enclosing quoted region so its closing delimiter cannot
+	// become the opening delimiter of a nested assignment's value.
+	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)([ \t]*[:=][ \t]*)/g;
 	const values = /(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/y;
 	const escapedQuotes = /(\\["'])([^\r\n]*?)\1/y;
 	let cursor = 0;
 	let out = "";
+	let scanned = 0;
+	let enclosing: '"' | "'" | undefined;
+	let enclosingEnd = -1;
+
+	const advanceQuotes = (limit: number) => {
+		while (scanned < limit) {
+			const ch = text[scanned++]!;
+			if (ch === "\\") {
+				if (scanned < text.length) scanned++;
+				continue;
+			}
+			if (enclosing) {
+				if (scanned - 1 === enclosingEnd || ch === "\r" || ch === "\n") {
+					enclosing = undefined;
+					enclosingEnd = -1;
+				}
+			} else if (ch === '"' || ch === "'") {
+				// Find the matching unescaped delimiter on this line. Do not
+				// treat unmatched prose apostrophes as an enclosing region.
+				let end = scanned;
+				while (end < text.length && text[end] !== "\r" && text[end] !== "\n") {
+					if (text[end] === "\\") { end += 2; continue; }
+					if (text[end] === ch) break;
+					end++;
+				}
+				if (text[end] === ch) {
+					enclosing = ch;
+					enclosingEnd = end;
+				}
+			}
+		}
+	};
+
 	let assignment: RegExpExecArray | null;
 	while ((assignment = assignments.exec(text)) !== null) {
 		if (!keyHasSecretKeyword(assignment[1]!)) continue;
 
 		const valueStart = assignments.lastIndex;
+		advanceQuotes(valueStart);
+		if (enclosing && valueStart === enclosingEnd) continue;
 		values.lastIndex = valueStart;
 		escapedQuotes.lastIndex = valueStart;
 		const escaped = escapedQuotes.exec(text);
 		const match = escaped ?? values.exec(text);
 		if (!match) continue;
+		const valueEnd = valueStart + match[0].length;
+		if (enclosing && valueEnd > enclosingEnd) continue;
 		const quote = escaped ? escaped[1]! : match[1] !== undefined ? '"' : match[2] !== undefined ? "'" : "";
 		const raw = escaped ? escaped[2]! : match[1] ?? match[2] ?? match[3] ?? "";
 		const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
 		if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val) || /^https?:\/\/[^:@\s]+$/i.test(val)) continue;
 
 		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
-		cursor = valueStart + match[0].length;
+		cursor = valueEnd;
+		advanceQuotes(cursor);
 		// Skip only a value we actually redacted. Never scan inserted markers.
 		assignments.lastIndex = cursor;
 	}
