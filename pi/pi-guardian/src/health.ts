@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AuditEntry } from "./types.ts";
+import type { AuditEntry, HealthDelta } from "./types.ts";
 
 export type ReviewStage = "intent" | "stage2" | "stage3";
 const REASONS = ["timeout", "length", "parse", "provider", "aborted", "no_model", "empty",
@@ -35,10 +35,6 @@ const newCounters = (): PipelineCounters => ({
 	embeddings: { attempted: 0, hits: 0, misses: 0, failed: 0, backfillSucceeded: 0, backfillFailed: 0 },
 	audit: { written: 0, failed: 0, degraded: false }, prescore: { started: 0, hits: 0, discarded: 0 },
 });
-export type HealthDelta = Partial<Record<ReviewStage, Partial<Omit<ReviewCounters, "consecutiveFailures">>>> & {
-	embeddings?: Partial<Omit<PipelineCounters["embeddings"], "lastError">>;
-	prescore?: Partial<PipelineCounters["prescore"]>;
-};
 type DecisionStats = { completed: number; fast: number; prompted: number; promptCoverage: number; latencies: number[] };
 const newDecisions = (): DecisionStats => ({ completed: 0, fast: 0, prompted: 0, promptCoverage: 0, latencies: [] });
 const REVIEW_KEYS = ["attempted", "succeeded", "cleared", "escalated", "failed"] as const;
