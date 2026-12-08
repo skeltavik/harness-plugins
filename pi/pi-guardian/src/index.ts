@@ -893,7 +893,7 @@ function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 		// Let that key be scanned independently rather than consuming its name.
 		// Without separating whitespace, token=abc123 is the credential
 		// value itself, not another assignment. Redact the entire value.
-		if (/\s$/u.test(assignment[2]!)) {
+		if (!quote) {
 			nextAssignment.lastIndex = valueStart;
 			const following = nextAssignment.exec(text);
 			// Consume the whole following delimiter, including its whitespace.
@@ -903,7 +903,7 @@ function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 			const followingValueStart = nextAssignment.lastIndex;
 			if (following && keyHasSecretKeyword(following[1]!) &&
 				(followingValueStart > valueEnd ||
-					(!quote &&
+					(/\s$/u.test(assignment[2]!) &&
 						/^(?:["']|\\["'])/.test(text.slice(followingValueStart, followingValueStart + 2))))) continue;
 		}
 
@@ -1756,6 +1756,7 @@ type WorkflowStep = {
 	target: string;
 	status: "unobserved" | "returned" | "error";
 	turn: "current" | "previous";
+	user_request?: string;
 };
 function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 	trustedUserMessages: string[];
@@ -1771,8 +1772,9 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 
 	const knownSecrets = loadLocalSecretValuesForScrubbing();
 	const userMessages: string[] = [];
-	const recentTools: Array<{ tool: string; target: string; turnIndex: number; status: WorkflowStep["status"]; id?: string }> = [];
+	const recentTools: Array<{ tool: string; target: string; turnIndex: number; status: WorkflowStep["status"]; id?: string; request?: string }> = [];
 	let turnIndex = 0;
+	let turnRequest: string | undefined;
 	const byId = new Map<string, (typeof recentTools)[number]>();
 
 	for (const entry of entries) {
@@ -1781,6 +1783,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 		if (msg.role === "user") {
 			turnIndex++;
 			const text = extractUserText(msg.content, 1600, knownSecrets);
+			turnRequest = text ? truncateText(text, 300) : undefined;
 			if (text) userMessages.push(text);
 		} else if (msg.role === "toolResult") {
 			const step = typeof msg.toolCallId === "string" ? byId.get(msg.toolCallId) : undefined;
@@ -1797,7 +1800,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 							? (b.arguments as Record<string, unknown>)
 							: {};
 					const step = { tool: b.name, target: summarizeToolCall(b.name, args, knownSecrets),
-						turnIndex, status: "unobserved" as WorkflowStep["status"], id: b.id };
+						turnIndex, status: "unobserved" as WorkflowStep["status"], id: b.id, request: turnRequest };
 					recentTools.push(step);
 					if (typeof b.id === "string") byId.set(b.id, step);
 					if (recentTools.length > 16) {
@@ -1820,6 +1823,7 @@ function buildReasoningBlindSnapshot(ctx: ExtensionContext): {
 		workflowSteps: recentTools.filter(step => step.status !== "unobserved").slice(-8).map(step => ({
 			tool: step.tool, target: step.target, status: step.status,
 			turn: step.turnIndex === turnIndex ? "current" : "previous",
+			...(step.request ? { user_request: step.request } : {}),
 		})),
 	};
 }
@@ -4233,7 +4237,7 @@ export default function (pi: ExtensionAPI) {
 	 */
 	pi.on("tool_result", (event: ToolResultEvent, ctx) => {
 		const step = turnMcpTrace.get(event.toolCallId);
-		if (step && step.tool === event.toolName && step.binding && step.binding ===
+		if (step && step.tool === event.toolName && typeof event.isError === "boolean" && step.binding && step.binding ===
 			prescoreBinding(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx.cwd || process.cwd(), "strict", "")) {
 			step.status = event.isError ? "error" : "returned";
 		}
