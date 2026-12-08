@@ -786,19 +786,87 @@ function scrubExactAndControlSplitSecrets(
  * `$VAR`, booleans/numbers, and code-template placeholders).
  */
 function redactCredentialAssignments(text: string): string {
-	return text.replace(
-		/(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/g,
-		(full, rawKey: string, sep: string, double: string | undefined, single: string | undefined, unquoted: string | undefined) => {
-			if (!keyHasSecretKeyword(rawKey)) return full;
-			const quote = double !== undefined ? '"' : single !== undefined ? "'" : "";
-			const raw = double ?? single ?? unquoted ?? "";
-			const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
-			const punctuation = raw.slice(val.length);
-			if (val.length < 8 || SAFE_ASSIGNMENT_VALUE_RE.test(val)) return full;
-			if (/^https?:\/\/[^:@\s]+$/i.test(val)) return full;
-			return `${rawKey}${sep}${quote}<redacted>${quote}${punctuation}`;
-		},
-	);
+	// Scan keys independently: a benign wrapper may contain secret assignments.
+	// Keep quoted regions in the original input, not in the redacted output.
+	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)/g;
+	const values = /(?:"((?:\\.|[^"\\\r\n])*)"|'((?:\\.|[^'\\\r\n])*)'|([^\s"',;}{&]+))/y;
+	const escapedQuotes = /(\\["'])([^\r\n]*?)\1/y;
+	const nextAssignment = /(["']?[A-Za-z0-9_.-]{2,64}["']?)\s*[:=]/y;
+	const regions: Array<{ end: number; delimiter: string }> = [];
+	let cursor = 0;
+	let out = "";
+	let scanned = 0;
+
+	const advanceQuotes = (limit: number) => {
+		while (scanned < limit) {
+			const region = regions.at(-1);
+			if (region) {
+				if (scanned < region.end) {
+					scanned = Math.min(limit, region.end);
+				} else {
+					scanned = region.end + region.delimiter.length;
+					regions.pop();
+				}
+				continue;
+			}
+			const ch = text[scanned]!;
+			if (ch === "\\") { scanned += 2; continue; }
+			// A prose apostrophe is not an opening quote. At other quotes,
+			// recognize only a paired delimiter on the same line.
+			if ((ch === '"' || ch === "'") &&
+				!(ch === "'" && /[\p{L}\p{N}]/u.test(text[scanned - 1] ?? ""))) {
+				values.lastIndex = scanned;
+				const quoted = values.exec(text);
+				if (quoted && (quoted[1] !== undefined || quoted[2] !== undefined)) {
+					regions.push({ end: scanned + quoted[0].length - 1, delimiter: ch });
+				}
+			}
+			scanned++;
+		}
+	};
+
+	let assignment: RegExpExecArray | null;
+	while ((assignment = assignments.exec(text)) !== null) {
+		const valueStart = assignments.lastIndex;
+		advanceQuotes(valueStart);
+		const enclosing = regions.at(-1);
+		if (enclosing && valueStart >= enclosing.end) continue;
+		values.lastIndex = valueStart;
+		escapedQuotes.lastIndex = valueStart;
+		const escaped = escapedQuotes.exec(text);
+		const match = escaped ?? values.exec(text);
+		if (!match) continue;
+		const valueEnd = valueStart + match[0].length;
+		if (enclosing && valueEnd > enclosing.end) continue;
+		const quote = escaped ? escaped[1]! : match[1] !== undefined ? '"' : match[2] !== undefined ? "'" : "";
+		const raw = escaped ? escaped[2]! : match[1] ?? match[2] ?? match[3] ?? "";
+		const val = quote ? raw : raw.replace(/[.!?…:]+$/u, "");
+
+		if (!keyHasSecretKeyword(assignment[1]!) || val.length < 8 ||
+			SAFE_ASSIGNMENT_VALUE_RE.test(val) || /^https?:\/\/[^:@\s]+$/i.test(val)) {
+			// Recognize nested quoted assignments, including escaped quotes
+			// inside an outer command string. Their contents remain searchable.
+			if (quote) {
+				regions.push({ end: valueEnd - quote.length, delimiter: quote });
+				scanned = valueStart + quote.length;
+			}
+			continue;
+		}
+
+		// Whitespace after an empty assignment may lead to another key.
+		// Let that key be scanned independently rather than consuming its name.
+		nextAssignment.lastIndex = valueStart;
+		const following = nextAssignment.exec(text);
+		if (following && keyHasSecretKeyword(following[1]!) &&
+			(!quote || following[0].length > match[0].length)) continue;
+
+		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
+		cursor = valueEnd;
+		scanned = cursor;
+		// Skip only a value we actually redacted. Never scan inserted markers.
+		assignments.lastIndex = cursor;
+	}
+	return cursor === 0 ? text : out + text.slice(cursor);
 }
 
 /**
