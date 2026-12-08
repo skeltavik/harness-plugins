@@ -40,6 +40,7 @@ const newDecisions = (): DecisionStats => ({ completed: 0, fast: 0, prompted: 0,
 const REVIEW_KEYS = ["attempted", "succeeded", "cleared", "escalated", "failed"] as const;
 const EMBEDDING_KEYS = ["attempted", "hits", "misses", "failed", "backfillSucceeded", "backfillFailed"] as const;
 const PRESCORE_KEYS = ["started", "hits", "discarded"] as const;
+const AUDIT_KEYS = ["written", "failed"] as const;
 
 function recordDecision(stats: DecisionStats, entry: Partial<AuditEntry>) {
 	if (entry.outcome === "deferred_nested") return;
@@ -70,7 +71,10 @@ export class SessionHealth {
 		this.resetWarnings();
 	}
 
-	resetWarnings() { this.warned.clear(); this.warningEpoch++; }
+	resetWarnings() {
+		this.warned.clear(); this.warningEpoch++;
+		for (const stage of ["intent", "stage2", "stage3"] as const) this.counters[stage].consecutiveFailures = 0;
+	}
 
 	private warn(ctx: ExtensionContext, key: string, message: string, epoch: number) {
 		if (epoch !== this.warningEpoch || this.warned.has(key) || !ctx.hasUI) return;
@@ -177,7 +181,7 @@ export class SessionHealth {
 			if (Object.keys(reasons).length) { part.failuresByReason = reasons; changed = true; }
 			if (Object.keys(part).length) delta[stage] = part;
 		}
-		for (const [section, keys] of [["embeddings", EMBEDDING_KEYS], ["prescore", PRESCORE_KEYS]] as const) {
+		for (const [section, keys] of [["embeddings", EMBEDDING_KEYS], ["prescore", PRESCORE_KEYS], ["audit", AUDIT_KEYS]] as const) {
 			const part: Record<string, number> = {};
 			const cur = this.counters[section] as unknown as Record<string, number>;
 			const prev = this.checkpoint[section] as unknown as Record<string, number>;
@@ -229,7 +233,8 @@ export function formatHealthSummary(c: PipelineCounters, e: EmbeddingStatus): st
 			warnings.push("⚠ " + name + ": " + stage.succeeded + "/" + stage.attempted + " ok (" + reasons(stage) + ")");
 		}
 	}
-	if (e.enabled && (c.embeddings.lastError || (e.sourceKnown && e.total > 0 && !e.embedded))) {
+	if (e.enabled && !e.model) warnings.push("⚠ Embeddings: no model configured");
+	else if (e.enabled && (c.embeddings.lastError || (e.sourceKnown && e.total > 0 && !e.embedded))) {
 		warnings.push("⚠ " + (e.sourceKnown ? "Embeddings: " + e.embedded + "/" + e.total + " embedded" : "Embeddings: backend unavailable") +
 			(c.embeddings.lastError ? " (" + c.embeddings.lastError + ")" : ""));
 	}
@@ -264,6 +269,7 @@ export function aggregateRetainedHealth(entries: readonly AuditEntry[]) {
 		}
 		for (const key of EMBEDDING_KEYS) counters.embeddings[key] += numeric(delta.embeddings?.[key]);
 		for (const key of PRESCORE_KEYS) counters.prescore[key] += numeric(delta.prescore?.[key]);
+		for (const key of AUDIT_KEYS) counters.audit[key] += numeric(delta.audit?.[key]);
 	}
 	return { counters, decisions, telemetryRows };
 }
@@ -279,6 +285,6 @@ export function formatHealthDetails(health: SessionHealth, status: EmbeddingStat
 		...decisionLines(health.decisions, c.prescore),
 		"Audit: " + c.audit.written + " written, " + c.audit.failed + " failed; " + (c.audit.degraded ? "degraded" : "OK"),
 		"", "Retained audit window (not lifetime)", ...stages(h), queries(h), ...decisionLines(historical.decisions, h.prescore),
-		"Audit: " + entries.length + " retained decision records; lost writes cannot be inferred",
+		"Audit: " + entries.length + " retained decision records; " + h.audit.failed + " recorded write failures (unrecorded losses cannot be inferred)",
 		"Pipeline counts use recorded attempt deltas (" + historical.telemetryRows + " rows with deltas). Legacy rows and attempts after the last decision may lack telemetry."].join("\n");
 }
