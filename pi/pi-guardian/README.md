@@ -58,7 +58,7 @@ Each edit still gets classified. Guardian needs a complete preview (up to 1,500 
 - **Scope comes from you.** Earlier messages can explain a short reply like “yes, that folder,” but don't give open-ended permission. A proposal can clarify what you're referring to; raw tool results aren't a source of approval. A supported explicit project, workspace or repository exclusion blocks the tool call without prompting, even for a read-only or trusted connector.
 - **Local fast paths are narrow.** An ordinary read must be a built-in read of an existing regular, non-secret workspace file. A routine edit needs clear intent and a matching target. Protected configuration stays gated.
 - **Direct credential access needs one-time approval.** Recognized literal reads of sensitive paths never rely on a classifier or a learned allow; in headless mode they are blocked. A high credential-probing classification cannot silently allow on model authorization alone. Exact environment-template names remain under ordinary review; symlinks to credential files do not get that exception. The literal detector doesn't interpret arbitrary shell or scripts, which are still reviewed separately.
-- **Remote effects need context.** In balanced mode, unknown authorization for medium-risk external mutations, destructive actions, or security weakening doesn't silently pass. Ordinary MCP reads that are necessary for the requested outcome can share its context; you do not have to name each tool or substep. Keep them within the requested connector, account and data boundary. An MCP `readOnlyHint` does not authorize the lookup target. If its authorization scores low or unknown, the lookup needs one-time confirmation even if the risk scores low. Local Git metadata doesn't establish remote branch protection or who can see a repository.
+- **Remote effects need context.** In balanced mode, unknown authorization for medium-risk external mutations, destructive actions, or security weakening doesn't silently pass. Ordinary MCP reads that are necessary for the requested outcome can share its context; you do not have to name each tool or substep. Keep them within the requested connector, account and data boundary. An MCP `readOnlyHint` does not authorize the lookup target. If authorization is low or unknown, a verified low-impact built-in read-only lookup may proceed only through eligible calibrated authorization, independent Stage 2 verification, or a valid user-selected read-only turn grant. Otherwise it still needs confirmation. Local Git metadata doesn't establish remote branch protection or who can see a repository.
 - **Search queries go to a provider.** A requested query with public terms can be low risk. Private information in the query still requires a disclosure check.
 - **Secret filtering has limits.** Guardian masks recognized credentials in tool results and in data sent for review. It can miss confidential text or unfamiliar encodings. Review prompts use redacted user messages, compact call arguments and metadata, not raw assistant prose or tool results. The separate Stage 3 rationale is verified as untrusted input.
 - **Explicit trust is different from learning.** Configured `trustedTools` globs skip classification for matching extension tools, not built-ins like Bash or edit. Keep them narrow.
@@ -76,14 +76,27 @@ Git's fast path disables paging and optional index writes, accepts recognized in
 
 </details>
 
-## Architecture
+## Architecture — task-first, not tool-first
 
-1. **Screen the action.** The fast path handles actions that qualify. Otherwise Stage 1 scores risk, authorization, and signs that untrusted input has steered the call.
-2. **Verify uncertain decisions.** Stage 2 can explain a concern, clear an eligible false alarm, or ask for one missing fact. It can't clear a denial or silently waive required approval on a protected action.
-3. **Check the model's reason when useful.** Optional Stage 3 asks the active model why it wants an eligible ambiguous action, then verifies that explanation against the call and user intent. A reason by itself doesn't authorize anything, and an unanswered question stays open.
+The user authorizes an outcome and its bounded effects, not a literal list of tool calls. Guardian reconstructs the task before judging a concrete action. A relevant action may still be unauthorized or dangerous; usefulness is never permission.
+
+```text
+Trusted user intent → Task context → Necessity & impact assessment
+                                      ↓
+                         Deterministic policy enforcement
+                                      ↓
+                         Allow / Ask / Deny → Output policy
+```
+
+- **Intent and context:** reconstruct the current goal, relevant earlier instructions, information needs, unresolved facts and constraints. The bounded workflow contains redacted call metadata and matched return/error status, never raw tool results. Registered built-in tool descriptions are capability evidence, not proof of trust, ownership or authorization. A returned result is not proof that a prerequisite succeeded.
+- **Necessity and risk:** Stage 1 assesses the specific tool action against the same reconstructed task, whether it is a local read, Bash command, edit, connector or extension. The optional `task_relation` signal distinguishes necessary, optional, unrelated and unresolved actions independently of authorization and risk. High-confidence unrelated actions with low/unknown authorization require review; relevance cannot clear an existing policy trigger. The optional output-sensitivity signal only strengthens local redaction or withholds output.
+- **Enforcement:** narrow deterministic fast paths remain available, and protected writes, direct credential reads, explicit scope exclusions, destructive-authority checks and matching refusals remain gated. For eligible low-impact built-in read-only MCP calls, calibrated authorization, Stage 2 verification and exact-server UI turn grants can reduce unnecessary confirmation without removing Stage 1. Strict mode does not silently clear uncertain authorization via Stage 2.
+- **Verification:** Stage 2 independently assesses the exact action and asks only for a material missing fact. Optional Stage 3 verifies the active model's explanation against the same reconstructed task and evidence. Neither a plausible explanation nor earlier successful tool activity is a new grant.
+
+Reconstruction is carried within the existing intent and review calls, with bounded in-memory turn observations, and speculative classifications are invalidated when their workflow evidence changes. No connector-specific allowlist, extra inference request, or autonomous permission expansion is introduced.
 
 <details>
-<summary>See the decision flow</summary>
+<summary>Three-stage review flow</summary>
 
 ![Pi Guardian's three-stage decision flow](./docs/architecture.svg)
 
