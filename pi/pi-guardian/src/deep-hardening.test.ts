@@ -131,6 +131,27 @@ test("secret-bearing output scans nested assignments without consuming innocuous
 	expect(__test.redactSecrets(benign)).toBe(benign);
 }));
 
+test("empty nested assignments never consume a subsequent credential key", () => fixture((root) => {
+	const cases = [
+		['START_CMD="client --token=" DB_PASSWORD="fixture-secret-12345"', 'START_CMD="client --token=" DB_PASSWORD="<redacted>"'],
+		["START_CMD='client --token=' DB_PASSWORD='fixture-secret-12345'", "START_CMD='client --token=' DB_PASSWORD='<redacted>'"],
+		['START_CMD="client --token=   " DB_PASSWORD="fixture-secret-12345"', 'START_CMD="client --token=   " DB_PASSWORD="<redacted>"'],
+		['WRAPPER="CMD=\\"client --token=\\" DB_PASSWORD=\\"fixture-secret-12345\\""', 'WRAPPER="CMD=\\"client --token=\\" DB_PASSWORD=\\"<redacted>\\""'],
+		['"client --token=" DB_PASSWORD="fixture-secret-12345"', '"client --token=" DB_PASSWORD="<redacted>"'],
+		['TOKEN= DB_PASSWORD="fixture-secret-12345"', 'TOKEN= DB_PASSWORD="<redacted>"'],
+		['TOKEN=\nDB_PASSWORD="fixture-secret-12345"', 'TOKEN=\nDB_PASSWORD="<redacted>"'],
+		['{"password":\n "fixture-secret-12345"}', '{"password":\n "<redacted>"}'],
+		["it's password=\"fixture don't leak secret\"", "it's password=\"<redacted>\""],
+	] as const;
+	for (const [source, expected] of cases) {
+		const event = { type: "tool_result", toolCallId: "empty-nested", toolName: "read", input: { path: ".env" }, isError: false,
+			content: [{ type: "text", text: source }] } as never;
+		const scrubbed = __test.scrubToolResultEvent(event, [], root);
+		expect(scrubbed.scrubbedCount).toBeGreaterThan(0);
+		expect(scrubbed.result?.content).toEqual([{ type: "text", text: expected }]);
+	}
+}));
+
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
 	for (const value of ["unknown.", "disabled", "enabled", "required", "optional", "readonly", "read_only", "default"]) {
 		const line = "user_auth=" + value;
