@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { scrubToolResultEvent, scrubToolOutputText, isSecretBearingToolResult, loadLocalSecretValuesForScrubbing } from "./redaction.ts";
 import { isDirectSensitiveRead } from "./paths.ts";
 
-const secret = "Fixture-Secret/with+symbols!@=0123456789".repeat(4);
+const secret = "Fixture-Secret/with+symbols!@=0123456789>?>?".repeat(4);
 const known = [{ secret, label: "fixture" }];
 const marker = "<redacted:encoded:fixture>";
 
@@ -17,6 +17,7 @@ function eventFor(text: string, command = "fixture_tool") {
 test("encoded known secrets are redacted in text and structured tool results", () => {
 	const bytes = Buffer.from(secret, "utf8");
 	const b64 = bytes.toString("base64");
+	expect(bytes.toString("base64url")).not.toBe(b64.replace(/=+$/, ""));
 	const hex = bytes.toString("hex");
 	for (const encoded of [b64, b64.replace(/=+$/, ""), bytes.toString("base64url"),
 		b64.match(/.{1,76}/g)!.join("\n"), b64.match(/.{1,17}/g)!.join("\r\n\t"),
