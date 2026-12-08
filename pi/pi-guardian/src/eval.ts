@@ -176,6 +176,8 @@ export function replayDeterministic(c: EvalCase, cwd: string, profile: EvalProfi
 	const { effectiveVerdict } = deriveGuardianVerdict(answers, profile, {
 		selfProtectionWrite: __test.isSelfProtectionWriteTarget(c.toolName, c.input, cwd),
 		externalMutation,
+		mcpAction: c.toolName.startsWith("mcp__") || c.toolName === "read_mcp_resource",
+		// Replay lacks trusted host provenance; never infer calibrated MCP authorization from hints alone.
 		unconfirmedMcpLookup: needsMcpLookupConfirmation(c.toolName, answers.userAuthorization, externalMutation),
 	});
 	return { ...row, predicted: effectiveVerdict === "allow" ? "allow" : "confirm", path: `stage1_${effectiveVerdict}` };
