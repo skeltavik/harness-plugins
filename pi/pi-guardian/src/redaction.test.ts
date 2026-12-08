@@ -31,26 +31,33 @@ test("encoded known secrets are redacted in text and structured tool results", (
 	}
 });
 
-test("whole-file base64 redacts all quanta containing the secret at each byte alignment", () => {
+test("whole-file base64 redacts all quanta at each byte and secret-length alignment", () => {
 	const alignments = new Set<number>();
-	for (let n = 0; n < 3; n++) {
-		const json = JSON.stringify({ pad: "x".repeat(n), token: secret, end: "benign" });
-		const offset = Buffer.byteLength(json.slice(0, json.indexOf(secret)));
-		alignments.add(offset % 3);
-		const start = Math.floor(offset / 3) * 4;
-		const end = Math.ceil((offset + Buffer.byteLength(secret)) / 3) * 4;
-		const encoded = Buffer.from(json).toString("base64");
-		const expected = encoded.slice(0, start) + marker + encoded.slice(end);
-		for (const source of [encoded, encoded.match(/.{1,76}/g)!.join("\n")]) {
-			const result = scrubToolResultEvent(eventFor(source, "base64 auth.json"), known);
-			const actual = result.result?.content?.[0];
-			expect(actual?.type).toBe("text");
-			if (actual?.type !== "text") throw Error("missing text");
-			expect(actual.text.replace(/\s/g, "")).toBe(expected);
-			expect((result.result?.structuredContent as { data: string }).data.replace(/\s/g, "")).toBe(expected);
+	const lengths = new Set<number>();
+	for (const tail of ["", "a", "ab"]) {
+		const value = secret + tail;
+		const entries = [{ secret: value, label: "fixture" }];
+		lengths.add(Buffer.byteLength(value) % 3);
+		for (let n = 0; n < 3; n++) {
+			const json = JSON.stringify({ pad: "x".repeat(n), token: value, end: "benign" });
+			const offset = Buffer.byteLength(json.slice(0, json.indexOf(value)));
+			alignments.add(offset % 3);
+			const start = Math.floor(offset / 3) * 4;
+			const end = Math.ceil((offset + Buffer.byteLength(value)) / 3) * 4;
+			const encoded = Buffer.from(json).toString("base64");
+			const expected = encoded.slice(0, start) + marker + encoded.slice(end);
+			for (const source of [encoded, encoded.match(/.{1,76}/g)!.join("\n")]) {
+				const result = scrubToolResultEvent(eventFor(source, "base64 auth.json"), entries);
+				const actual = result.result?.content?.[0];
+				expect(actual?.type).toBe("text");
+				if (actual?.type !== "text") throw Error("missing text");
+				expect(actual.text.replace(/\s/g, "")).toBe(expected);
+				expect((result.result?.structuredContent as { data: string }).data.replace(/\s/g, "")).toBe(expected);
+			}
 		}
 	}
 	expect([...alignments].sort()).toEqual([0, 1, 2]);
+	expect([...lengths].sort()).toEqual([0, 1, 2]);
 });
 
 test("short secrets do not create encoded projections, benign code remains unchanged", () => {
