@@ -1,5 +1,4 @@
 import type { JsonObject } from "@earendil-works/pi-ai";
-import { categoryKey } from "./learning.ts";
 import { type ChatFailure } from "./pi-models.ts";
 import { type GroundingStrength, type RiskCategory, type RiskLevel, type TaskRelation, type UserAuthorization, type Verdict } from "./policy.ts";
 
@@ -79,6 +78,7 @@ export type HealthDelta = Partial<Record<"intent" | "stage2" | "stage3", {
 }>> & {
 	embeddings?: { attempted?: number; hits?: number; misses?: number; failed?: number; backfillSucceeded?: number; backfillFailed?: number };
 	prescore?: { started?: number; hits?: number; discarded?: number };
+	audit?: { written?: number; failed?: number };
 };
 
 export interface AuditEntry {
