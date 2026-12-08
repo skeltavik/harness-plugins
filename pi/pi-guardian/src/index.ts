@@ -788,7 +788,9 @@ function scrubExactAndControlSplitSecrets(
  * validation on the key name and safe-value exclusions (skips `process.env.X`, `os.getenv`,
  * `$VAR`, booleans/numbers, and code-template placeholders).
  */
-function redactCredentialAssignments(text: string): string {
+interface CredentialRedactionSpan { start: number; end: number; replacement: string }
+
+function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 	// Scan keys independently: a benign wrapper may contain secret assignments.
 	// Keep quoted regions in the original input, not in the redacted output.
 	const assignments = /(["']?[A-Za-z0-9_.-]{2,64}["']?)(\s*[:=]\s*)/g;
@@ -796,8 +798,7 @@ function redactCredentialAssignments(text: string): string {
 	const escapedQuotes = /(\\["'])([^\r\n]*?)\1/y;
 	const nextAssignment = /(["']?[A-Za-z0-9_.-]{2,64}["']?)\s*[:=]\s*/y;
 	const regions: Array<{ end: number; delimiter: string }> = [];
-	let cursor = 0;
-	let out = "";
+	const spans: CredentialRedactionSpan[] = [];
 	let scanned = 0;
 
 	const advanceQuotes = (limit: number) => {
@@ -874,13 +875,24 @@ function redactCredentialAssignments(text: string): string {
 						/^(?:["']|\\["'])/.test(text.slice(followingValueStart, followingValueStart + 2))))) continue;
 		}
 
-		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
-		cursor = valueEnd;
-		scanned = cursor;
+		spans.push({ start: valueStart, end: valueEnd, replacement: quote + "<redacted>" + quote + raw.slice(val.length) });
+		scanned = valueEnd;
 		// Skip only a value we actually redacted. Never scan inserted markers.
-		assignments.lastIndex = cursor;
+		assignments.lastIndex = valueEnd;
 	}
-	return cursor === 0 ? text : out + text.slice(cursor);
+	return spans;
+}
+
+function redactCredentialAssignments(text: string): string {
+	const spans = scanCredentialAssignments(text);
+	if (!spans.length) return text;
+	let cursor = 0;
+	let out = "";
+	for (const span of spans) {
+		out += text.slice(cursor, span.start) + span.replacement;
+		cursor = span.end;
+	}
+	return out + text.slice(cursor);
 }
 
 /**
@@ -2314,7 +2326,14 @@ const MUTATING_NAME_VERB_RE =
  */
 const MCP_LOOKUP_TRIGGER = "MCP lookup target lacks user authorization";
 function mcpServerNamespace(toolName: string): string | undefined {
-	return /^mcp__([A-Za-z0-9_-]+?)__[^_].*$/u.exec(toolName)?.[1];
+	if (!toolName.startsWith("mcp__")) return undefined;
+	const suffix = toolName.slice("mcp__".length);
+	// A string namespace is not an authoritative server ID if more than one
+	// split is possible. Never share a turn grant across ambiguous names.
+	if (suffix.includes("___")) return undefined;
+	const parts = suffix.split("__");
+	if (parts.length !== 2 || !parts.every(part => /^[A-Za-z0-9_-]+$/u.test(part))) return undefined;
+	return parts[0];
 }
 function eligibleMcpLookup(evaluation: DecisionEvaluation, profile: ProfileName, verifiedReadOnly: boolean): boolean {
 	return verifiedReadOnly && evaluation.effectiveVerdict === "ask" && evaluation.unconfirmedMcpLookup === true &&
