@@ -73,7 +73,16 @@ export interface PreflightTimings {
 	stage2Error?: ChatFailure;
 }
 
+export type HealthDelta = Partial<Record<"intent" | "stage2" | "stage3", {
+	attempted?: number; succeeded?: number; cleared?: number; escalated?: number; failed?: number;
+	failuresByReason?: Partial<Record<string, number>>;
+}>> & {
+	embeddings?: { attempted?: number; hits?: number; misses?: number; failed?: number; backfillSucceeded?: number; backfillFailed?: number };
+	prescore?: { started?: number; hits?: number; discarded?: number };
+};
+
 export interface AuditEntry {
+	health?: HealthDelta;
 	taskRelation?: TaskRelation;
 	taskRelationProbability?: number;
 	outputSensitivity?: "scrub" | "withhold";
