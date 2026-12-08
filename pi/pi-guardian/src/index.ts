@@ -2890,6 +2890,7 @@ async function evaluateStage1(
 		const { effectiveVerdict, triggers } = deriveGuardianVerdict(answers, profile, {
 			selfProtectionWrite,
 			externalMutation,
+			mcpAction: toolName.startsWith("mcp__") || toolName === "read_mcp_resource",
 			unconfirmedMcpLookup,
 			ordinaryWorkspaceSourceWrite: builtinFileTool && isOrdinaryWorkspaceSourceWrite(toolName, input, cwd),
 		});
@@ -4390,6 +4391,7 @@ export default function (pi: ExtensionAPI) {
 			(toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
 			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations)
 			? prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations) : undefined;
+		const mcpBinding = prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations);
 		let evalResult = prescore ?? await evaluateStage1(
 			ctx,
 			reviewSignal,
@@ -4514,7 +4516,6 @@ export default function (pi: ExtensionAPI) {
 			evalResult.triggers = ["destructive operation requires further review of independent risk signals"];
 		}
 		const mcpServer = mcpServerNamespace(toolName);
-		const mcpBinding = prescoreBinding(toolName, input, currentCwd, settings.profile, goalText, toolAnnotations);
 		const verifiedMcpRead = () => (!!mcpServer || toolName === "read_mcp_resource") && !!mcpBinding &&
 			mcpBinding === prescoreBinding(toolName, input, currentCwd, settings.profile, getGoal(), getToolAnnotations(toolName)) &&
 			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
