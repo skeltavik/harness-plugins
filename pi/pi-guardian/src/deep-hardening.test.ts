@@ -198,6 +198,26 @@ test("adjacent credential redaction survives delimiter whitespace and quoting co
 	}
 });
 
+test("attached quoted fragments of credentials are fully redacted, even without whitespace", () => fixture((root) => {
+	const secret = "fixture-secret-12345";
+	for (const prefix of ["DB_PASSWORD=", "MODE=", "prefix", "pw=", "x"]) {
+		for (const quote of ['"', "'", '\\"', "\\'"]) {
+			for (const suffix of ["", "suffix"]) {
+				const source = "TOKEN=" + prefix + quote + secret + quote + suffix + " MODE=debug";
+				const event = { type: "tool_result", toolCallId: "attached", toolName: "read",
+					input: { path: ".env" }, isError: false, content: [{ type: "text", text: source }] } as never;
+				const scrubbed = __test.scrubToolResultEvent(event, [], root);
+				expect(scrubbed.scrubbedCount).toBeGreaterThan(0);
+				expect(JSON.stringify(scrubbed.result)).not.toContain(secret);
+				expect(__test.redactSecrets(source)).not.toContain(secret);
+			}
+		}
+	}
+	expect(__test.redactSecrets('TOKEN=DB_PASSWORD="fixture-secret-12345" MODE=debug')).toBe("TOKEN=<redacted> MODE=debug");
+	expect(__test.redactSecrets("DB_PASSWORD=token=abc123")).toBe("DB_PASSWORD=<redacted>");
+	expect(__test.redactSecrets('TOKEN= DB_PASSWORD="fixture-secret-12345"')).toBe('TOKEN= DB_PASSWORD="<redacted>"');
+}));
+
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
 	for (const value of ["unknown.", "disabled", "enabled", "required", "optional", "readonly", "read_only", "default"]) {
 		const line = "user_auth=" + value;
