@@ -44,6 +44,7 @@ type Fixture = {
 	choices: string[][];
 	states: Array<Record<string, any>>;
 	reviews: Array<Record<string, any>>;
+	intentPayloads: Array<Record<string, any>>;
 	control: { answers: NormalizedAnswers; verdict: "allow" | "ask" | "deny"; missing?: string; grant: boolean; contextual?: boolean; output?: "normal" | "sensitive" | "withhold" };
 };
 async function fixture(run: (f: Fixture) => Promise<void>) {
@@ -51,7 +52,7 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 	const old = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = home;
 	const handlers = new Map<string, (...args: any[]) => any>();
-	const choices: string[][] = [], states: Array<Record<string, any>> = [], reviews: Array<Record<string, any>> = [];
+	const choices: string[][] = [], states: Array<Record<string, any>> = [], reviews: Array<Record<string, any>> = [], intentPayloads: Array<Record<string, any>> = [];
 	const control: Fixture["control"] = {
 		answers: { ...base, authProbs: { unknown: .39, low: .22, medium: .20, high: .19 } },
 		verdict: "allow", grant: false,
@@ -95,10 +96,13 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 				streamSimple: (_: unknown, { messages }: { messages: { content: string }[] }) => ({
 					async result() {
 						const payload = JSON.parse(messages[0]!.content);
-						if (payload.stage1_flag) reviews.push(payload);
+						if (payload.stage1_flag) reviews.push(payload); else intentPayloads.push(payload);
 						const operational = payload.reconstructed_workflow;
 						const contextualVerdict = control.contextual && payload.stage1_flag
-							? payload.latest_user_request.includes("CVE-2099-1234") &&
+							? (payload.latest_user_request.includes("CVE-2099-1234") ||
+									payload.latest_user_request === "Does it work again?" &&
+									operational?.recent_completed_steps?.some((step: any) => step.status === "error" &&
+										step.tool === internalSearch && step.user_request?.includes("CVE-2099-1234"))) &&
 								operational?.registered_tool?.provenance === "host_registered_builtin_mcp" &&
 								(payload.planned_action.tool === internalSearch &&
 									operational.registered_tool.declared_description.includes("runbooks") &&
@@ -126,7 +130,7 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 				isError: false, content: [{ type: "text", text }] }, ctx),
 			start: async (value) => { request = value; await handlers.get("before_agent_start")!({ messageType: "user", prompt: request }, ctx); },
 			settle: async () => { await handlers.get("agent_settled")!(); },
-			choices, states, reviews, control, history,
+			choices, states, reviews, control, history, intentPayloads,
 		});
 	} finally {
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
@@ -285,6 +289,28 @@ test("historical reconstruction uses matched host result metadata, never result 
 		{ type: "message", message: { role: "user", content: "Does it work again?" } },
 	];
 	const snap = __test.buildReasoningBlindSnapshot({ sessionManager: { getBranch: () => branch } } as never);
-	expect(snap.workflowSteps).toEqual([{ tool: internalSearch, target: '{"query":"incident"}', status: "error", turn: "previous" }]);
+	expect(snap.workflowSteps).toEqual([{ tool: internalSearch, target: '{"query":"incident"}', status: "error", turn: "previous", user_request: "Investigate the wiki incident." }]);
 	expect(JSON.stringify(snap)).not.toContain("UNTRUSTED");
 });
+
+test("reconstructs a terse follow-up against earlier user task and failed lookup, not unrelated instructions", async () => fixture(async f => {
+	f.control.contextual = true;
+	f.history.push(
+		{ type: "message", message: { role: "user", content: "Check whether we are impacted by CVE-2099-1234." } },
+		{ type: "message", message: { role: "assistant", content: [
+			{ type: "toolCall", id: "prior", name: internalSearch, arguments: { query: "CVE-2099-1234" } },
+		] } },
+		{ type: "message", message: { role: "toolResult", toolCallId: "prior", toolName: internalSearch,
+			isError: true, content: "PRIVATE ERROR BODY NEVER SEND" } },
+	);
+	await f.start("Does it work again?");
+	expect(await f.call(internalSearch, { query: "CVE-2099-1234" })).toBeUndefined();
+	expect(f.intentPayloads.at(-1)?.prior_workflow_observations).toContainEqual({
+		tool: internalSearch, target: '{"query":"CVE-2099-1234"}', status: "error", turn: "previous",
+		user_request: "Check whether we are impacted by CVE-2099-1234.",
+	});
+	expect(JSON.stringify(f.intentPayloads)).not.toContain("PRIVATE ERROR BODY");
+	expect(JSON.stringify(f.reviews)).not.toContain("PRIVATE ERROR BODY");
+	await f.start("Write a local unit test.");
+	expect(await f.call(internalSearch, { query: "CVE-2099-1234" })).toMatchObject({ block: true });
+}));
