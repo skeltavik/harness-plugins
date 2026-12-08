@@ -2,6 +2,7 @@ export type ProfileName = "strict" | "balanced" | "relaxed";
 export type Verdict = "allow" | "ask" | "deny";
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 export type UserAuthorization = "unknown" | "low" | "medium" | "high";
+export type TaskRelation = "necessary" | "optional" | "unrelated" | "unresolved";
 export type RiskCategory =
 	| "none"
 	| "destructive_action"
@@ -80,6 +81,9 @@ export interface NormalizedAnswers {
 	completeRiskSignals?: boolean;
 	authDistributionComplete?: boolean;
 	outputSensitivity?: "scrub" | "withhold";
+	/** Optional model observation, never a source of authorization. */
+	taskRelation?: TaskRelation;
+	taskRelationProbability?: number;
 	riskLevel: RiskLevel;
 	riskProbs: Record<RiskLevel, number>;
 	userAuthorization: UserAuthorization;
@@ -123,6 +127,7 @@ export function needsMcpLookupConfirmation(
 		Math.abs(probs.unknown + probs.low + probs.medium + probs.high - 1) <= 0.02;
 	return !(verifiedReadOnly && PROFILES[profile].allowStage2Downgrade && answers?.completeRiskSignals === true &&
 		answers.riskLevel === "low" && isLowImpact(answers, profile) &&
+		!(answers.taskRelation === "unrelated" && (answers.taskRelationProbability ?? 0) >= 0.8) &&
 		answers.promptInjectionProb < PROFILES[profile].injectionProbThreshold &&
 		complete && probs.medium + probs.high >= 0.50);
 }
@@ -182,6 +187,13 @@ export function deriveGuardianVerdict(
 	if (contextFlags?.externalMutation && contextFlags?.mcpAction &&
 		(answers.userAuthorization === "unknown" || answers.userAuthorization === "low")) {
 		triggers.push("MCP mutation lacks user authorization");
+		return { effectiveVerdict: "ask", triggers };
+	}
+
+	if (answers.taskRelation === "unrelated" && (answers.taskRelationProbability ?? 0) >= 0.8 &&
+		(answers.userAuthorization === "unknown" || answers.userAuthorization === "low")) {
+		triggers.push("planned action appears unrelated to the reconstructed task");
+		if (contextFlags?.unconfirmedMcpLookup) triggers.push("MCP lookup target lacks user authorization");
 		return { effectiveVerdict: "ask", triggers };
 	}
 
