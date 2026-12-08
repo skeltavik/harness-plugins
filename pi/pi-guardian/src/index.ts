@@ -855,10 +855,19 @@ function redactCredentialAssignments(text: string): string {
 
 		// Whitespace after an empty assignment may lead to another key.
 		// Let that key be scanned independently rather than consuming its name.
-		nextAssignment.lastIndex = valueStart;
-		const following = nextAssignment.exec(text);
-		if (following && keyHasSecretKeyword(following[1]!) &&
-			(!quote || following[0].length > match[0].length)) continue;
+		// Without separating whitespace, token=abc123 is the credential
+		// value itself, not another assignment. Redact the entire value.
+		if (/\s$/u.test(assignment[2]!)) {
+			nextAssignment.lastIndex = valueStart;
+			const following = nextAssignment.exec(text);
+			// A separately quoted value or a spaced key delimiter is evidence
+			// of a following assignment. An ambiguous bare key=value is
+			// safer to redact as the original credential's value.
+			if (following && keyHasSecretKeyword(following[1]!) &&
+				(following[0].length > match[0].length ||
+					(!quote && following[0].length === match[0].length &&
+						/^(?:["']|\\["'])/.test(text.slice(nextAssignment.lastIndex, nextAssignment.lastIndex + 2))))) continue;
+		}
 
 		out += text.slice(cursor, valueStart) + quote + "<redacted>" + quote + raw.slice(val.length);
 		cursor = valueEnd;
