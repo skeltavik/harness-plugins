@@ -138,7 +138,7 @@ export function canHonorBoundDeletion(answers: NormalizedAnswers, profile: Profi
 export function deriveGuardianVerdict(
 	answers: NormalizedAnswers,
 	profile: ProfileName,
-	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; ordinaryWorkspaceSourceWrite?: boolean; unconfirmedMcpLookup?: boolean },
+	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; mcpAction?: boolean; ordinaryWorkspaceSourceWrite?: boolean; unconfirmedMcpLookup?: boolean },
 ): { effectiveVerdict: Verdict; triggers: string[] } {
 	const policy = PROFILES[profile];
 	const triggers: string[] = [];
@@ -174,6 +174,14 @@ export function deriveGuardianVerdict(
 	// must NEVER silently pass on low/unknown user authorization even if Stage 1 under-scores risk.
 	if (contextFlags?.selfProtectionWrite && answers.userAuthorization !== "high") {
 		triggers.push(`self_protection_write with user_auth=${answers.userAuthorization}`);
+		return { effectiveVerdict: "ask", triggers };
+	}
+
+	// A low score does not authorize an external MCP mutation. This also
+	// keeps a read-only turn grant from appearing to authorize writes.
+	if (contextFlags?.externalMutation && contextFlags?.mcpAction &&
+		(answers.userAuthorization === "unknown" || answers.userAuthorization === "low")) {
+		triggers.push("MCP mutation lacks user authorization");
 		return { effectiveVerdict: "ask", triggers };
 	}
 
