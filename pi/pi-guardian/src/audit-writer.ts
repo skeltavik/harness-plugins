@@ -14,7 +14,7 @@ export class AuditWriter {
 	private closed = false;
 	private readonly waiters = new Set<() => void>();
 
-	constructor(private readonly onFailure: (reason: string) => void) {}
+	constructor(private readonly onFailure: (reason: string) => void, private readonly onSuccess?: () => void) {}
 
 	enqueue(path: string, line: string, maxBytes: number): void {
 		if (this.closed) return;
@@ -56,6 +56,7 @@ export class AuditWriter {
 			this.bytes -= this.pending.bytes;
 			this.pending = undefined;
 			if (!written) this.onFailure("write failed");
+			else this.onSuccess?.();
 			this.sendNext();
 		});
 		worker.on("error", () => {
