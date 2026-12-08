@@ -19,14 +19,17 @@ import { matchesIntentReference } from "./intent.ts";
 import { evaluateStage1, formatCategoryLabel, runStage2VerifyAndExplain, reviewFlaggedAction, isStage3Eligible, runStage3ReasonAndVerify, explainReviewDecision, formatReviewerAssessment } from "./stages.ts";
 import { readPersistentAuditLog, formatAuditCoverage } from "./audit.ts";
 import type { GuardianRuntime } from "./runtime.ts";
+import { formatHealthDetails, formatHealthSummary } from "./health.ts";
 
 export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) {
 	const { persistSettings, memoryStore, auditLog, prescoreCache, persistMemory, ensureQueryEmbedding, embedMissingPrecedents, conflictsWithConfirmedBash, signalForTurn, getTaskWorkflowContext, clearSessionIntent, startSessionIntentRefresh, getSessionIntentReady, updateStatus, auditWriter } = runtime;
 	pi.registerCommand("auto", {
 		description:
-			"Control auto-mode safety guardian (on|off|model|stage2|stage3|intent|learn|memory|forget|deny-confirm|deny-block|log|test <cmd>)",
+			"Control auto-mode safety guardian (status|health|on|off|model|stage2|stage3|intent|learn|memory|forget|deny-confirm|deny-block|log|test <cmd>)",
 		getArgumentCompletions(prefix) {
 			const subcommands = [
+				{ value: "status", label: "status", description: "Show Guardian status and pipeline health" },
+				{ value: "health", label: "health", description: "Inspect session and retained audit pipeline health" },
 				{ value: "on", label: "on", description: "Enable auto-mode guardian" },
 				{ value: "off", label: "off", description: "Disable auto-mode guardian" },
 				{ value: "model", label: "model [id]", description: "Select or change the Stage 1 decision model" },
@@ -56,6 +59,14 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 			const [cmd, ...rest] = trimmed.split(/\s+/);
 			const sub = (cmd || "").toLowerCase();
 
+			if (sub === "health") {
+				const status = await runtime.refreshEmbeddingStatus(ctx);
+				const flushed = await auditWriter.flush();
+				const report = formatHealthDetails(runtime.health, status, readPersistentAuditLog());
+				ctx.ui.notify(report + (flushed ? "" : "\n⚠ Some audit entries are still being written."), "info");
+				return;
+			}
+
 			if (!sub || sub === "status") {
 				const classifier = runtime.settings.classifier;
 				const modelDesc = await resolveActiveClassifier(ctx, classifier).then(
@@ -83,6 +94,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				const msg = [
 					`Auto Mode Safety Guardian`,
 					`Status: ${stateLabel} · On deny: ${denyMode}`,
+					formatHealthSummary(runtime.health.counters, runtime.embeddingStatus()),
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
@@ -531,14 +543,14 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					s1,
 					isCurrent,
 					() => runtime.currentSessionIntent,
-					(intent, previousMissingFact) => runStage2VerifyAndExplain(
+					(intent, previousMissingFact) => runtime.observeStage2(
 						ctx, reviewSignal, "bash", testInput, s1, runtime.settings.profile, memoryStore, runtime.settings.stage2Model,
 						intent, request, localContext, undefined, [], false, previousMissingFact, queryEmbedding,
 						undefined, false, getTaskWorkflowContext(ctx, "bash", request ?? ""),
 					),
 					(intent, stage2, verdict) => runtime.settings.stage3Enabled &&
 						isStage3Eligible(s1, verdict, "bash", testInput, cwd)
-						? runStage3ReasonAndVerify(
+						? runtime.observeStage3(
 							ctx, reviewSignal, "bash", testInput, s1, stage2, runtime.settings.profile, memoryStore, runtime.settings.stage2Model,
 							intent, request, localContext, undefined, queryEmbedding,
 							undefined, getTaskWorkflowContext(ctx, "bash", request ?? ""),
@@ -577,7 +589,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 			}
 
 			ctx.ui.notify(
-				"Unknown /auto option. Use: on | off | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|all] | deny-confirm | deny-block | log [all] | test <cmd>",
+				"Unknown /auto option. Use: status | health | on | off | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|all] | deny-confirm | deny-block | log [all] | test <cmd>",
 				"warning",
 			);
 		},
