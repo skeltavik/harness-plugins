@@ -901,7 +901,7 @@ function isSecretBearingToolResult(event: ToolResultEvent, cwd: string): boolean
 				const target = match[1] ?? match[2] ?? match[3] ?? "";
 				if (target && isReadSensitivePath(target, cwd)) return true;
 			}
-			const cmd = basename(tokens[0]).toLowerCase();
+			const cmd = basename(tokens[0]!).toLowerCase();
 			if (ENV_DUMP_CMDS.has(cmd)) return true;
 			if (FILE_READ_CMDS.has(cmd)) {
 				let positionals = tokens.slice(1).filter((t) => !t.startsWith("-"));
