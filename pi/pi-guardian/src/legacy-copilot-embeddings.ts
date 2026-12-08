@@ -21,19 +21,28 @@ function deriveCopilotBaseUrl(apiKey: string, authBaseUrl?: string): string {
 
 export async function resolveLegacyCopilotAuth(ctx: ExtensionContext, signal: AbortSignal): Promise<{
 	baseUrl: string;
-	headers: Record<string, string>;
+	headers: Headers;
 } | null> {
 	try {
 		const authResult = await ctx.modelRegistry.getProviderAuth("github-copilot");
 		signal.throwIfAborted();
-		const token = authResult?.auth?.apiKey ?? (await ctx.modelRegistry.getApiKeyForProvider("github-copilot"));
+		const auth = authResult?.auth;
+		const token = auth?.apiKey ?? (await ctx.modelRegistry.getApiKeyForProvider?.("github-copilot"));
+		signal.throwIfAborted();
 		if (!token) return null;
-		const baseUrl = deriveCopilotBaseUrl(token, authResult?.auth?.baseUrl);
-		const headers: Record<string, string> = {
-			...COPILOT_HEADERS,
-			...(authResult?.auth?.headers ?? {}),
-			Authorization: `Bearer ${token}`,
-		};
+		const provider = ctx.modelRegistry.getProvider?.("github-copilot");
+		// Copilot's required client headers are not necessarily on the provider
+		// or OAuth auth object. Supply defaults, then apply registry overrides
+		// in the same order as the generic embedding adapter.
+		const headers = new Headers(COPILOT_HEADERS);
+		headers.set("Authorization", `Bearer ${token}`);
+		for (const source of [provider?.headers, auth?.headers]) {
+			for (const [name, value] of Object.entries(source ?? {})) {
+				if (value === null) headers.delete(name);
+				else headers.set(name, value);
+			}
+		}
+		const baseUrl = deriveCopilotBaseUrl(token, auth?.baseUrl ?? provider?.baseUrl);
 		return { baseUrl, headers };
 	} catch {
 		return null;
