@@ -1311,10 +1311,8 @@ function upsertLearnedPrecedent(
 	});
 
 	const now = Date.now();
-	const normAction = cleanAction ? normalizeForDedupe(cleanAction) : "";
-	const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
-	const normRule = cleanRule ? normalizeForDedupe(cleanRule) : "";
-	const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
+		const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
+		const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
 
 	const sameScope = (p: LearnedPrecedent) => p.kind === entry.kind && p.scope === entry.scope &&
 		(entry.scope !== "project" || p.projectCwd === entry.projectCwd);
@@ -1332,11 +1330,11 @@ function upsertLearnedPrecedent(
 			return normalizeForDedupe(p.note ?? "") === normNote;
 		}
 		if (entry.decision === "block" || p.decision === "block") return sameAction(p);
-		if (entryCategory || p.categoryKey) return p.categoryKey === entryCategory;
-		if (normRule && p.learnedRule && normalizeForDedupe(p.learnedRule) === normRule) {
-			return true;
-		}
-		return p.toolName === entry.toolName && normalizeForDedupe(p.action ?? "") === normAction;
+		// Category similarity is useful for ranking, not identity. Two paths or
+		// shell commands in the same category must not share a learned rule.
+		if (p.categoryKey !== entryCategory || p.toolName !== entry.toolName) return false;
+		if (fileChange) return !!savedAction && p.action === savedAction;
+		return !!savedAction && p.action === savedAction && !savedAction.endsWith("…") && !savedAction.includes("<redacted");
 	});
 
 	if (existing) {
@@ -1344,19 +1342,21 @@ function upsertLearnedPrecedent(
 		// A decision flip (allow <-> block) restarts the confirmation count.
 		existing.count = existing.decision === entry.decision ? existing.count + 1 : 1;
 		existing.decision = entry.decision;
-		if (fileChange) {
+		if (entry.kind === "action") {
 			existing.action = savedAction;
-			existing.fileChangeDigest = entry.fileChangeDigest;
+			if (fileChange) existing.fileChangeDigest = entry.fileChangeDigest;
 		}
 		if (entry.signature) {
 			existing.signature = entry.signature;
 			existing.categoryKey = entryCategory;
 		}
 		existing.updatedAt = now;
-		if (cleanGoal) existing.userGoal = truncateText(cleanGoal, 240);
-		if (entry.riskCategory) existing.riskCategory = entry.riskCategory;
-		if (cleanRule) existing.learnedRule = truncateText(cleanRule, 320);
-		if (cleanWhat) existing.what = truncateText(cleanWhat, 220);
+		if (entry.kind === "action") {
+			existing.userGoal = cleanGoal ? truncateText(cleanGoal, 240) : undefined;
+			existing.riskCategory = entry.riskCategory;
+			existing.learnedRule = cleanRule ? truncateText(cleanRule, 320) : undefined;
+			existing.what = cleanWhat ? truncateText(cleanWhat, 220) : undefined;
+		}
 		if (cleanNote) existing.note = truncateText(cleanNote, 260);
 		if (precedentRankText(existing) !== previousText) delete existing.embedding;
 		return existing;
@@ -2291,12 +2291,18 @@ function canSkipWorkspaceRead(raw: unknown, cwd: string): boolean {
 	if (!target || isReadSensitivePath(target, cwd)) return false;
 	try {
 		const root = realpathSync(cwd);
-		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
 		// Require an existing regular file so Pi's alternate spelling lookup is
 		// never relied on for a no-review decision. Multi-link files lack a unique path.
 		const candidate = realpathSync(target);
-		const path = relative(root, candidate);
 		const stat = lstatSync(candidate);
+		// Only direct, owner-held temporary files qualify; do not broaden access
+		// to other projects placed inside temporary directories or symlink escapes.
+		if (isAbsolute(raw) && isSafeTempFilePath(target, cwd) &&
+			lstatSync(target).isFile() && stat.isFile() && stat.nlink === 1 &&
+			(process.getuid === undefined || stat.uid === process.getuid()) &&
+			["/tmp", process.env.TMPDIR?.trim()].some(dir => dir && dirname(candidate) === resolveRealPathBestEffort(dir))) return true;
+		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
+		const path = relative(root, candidate);
 		return path !== "" && path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path)
 			&& !isReadSensitivePath(candidate, cwd) && stat.isFile() && stat.nlink === 1;
 	} catch {
@@ -3872,6 +3878,8 @@ export default function (pi: ExtensionAPI) {
 		if (intent?.workspaceChanges !== "requested" || intent.explicitConstraints.length > 0) return false;
 		const request = currentUserRequest ?? "";
 		const targets = intent.referenceTargets ?? intent.authorizedTargets.filter((target) => containsIntentTarget(request, target));
+		// An unresolved reference is an explicit empty scope, not unrestricted work.
+		if (!targets.length) return intent.referenceTargets === undefined;
 		return matchesIntentTargets(targets, toolName, input, cwd);
 	};
 
@@ -4492,7 +4500,8 @@ export default function (pi: ExtensionAPI) {
 		);
 		const sensitiveReview = !!deletionAuthority || evalResult.riskCategory === "credential_probing" || evalResult.riskCategory === "data_exfiltration";
 		if (finalVerdict === "ask" && builtinFileTool && writeTool && evalResult.riskLevel === "low" &&
-			evalResult.riskCategory === "none" && !isProtectedAction(toolName, input, currentCwd) && !requiresCompleteWriteReview) {
+			evalResult.riskCategory === "none" && !isProtectedAction(toolName, input, currentCwd) && !requiresCompleteWriteReview &&
+			(!ctx.hasUI || conflictsWithTurn || conflictsWithReference || evalResult.blockPrecedentMatched)) {
 			const reason = missingFact === READ_ONLY_WRITE_CONFLICT ? "The current turn is read-only. No edit was made."
 				: missingFact ?? (evalResult.blockPrecedentMatched ? "This exact change matches a previous refusal."
 					: "The current request did not establish scope for this routine workspace change.");
