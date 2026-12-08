@@ -874,6 +874,9 @@ function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 		if (!quote && keyHasSecretKeyword(assignment[1]!) && !/\s$/u.test(assignment[2]!)) {
 			let end = valueEnd;
 			const limit = enclosing?.end ?? text.length;
+			// A bare match can include the backslash of an attached escaped
+			// quote. Start at its delimiter, not the quote after that slash.
+			if (text[end - 1] === "\\" && (text[end] === '"' || text[end] === "'")) end--;
 			while (end < limit && /^(?:["']|\\["'])/.test(text.slice(end, end + 2))) {
 				escapedQuotes.lastIndex = end;
 				values.lastIndex = end;
