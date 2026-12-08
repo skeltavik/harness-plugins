@@ -3,7 +3,7 @@ import { basename } from "node:path";
 // Positive evidence only: recognize literal file operands of a few readers. An
 // unrecognized command still goes through normal review; this is not a shell parser.
 type Word = { value: string; literal: boolean };
-const FILE_READERS = new Set(["cat", "head", "tail", "strings", "xxd", "od", "hexdump", "base64", "less", "more"]);
+const FILE_READERS = new Set(["cat", "head", "tail", "strings", "xxd", "od", "hexdump", "base64", "base64url", "jq", "tr", "rev", "openssl", "less", "more"]);
 const SEARCH_FLAGS = new Set([
 	"--fixed-strings", "--ignore-case", "--smart-case", "--line-number", "--no-line-number", "--no-heading",
 	"--heading", "--no-filename", "--with-filename", "--only-matching", "--text", "--hidden", "--no-ignore",
