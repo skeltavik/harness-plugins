@@ -152,6 +152,29 @@ test("empty nested assignments never consume a subsequent credential key", () =>
 	}
 }));
 
+test("credential values resembling assignments are redacted in their entirety", () => fixture((root) => {
+	const cases = [
+		['DB_PASSWORD=token=abc123', 'DB_PASSWORD=<redacted>'],
+		['DB_PASSWORD =token=abc123', 'DB_PASSWORD =<redacted>'],
+		['DB_PASSWORD= token=abc123', 'DB_PASSWORD= <redacted>'],
+		['DB_PASSWORD:\ttoken=abc123', 'DB_PASSWORD:\t<redacted>'],
+		['DB_PASSWORD="token=abc123"', 'DB_PASSWORD="<redacted>"'],
+		['DB_PASSWORD=token=fixture-secret-12345', 'DB_PASSWORD=<redacted>'],
+		['DB_PASSWORD=token=abc123 API_KEY=fixture-abcdef', 'DB_PASSWORD=<redacted> API_KEY=<redacted>'],
+		['START_CMD="client --password=token=abc123"', 'START_CMD="client --password=<redacted>"'],
+		['TOKEN= DB_PASSWORD=fixture-secret-12345', 'TOKEN= <redacted>'],
+		['TOKEN= DB_PASSWORD=\\"fixture-secret-12345\\"', 'TOKEN= DB_PASSWORD=\\"<redacted>\\"'],
+		['TOKEN= DB_PASSWORD = "fixture-secret-12345"', 'TOKEN= DB_PASSWORD = "<redacted>"'],
+	] as const;
+	for (const [source, expected] of cases) {
+		const event = { type: "tool_result", toolCallId: "credential-value", toolName: "read", input: { path: ".env" }, isError: false,
+			content: [{ type: "text", text: source }] } as never;
+		const scrubbed = __test.scrubToolResultEvent(event, [], root);
+		expect(scrubbed.scrubbedCount).toBeGreaterThan(0);
+		expect(scrubbed.result?.content).toEqual([{ type: "text", text: expected }]);
+	}
+}));
+
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
 	for (const value of ["unknown.", "disabled", "enabled", "required", "optional", "readonly", "read_only", "default"]) {
 		const line = "user_auth=" + value;
