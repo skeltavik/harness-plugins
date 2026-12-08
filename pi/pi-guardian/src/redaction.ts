@@ -86,6 +86,7 @@ export const FILE_READ_CMDS = new Set([
 	"rg",
 	"awk",
 	"sed",
+	"base64", "base64url", "xxd", "od", "hexdump", "strings", "jq", "tr", "rev", "openssl",
 ]);
 export const PATTERN_FIRST_READ_CMDS = new Set(["grep", "egrep", "fgrep", "rg", "awk", "sed"]);
 
@@ -185,6 +186,116 @@ export function stripEvasionCharsWithMap(text: string): { stripped: string; inde
  * Collect matches against the original text (or its control-stripped projection),
  * then emit replacements once. Replacement labels are never scanned for exact matches.
  */
+// Encoded credential projections are deliberately separate from serializable
+// secret entries. Weak keys bind their lifetime to the stat-cached entries.
+type EncodedProjection = { value: string; lead: number; trail: number; base64: boolean };
+const encodedProjectionCache = new WeakMap<LocalSecret, { secret: string; variants: EncodedProjection[] }>();
+const MAX_ENCODED_SECRET_BYTES = 64 * 1024;
+const MAX_ENCODED_PROJECTIONS = 4096;
+const MAX_ENCODED_PROJECTION_CHARS = 4 * 1024 * 1024;
+const MAX_ENCODED_SCAN_CHARS = 2 * 1024 * 1024;
+
+function encodedProjections(entry: LocalSecret): EncodedProjection[] {
+	const { secret } = entry;
+	if (secret.length < 16) return [];
+	const cached = encodedProjectionCache.get(entry);
+	if (cached?.secret === secret) return cached.variants;
+	const bytes = Buffer.from(secret, "utf8");
+	if (bytes.length > MAX_ENCODED_SECRET_BYTES) throw new Error("encoded projection limit");
+	const variants: EncodedProjection[] = [];
+	const add = (value: string, lead = 0, trail = 0, base64 = false) => {
+		if (value.length < 16 || value === secret) return;
+		if (!variants.some(v => v.value === value && v.lead === lead && v.trail === trail && v.base64 === base64)) {
+			variants.push({ value, lead, trail, base64 });
+		}
+	};
+	const addBase64 = (value: string, lead = 0, trail = 0) => {
+		const trimmed = value.replace(/=+$/u, "");
+		add(trimmed, lead, trail, true);
+		add(trimmed.replace(/\+/g, "-").replace(/\//g, "_"), lead, trail, true);
+	};
+	addBase64(bytes.toString("base64"));
+	// Whole-file encoding may begin the secret at any byte alignment.
+	// Encode only complete interior 3-byte quanta. Expand the matched span
+	// by the adjacent quanta when they contain partial secret bytes.
+	for (let offset = 0; offset < 3; offset++) {
+		const length = Math.floor((bytes.length - offset) / 3) * 3;
+		if (length < 12) continue;
+		addBase64(bytes.subarray(offset, offset + length).toString("base64"),
+			offset ? 4 : 0, bytes.length > offset + length ? 4 : 0);
+	}
+	const hex = bytes.toString("hex");
+	add(hex);
+	add(hex.toUpperCase());
+	add(encodeURIComponent(secret));
+	if (secret.length >= 20) add(Array.from(secret).reverse().join(""));
+	encodedProjectionCache.set(entry, { secret, variants });
+	return variants;
+}
+
+function appendEncodedSpans(
+	text: string,
+	stripped: string,
+	indexMap: number[],
+	knownSecrets: LocalSecret[],
+	spans: Array<{ start: number; end: number; replacement: string }>,
+	spanLimit: number,
+): boolean {
+	if (stripped.length < 16 || !knownSecrets.some(e => e.secret.length >= 16)) return true;
+	// Bound work before constructing another potentially large projection.
+	// A limit violation must not leave the original output visible.
+	if (text.length > MAX_ENCODED_SCAN_CHARS) return false;
+	const candidates: Array<{ variant: EncodedProjection; label: string }> = [];
+	let chars = 0;
+	for (const entry of knownSecrets) {
+		for (const variant of encodedProjections(entry)) {
+			chars += variant.value.length;
+			if (candidates.length >= MAX_ENCODED_PROJECTIONS || chars > MAX_ENCODED_PROJECTION_CHARS) return false;
+			candidates.push({ variant, label: entry.label });
+		}
+	}
+	if (!candidates.length) return true;
+	const isBase64Char = (c: string | undefined) => c !== undefined && /[A-Za-z0-9+/_-]/u.test(c);
+	const scan = (view: string, map: number[] | undefined, compact: boolean) => {
+		for (const { variant, label } of candidates) {
+			const needle = compact ? variant.value.replace(/[ \t\r\n]/g, "") : variant.value;
+			if (needle.length < 16 || needle.length > view.length) continue;
+			for (let idx = view.indexOf(needle); idx >= 0; idx = view.indexOf(needle, idx + 1)) {
+				let start = idx, end = idx + needle.length;
+				if (variant.base64) {
+					for (let n = 0; n < variant.lead && start > 0 && isBase64Char(view[start - 1]); n++) start--;
+					for (let n = 0; n < variant.trail && end < view.length && isBase64Char(view[end]); n++) end++;
+					// Include a padded final quantum, never expose its remaining bytes.
+					for (let n = 0; n < 2 && view[end] === "="; n++) end++;
+				}
+				const origStart = map ? map[start]! : start;
+				const origEnd = map ? map[end - 1]! + 1 : end;
+				if (compact && origEnd - origStart === end - start && needle === variant.value) continue;
+				if (spans.length >= spanLimit) return false;
+				spans.push({ start: origStart, end: origEnd, replacement: "<redacted:encoded:" + label + ">" });
+			}
+		}
+		return true;
+	};
+	// stripped already handles ANSI/control and zero-width evasion, so its
+	// original-index map also covers encoded strings split by those characters.
+	if (!scan(stripped, indexMap, false)) return false;
+	if (!/[ \t\r\n]/u.test(stripped)) return true;
+	// Avoid building the whitespace map for ordinary short/non-encoding
+	// fragments. This does not require a fixed line length or chunk size.
+	if (!/(?:[A-Za-z0-9+/_=%-][ \t\r\n]*){16}/u.test(stripped) &&
+		!candidates.some(({variant}) => !variant.base64 && /[^A-Za-z0-9+/_=%-]/u.test(variant.value))) return true;
+	let compact = "";
+	const compactMap: number[] = [];
+	for (let i = 0; i < stripped.length; i++) {
+		const c = stripped[i]!;
+		if (c === " " || c === "\t" || c === "\n" || c === "\r") continue;
+		compact += c;
+		compactMap.push(indexMap[i]!);
+	}
+	return scan(compact, compactMap, true);
+}
+
 export function scrubExactAndControlSplitSecrets(
 	text: string,
 	knownSecrets: Array<{ secret: string; label: string }>,
@@ -222,6 +333,8 @@ export function scrubExactAndControlSplitSecrets(
 			spans.push({ start: origStart, end: origEnd, replacement: "<redacted>" });
 		}
 	}
+
+	if (!appendEncodedSpans(text, stripped, indexMap, knownSecrets, spans, spanLimit)) return tooManyMatches;
 
 	if (spans.length === 0) return { text, scrubbedCount: 0 };
 
@@ -557,7 +670,8 @@ export function collectJsonSecretStrings(
  * Load exact credential strings from local Pi and oMLX settings on demand
  * using a bounded, stat-bound in-memory cache. Never logged or persisted.
  */
-export const localSecretCache = new Map<string, { fingerprint: string; entries: Array<{ secret: string; label: string }> }>();
+const localSecretCache = new Map<string, { fingerprint: string; entries: LocalSecret[] }>();
+let environmentSecret: LocalSecret | undefined;
 export function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: string }> {
 	const agentDir = getAgentDir();
 	const sources = [
@@ -566,7 +680,9 @@ export function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; lab
 		{ path: join(homedir(), ".omlx", "settings.json"), label: "omlx/settings.json" },
 	];
 	const combined: Array<{ secret: string; label: string }> = [];
-	if (process.env.OMLX_API_KEY) combined.push({ secret: process.env.OMLX_API_KEY, label: "OMLX_API_KEY" });
+	const envKey = process.env.OMLX_API_KEY;
+	if (envKey !== environmentSecret?.secret) environmentSecret = envKey ? { secret: envKey, label: "OMLX_API_KEY" } : undefined;
+	if (environmentSecret) combined.push(environmentSecret);
 
 	for (const path of localSecretCache.keys()) {
 		if (!sources.some(src => src.path === path)) localSecretCache.delete(path);
