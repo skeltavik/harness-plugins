@@ -3894,7 +3894,7 @@ export default function (pi: ExtensionAPI) {
 		const request = currentUserRequest ?? "";
 		const targets = intent.referenceTargets ?? intent.authorizedTargets.filter((target) => containsIntentTarget(request, target));
 		// An unresolved reference is an explicit empty scope, not unrestricted work.
-		if (!targets.length) return intent.referenceTargets === undefined;
+		if (!targets.length) return intent.referenceTargets === undefined && intent.authorizedTargets.length === 0;
 		return matchesIntentTargets(targets, toolName, input, cwd);
 	};
 
@@ -4038,7 +4038,7 @@ export default function (pi: ExtensionAPI) {
 		let prompted = false;
 		const recordToolAudit = (entry: AuditEntry) => {
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError });
+			recordAudit({ ...entry, timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError ?? (timings.intentWaitMs !== undefined && pendingIntent ? "timeout" : undefined) });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
 		const selectApproval = async (title: string, choices: string[]) => {
@@ -4404,6 +4404,7 @@ export default function (pi: ExtensionAPI) {
 			isCurrent,
 			() => currentSessionIntent,
 			(intent, previousMissingFact) => scopeOnly || (evalResult.unconfirmedMcpLookup &&
+				isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
 				evalResult.completeRiskSignals === true && !evalResult.fallback && !evalResult.blockPrecedentMatched &&
 				evalResult.riskLevel === "low" && isLowImpact(evalResult, settings.profile) &&
 				evalResult.promptInjectionProb < PROFILES[settings.profile].injectionProbThreshold &&
