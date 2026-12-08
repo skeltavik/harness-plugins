@@ -272,7 +272,20 @@ function appendEncodedSpans(
 							idx >= delta && idx - delta + full.value.length >= end && view.startsWith(full.value, idx - delta)))) continue;
 					for (let n = 0; n < variant.lead && start > 0 && isBase64Char(view[start - 1]); n++) start--;
 					for (let n = 0; n < variant.trail && end < view.length && isBase64Char(view[end]); n++) end++;
-					// Include a padded final quantum, never expose its remaining bytes.
+					// A trimmed full encoding may also match a prefix of a final
+					// quantum inside a larger base64 file. Consume its remaining
+					// contiguous characters as well as any padding. Do not cross
+					// a separator into an unrelated word after standalone output.
+					if (!variant.lead && !variant.trail) {
+						const remaining = (4 - needle.length % 4) % 4;
+						const indices = map?.();
+						for (let n = 0; n < remaining && end < view.length; n++) {
+							if (view[end] === "=" || (isBase64Char(view[end]) &&
+								(!indices || indices[end] === indices[end - 1]! + 1))) end++;
+							else break;
+						}
+					}
+					// Include any padded final quantum.
 					for (let n = 0; n < 2 && view[end] === "="; n++) end++;
 				}
 				const indices = map?.();
