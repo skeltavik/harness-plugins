@@ -194,6 +194,7 @@ const MAX_ENCODED_SECRET_BYTES = 64 * 1024;
 const MAX_ENCODED_PROJECTIONS = 4096;
 const MAX_ENCODED_PROJECTION_CHARS = 4 * 1024 * 1024;
 const MAX_ENCODED_SCAN_CHARS = 2 * 1024 * 1024;
+const MAX_ENCODED_SCAN_WORK = 128 * 1024 * 1024;
 
 function encodedProjections(entry: LocalSecret): EncodedProjection[] {
 	const { secret } = entry;
@@ -245,24 +246,30 @@ function appendEncodedSpans(
 	// Bound work before constructing another potentially large projection.
 	// A limit violation must not leave the original output visible.
 	if (text.length > MAX_ENCODED_SCAN_CHARS) return false;
-	const candidates: Array<{ variant: EncodedProjection; label: string }> = [];
+	const candidates: Array<{ variant: EncodedProjection; entry: LocalSecret }> = [];
 	let chars = 0;
 	for (const entry of knownSecrets) {
 		for (const variant of encodedProjections(entry)) {
 			chars += variant.value.length;
 			if (candidates.length >= MAX_ENCODED_PROJECTIONS || chars > MAX_ENCODED_PROJECTION_CHARS) return false;
-			candidates.push({ variant, label: entry.label });
+			candidates.push({ variant, entry });
 		}
 	}
 	if (!candidates.length) return true;
+	if (candidates.length * text.length * 3 > MAX_ENCODED_SCAN_WORK) return false;
 	const isBase64Char = (c: string | undefined) => c !== undefined && /[A-Za-z0-9+/_-]/u.test(c);
 	const scan = (view: string, map: number[] | undefined, compact: boolean) => {
-		for (const { variant, label } of candidates) {
+		for (const { variant, entry } of candidates) {
 			const needle = compact ? variant.value.replace(/[ \t\r\n]/g, "") : variant.value;
 			if (needle.length < 16 || needle.length > view.length) continue;
 			for (let idx = view.indexOf(needle); idx >= 0; idx = view.indexOf(needle, idx + 1)) {
 				let start = idx, end = idx + needle.length;
 				if (variant.base64) {
+					// A complete encoding already covers this interior match. Do not
+					// extend across a nearby separator into unrelated text.
+					if ((variant.lead || variant.trail) && encodedProjections(entry).some(full =>
+						full.base64 && !full.lead && !full.trail && [0, 1, 2, 3, 4].some(delta =>
+							idx >= delta && idx - delta + full.value.length >= end && view.startsWith(full.value, idx - delta)))) continue;
 					for (let n = 0; n < variant.lead && start > 0 && isBase64Char(view[start - 1]); n++) start--;
 					for (let n = 0; n < variant.trail && end < view.length && isBase64Char(view[end]); n++) end++;
 					// Include a padded final quantum, never expose its remaining bytes.
@@ -272,14 +279,15 @@ function appendEncodedSpans(
 				const origEnd = map ? map[end - 1]! + 1 : end;
 				if (compact && origEnd - origStart === end - start && needle === variant.value) continue;
 				if (spans.length >= spanLimit) return false;
-				spans.push({ start: origStart, end: origEnd, replacement: "<redacted:encoded:" + label + ">" });
+				spans.push({ start: origStart, end: origEnd, replacement: "<redacted:encoded:" + entry.label + ">" });
 			}
 		}
 		return true;
 	};
 	// stripped already handles ANSI/control and zero-width evasion, so its
 	// original-index map also covers encoded strings split by those characters.
-	if (!scan(stripped, indexMap, false)) return false;
+	if (!scan(text, undefined, false)) return false;
+	if (stripped !== text && !scan(stripped, indexMap, false)) return false;
 	if (!/[ \t\r\n]/u.test(stripped)) return true;
 	// Avoid building the whitespace map for ordinary short/non-encoding
 	// fragments. This does not require a fixed line length or chunk size.
@@ -300,6 +308,9 @@ export function scrubExactAndControlSplitSecrets(
 	text: string,
 	knownSecrets: Array<{ secret: string; label: string }>,
 ): { text: string; scrubbedCount: number } {
+	if (text.length > MAX_ENCODED_SCAN_CHARS && knownSecrets.some(entry => entry.secret.length >= 16)) {
+		return { text: REDACTION_UNAVAILABLE, scrubbedCount: 1 };
+	}
 	const { stripped, indexMap, hadEvasionChars } = stripEvasionCharsWithMap(text);
 	const spans: Array<{ start: number; end: number; replacement: string }> = [];
 	const spanLimit = 8192;
