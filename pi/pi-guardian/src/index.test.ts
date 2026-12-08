@@ -1564,6 +1564,31 @@ describe("bounded in-turn write approvals", () => {
 		}
 	}
 
+	test("ordinary workspace changes need no literal path in the user's request", async () => {
+		await fixture(async ({ workspace, call, options, mode, fire }) => {
+			mode.intent = Promise.resolve({ primary_goal: "Fix failing tests", workspace_changes: "requested", authorized_actions: ["Edit tests"], authorized_targets: [] });
+			await fire("message_start", { message: { role: "user", content: "Fix the failing tests" } });
+			await delay(20);
+			expect(await call(join(workspace, "src", "tests.ts"))).toBeUndefined();
+			expect(options).toHaveLength(0);
+		});
+	});
+
+	test("pending intent does not silently deny an ordinary interactive write", async () => {
+		await fixture(async ({ workspace, call, options, mode, fire }) => {
+			let finish!: (value: JsonObject) => void;
+			mode.intent = new Promise(resolve => { finish = resolve; });
+			mode.authorization = "low";
+			mode.verdict = "ask";
+			mode.choice = "once";
+			try {
+				await fire("message_start", { message: { role: "user", content: "Fix the failing tests" } });
+				expect(await call(join(workspace, "src", "tests.ts"))).toBeUndefined();
+				expect(options.flat()).toContain("Allow once");
+			} finally { finish({ primary_goal: "Fix failing tests" }); }
+		});
+	}, 15000);
+
 	test("covers sibling and nested file edits but not other extensions or control files; audits reuse", async () => {
 		await fixture(async ({ agent, extension, call, options, stage1, stage2, mode, fire }) => {
 			mode.choice = "scope";
