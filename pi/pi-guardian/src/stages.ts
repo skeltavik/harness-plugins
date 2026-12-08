@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { ClassifierAnswer, ClassifierApi, ClassifierModel, ClassifierQuestion, JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ActionContext } from "./action-context.ts";
