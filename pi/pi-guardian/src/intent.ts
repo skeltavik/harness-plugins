@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { resolve } from "node:path";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
