@@ -214,6 +214,10 @@ test("attached quoted fragments of credentials are fully redacted, even without 
 		}
 	}
 	expect(__test.redactSecrets('TOKEN=DB_PASSWORD="fixture-secret-12345" MODE=debug')).toBe("TOKEN=<redacted> MODE=debug");
+	for (const source of ['TOKEN=DB_PASSWORD= "fixture-secret-12345"', 'TOKEN=DB_PASSWORD = "fixture-secret-12345"',
+		'TOKEN=DB_PASSWORD= fixture-secret-12345', 'TOKEN=DB_PASSWORD:\tfixture-secret-12345']) {
+		expect(__test.redactSecrets(source)).not.toContain(secret);
+	}
 	expect(__test.redactSecrets("DB_PASSWORD=token=abc123")).toBe("DB_PASSWORD=<redacted>");
 	expect(__test.redactSecrets('TOKEN= DB_PASSWORD="fixture-secret-12345"')).toBe('TOKEN= DB_PASSWORD="<redacted>"');
 }));
