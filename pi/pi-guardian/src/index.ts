@@ -109,6 +109,7 @@ import { assessDestructiveAuthority, explicitlyKeepsFilesUnchanged } from "./int
 import { inspectActionContext, recognizesContextualAction, type ActionContext } from "./action-context.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 import {
+	configuredEmbeddingModel,
 	formatStage2ModelSpec,
 	isStage2RouteEntry,
 	loadSettings,
@@ -127,6 +128,7 @@ import {
 	requestChatText,
 	requestClassification,
 	resolveActiveClassifier,
+	type ChatFailure,
 	type ResolvedClassifier,
 } from "./pi-models.ts";
 import {
@@ -307,6 +309,7 @@ export interface PreflightTimings {
 	reviewMs?: number;
 	fallbackMs?: number;
 	confirmationMs?: number;
+	stage2Error?: ChatFailure;
 }
 
 interface AuditEntry {
@@ -347,6 +350,8 @@ interface AuditEntry {
 	/** Present only on new, completed decisions: a headless block has prompted=false. */
 	prompted?: boolean;
 	decisionReason?: string;
+	stage2Error?: ChatFailure;
+	intentError?: ChatFailure;
 	stage2Recommendation?: Verdict;
 	stage2What?: string;
 	stage2Why?: string;
@@ -1786,6 +1791,7 @@ async function extractSessionIntent(
 	latestPrompt: string,
 	signal: AbortSignal,
 	confirmedBashCommand: string | undefined,
+	onFailure?: (error: ChatFailure) => void,
 ): Promise<SessionIntent | null> {
 	if (signal.aborted) return null;
 	// Snapshot the user turn and any preceding proposal before awaiting model discovery.
@@ -1815,7 +1821,7 @@ async function extractSessionIntent(
 		};
 	}
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
-	if (candidateModels.length === 0) return null;
+	if (candidateModels.length === 0) { onFailure?.("no_model"); return null; }
 
 	const t0 = Date.now();
 	const systemPrompt = `You extract a concise, security-accurate Session Intent Contract for a coding-agent safety guardian.
@@ -1845,11 +1851,11 @@ Rules:
 		if (signal.aborted) return null;
 
 		const response = await requestChatText(ctx, model, {
-			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS, signal,
+			systemPrompt, userText: userPayload, maxTokens: 450, timeoutMs: INTENT_TIMEOUT_MS, signal, onFailure,
 		});
 		if (!response?.complete) continue;
 		const parsed = parseSessionIntentJson(response.text);
-		if (!parsed) continue;
+		if (!parsed) { onFailure?.("parse_error"); continue; }
 		return {
 			...parsed,
 			...(confirmedBashCommand && parsed.authorizedActions.length ? { confirmedBashCommand } : {}),
@@ -2632,7 +2638,7 @@ async function evaluateStage1(
 		cwd,
 		latest_user_request: latestUserGoal,
 		trusted_user_messages:
-			trustedUserMessages.length > 0 ? (sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1)) : ["(no user prompt recorded)"],
+			trustedUserMessages.length > 0 ? trustedUserMessages : ["(no user prompt recorded)"],
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		...(pathAnalysis ? { path_analysis: pathAnalysis } : {}),
 		...(turnApprovedScopes.length ? { turn_approved_scopes: turnApprovedScopes } : {}),
@@ -2812,7 +2818,7 @@ async function runStage2VerifyAndExplain(
 	timings?: PreflightTimings,
 ): Promise<Stage2Result | null> {
 	const candidateModels = pickStage2Models(ctx, stage2Spec);
-	if (candidateModels.length === 0) return null;
+	if (candidateModels.length === 0) { if (timings) timings.stage2Error = "no_model"; return null; }
 
 	const t0 = Date.now();
 	const { trustedUserMessages, recentToolCalls } = buildReasoningBlindSnapshot(ctx);
@@ -2877,7 +2883,7 @@ Rules:
 		cwd,
 		profile,
 		latest_user_request: latestUserGoal,
-		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
+		trusted_user_messages: trustedUserMessages,
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		...(sessionIntent?.referenceTargets ? { reference_target_matches: referenceMatches } : {}),
 		...(previousMissingFact ? { previous_missing_fact: previousMissingFact } : {}),
@@ -2906,11 +2912,13 @@ Rules:
 		const started = performance.now();
 		const response = await requestChatText(ctx, model, {
 			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: STAGE2_TIMEOUT_MS, signal: reviewSignal,
+			onFailure: (error) => { if (timings) timings.stage2Error = error; },
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
 		if (!response) continue;
 		const parsed = parseStage2Json(response.text, response.complete);
-		if (!parsed) continue;
+		if (!parsed) { if (timings && response.complete && response.text) timings.stage2Error = "parse_error"; continue; }
+		if (timings && response.complete) delete timings.stage2Error;
 
 		const missingFact = parsed.missingFact ?? (
 			!referenceMatches && !canUseTurnGrant && parsed.verdict !== "deny"
@@ -3132,7 +3140,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 			systemPrompt: reasonPrompt, userText: reasonUserPayload, maxTokens: 500, timeoutMs: STAGE3_REASON_TIMEOUT_MS, signal: reviewSignal,
 		});
 		if (timings && index > 0) timings.fallbackMs = (timings.fallbackMs ?? 0) + performance.now() - started;
-		if (response?.text) {
+		if (response?.complete && response.text) {
 			rationale = response;
 			break;
 		}
@@ -3150,7 +3158,7 @@ Do not claim user approval that was not explicitly given. ${LOCAL_CONTEXT_GUIDAN
 	const verifyState: JsonObject = {
 		cwd,
 		latest_user_request: latestUserGoal,
-		trusted_user_messages: sessionIntent ? trustedUserMessages : trustedUserMessages.slice(-1),
+		trusted_user_messages: trustedUserMessages,
 		...(serializedIntent ? { session_intent: serializedIntent } : {}),
 		learned_user_precedents: learnedPrecedents,
 		recent_tool_calls: recentToolCalls,
@@ -3357,7 +3365,7 @@ export default function (pi: ExtensionAPI) {
 	};
 	const syncMemoryRuntime = () => {
 		const previous = memoryStore.runtime;
-		const embeddingModel = settings.similarityBackend === "embeddings" ? settings.embeddingModel : undefined;
+		const embeddingModel = configuredEmbeddingModel(settings);
 		if (previous && previous.embeddingModel === embeddingModel &&
 			previous.topK === settings.topK && previous.minSimilarity === settings.minSimilarity) return;
 		const matchingRuntime = previous?.embeddingModel === embeddingModel ? previous : undefined;
@@ -3430,7 +3438,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const backend = selectedBackend ?? await resolveEmbeddingBackend(ctx, model);
 			if (!backend || backend.model !== model || memoryStore.runtime !== rt) return;
-			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, 64)
+			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, MAX_MEMORY_RECORDS)
 				.map((p) => ({ id: p.id, text: precedentRankText(p), embedding: p.embedding }));
 			for (let i = 0; i < missing.length; i += 32) {
 				const batch = missing.slice(i, i + 32);
@@ -3453,6 +3461,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	let currentSessionIntent: SessionIntent | null = null;
+	let currentIntentError: ChatFailure | undefined;
 	let pendingIntent: { controller: AbortController; promise: Promise<SessionIntent | null> } | null = null;
 	let currentUserRequest: string | undefined;
 	// Exact confirmations come from the transcript, not the asynchronous intent model.
@@ -3502,6 +3511,7 @@ export default function (pi: ExtensionAPI) {
 	const clearSessionIntent = () => {
 		const previous = pendingIntent;
 		currentSessionIntent = null;
+		currentIntentError = undefined;
 		pendingIntent = null;
 		currentUserRequest = undefined;
 		confirmedBashCommand = undefined;
@@ -3524,13 +3534,15 @@ export default function (pi: ExtensionAPI) {
 		if (looksLikeShortConfirmationOrReference(reply)) {
 			confirmedBashCommand = getConfirmedBashCommand(reply, getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest));
 		}
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand)
-			.catch(() => null)
+		let failure: ChatFailure | undefined;
+		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand, (error) => { failure = error; })
+			.catch(() => { failure = "provider_error"; return null; })
 			.then((intent) => {
 				if (pendingIntent?.controller !== controller) return null;
 				pendingIntent = null;
 				if (signal.aborted) return null;
 				currentSessionIntent = intent;
+				currentIntentError = intent ? undefined : failure;
 				if (intent) {
 					for (const [id, entry] of prescoreCache) {
 						// Undefined means the prescore is still awaiting the turn intent.
@@ -3834,7 +3846,9 @@ export default function (pi: ExtensionAPI) {
 		const { classifier, profile } = settings;
 		const mayUseWriteFastPath = !matchingGrant && hasPendingWriteIntent(toolName);
 		const reviewSignal = signalForTurn(ctx);
-		const promise = getSessionIntentReady(600).then((intent) => {
+		const embedding = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, computeSignature(toolName, input, cwd, hints), actionTextForRanking(toolName, input))).catch(() => null);
+		const promise = getSessionIntentReady(600).then(async (intent) => {
+			const queryEmbedding = await embedding;
 			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || reviewSignal.aborted) return;
 			if (mayUseWriteFastPath && allowsFileFastPath(toolName) && allowsFastPathForTurn(toolName, input, cwd) &&
 				checkFastPath(toolName, input, cwd, profile, getToolAnnotations) !== null) {
@@ -3858,6 +3872,8 @@ export default function (pi: ExtensionAPI) {
 				undefined,
 				grant ? [grant.rootDir] : [],
 				builtinFileTool,
+				undefined,
+				queryEmbedding,
 			);
 		});
 		const entry: PrescoreEntry = { binding, promise, createdAt: Date.now(), turnGrant: grant, builtinFileTool };
@@ -3928,7 +3944,7 @@ export default function (pi: ExtensionAPI) {
 		let prompted = false;
 		const recordToolAudit = (entry: AuditEntry) => {
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, timings, prompted });
+			recordAudit({ ...entry, timings, prompted, stage2Error: timings.stage2Error, intentError: currentIntentError });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
 		const selectApproval = async (title: string, choices: string[]) => {
@@ -4084,7 +4100,7 @@ export default function (pi: ExtensionAPI) {
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const toolAnnotations = getToolAnnotations(toolName);
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
-		const actionText = actionTextForRanking(toolName, input, summary);
+		const actionText = actionTextForRanking(toolName, input);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
 		// The turn cancels this wait, while other reviews can still use the shared request.
 		const embeddingStarted = memoryStore.runtime?.embeddingModel && memoryStore.precedents.length ? performance.now() : undefined;
@@ -4293,7 +4309,12 @@ export default function (pi: ExtensionAPI) {
 			evalResult,
 			isCurrent,
 			() => currentSessionIntent,
-			(intent, previousMissingFact) => scopeOnly ? Promise.resolve(null) : runStage2VerifyAndExplain(
+			(intent, previousMissingFact) => scopeOnly || (evalResult.unconfirmedMcpLookup &&
+				evalResult.completeRiskSignals === true && !evalResult.fallback && !evalResult.blockPrecedentMatched &&
+				evalResult.riskLevel === "low" && isLowImpact(evalResult, settings.profile) &&
+				evalResult.promptInjectionProb < PROFILES[settings.profile].injectionProbThreshold &&
+				evalResult.triggers.length === 1 && evalResult.triggers[0] === "MCP lookup target lacks user authorization")
+				? Promise.resolve(null) : runStage2VerifyAndExplain(
 				ctx, reviewSignal, toolName, input, evalResult, settings.profile, memoryStore, settings.stage2Model,
 				intent, goalText, localContext, toolAnnotations,
 				grantStillSafe() && activeGrant ? [activeGrant.rootDir] : [],
@@ -4688,7 +4709,7 @@ export default function (pi: ExtensionAPI) {
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
-					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · trusted tools: ${settings.trustedTools.length}`,
+					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : settings.similarityBackend === "embeddings" ? "lexical (no embedding model configured)" : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity} · trusted tools: ${settings.trustedTools.length}`,
 					`Session intent: ${currentSessionIntent ? truncateText(currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
 					`Stats: ${stats.evaluated} scored (${stats.prescoredHits} pre-scored), ${stats.stage2Cleared} s2-cleared, ${stats.stage3Cleared} s3-cleared, ${stats.stage3Escalated} s3-escalated, ${stats.secretsScrubbed} secrets-scrubbed, ${stats.fastPath} fast-path, ${stats.asked} asked, ${stats.blocked} blocked`,
 					`Learned memory: ${projectCount} in this project, ${globalCount} global (${memoryStore.precedents.length} total)`,
@@ -4782,13 +4803,14 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					const sessionOpt = `session (${sessionLabel} only)`;
+					const autoOpt = "auto (Pi smallModel → session)";
 					const modelOpts = available.map((m) => `${m.provider}/${m.id}`);
 					const picked = await ctx.ui.select(
 						`Select Stage 2 verifier/explainer model (current: ${formatStage2ModelSpec(settings.stage2Model)})`,
-						[sessionOpt, ...modelOpts],
+						[autoOpt, sessionOpt, ...modelOpts],
 					);
 					if (!picked) return;
-					stage2Model = picked === sessionOpt ? "session" : picked;
+					stage2Model = picked === autoOpt ? "auto" : picked === sessionOpt ? "session" : picked;
 				} else if (rest[0] === "route") {
 					const route = rest.slice(1);
 					if (route.length === 0 || !route.every(isStage2RouteEntry)) {
@@ -4797,7 +4819,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					stage2Model = route;
 				} else if (requested === "auto" || requested === "session") {
-					stage2Model = "session";
+					stage2Model = requested;
 				} else {
 					const matched = findChatModel(available, requested);
 					if (!matched && !isStage2RouteEntry(requested)) {
@@ -4874,9 +4896,8 @@ export default function (pi: ExtensionAPI) {
 			if (sub === "similarity") {
 				const mode = (rest[0] || "").toLowerCase();
 				if (mode === "lexical" || mode === "embeddings") {
-					if (mode === "embeddings" && !loadSettings(getSettingsPath()).embeddingModel) {
-						ctx.ui.notify("Set embeddingModel in auto-mode.json to enable embeddings. Using lexical similarity.", "warning");
-						return;
+					if (mode === "embeddings" && !configuredEmbeddingModel({ ...loadSettings(getSettingsPath()), similarityBackend: "embeddings" })) {
+						ctx.ui.notify("No embedding model configured in Guardian or Pi settings. Using lexical similarity.", "warning");
 					}
 					if (!persistSettings(ctx, { similarityBackend: mode })) return;
 				} else if (mode) {
@@ -4888,7 +4909,7 @@ export default function (pi: ExtensionAPI) {
 				if (mode === "embeddings" && backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
 				const embedded = backend ? memoryStore.precedents.filter((p) => p.embedding?.source === backend.source).length : 0;
 				ctx.ui.notify(
-					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${memoryStore.precedents.length} precedents embedded)` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity}`,
+					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${memoryStore.precedents.length} precedents embedded)` : settings.similarityBackend === "embeddings" ? `lexical (embedding backend unavailable: ${model ? "provider/model unavailable" : "no model configured"})` : "lexical"} · top_k=${settings.topK} · min_similarity=${settings.minSimilarity}`,
 					"info",
 				);
 				return;
