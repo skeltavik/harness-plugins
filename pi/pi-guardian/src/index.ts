@@ -896,7 +896,7 @@ function scanCredentialAssignments(text: string): CredentialRedactionSpan[] {
 		// Let that key be scanned independently rather than consuming its name.
 		// Without separating whitespace, token=abc123 is the credential
 		// value itself, not another assignment. Redact the entire value.
-		if (!quote) {
+		if (!quote || /\s$/u.test(assignment[2]!)) {
 			nextAssignment.lastIndex = valueStart;
 			const following = nextAssignment.exec(text);
 			// Consume the whole following delimiter, including its whitespace.
