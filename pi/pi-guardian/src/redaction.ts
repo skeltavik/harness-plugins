@@ -188,7 +188,7 @@ export function stripEvasionCharsWithMap(text: string): { stripped: string; inde
  */
 // Encoded credential projections are deliberately separate from serializable
 // secret entries. Weak keys bind their lifetime to the stat-cached entries.
-type EncodedProjection = { value: string; lead: number; trail: number; base64: boolean };
+type EncodedProjection = { value: string; compact: string; lead: number; trail: number; base64: boolean };
 const encodedProjectionCache = new WeakMap<LocalSecret, { secret: string; variants: EncodedProjection[] }>();
 const MAX_ENCODED_SECRET_BYTES = 64 * 1024;
 const MAX_ENCODED_PROJECTIONS = 4096;
@@ -207,7 +207,7 @@ function encodedProjections(entry: LocalSecret): EncodedProjection[] {
 	const add = (value: string, lead = 0, trail = 0, base64 = false) => {
 		if (value.length < 16 || value === secret) return;
 		if (!variants.some(v => v.value === value && v.lead === lead && v.trail === trail && v.base64 === base64)) {
-			variants.push({ value, lead, trail, base64 });
+			variants.push({ value, compact: value.replace(/[ \t\r\n]/g, ""), lead, trail, base64 });
 		}
 	};
 	const addBase64 = (value: string, lead = 0, trail = 0) => {
@@ -258,9 +258,9 @@ function appendEncodedSpans(
 	if (!candidates.length) return true;
 	if (candidates.length * text.length * 3 > MAX_ENCODED_SCAN_WORK) return false;
 	const isBase64Char = (c: string | undefined) => c !== undefined && /[A-Za-z0-9+/_-]/u.test(c);
-	const scan = (view: string, map: number[] | undefined, compact: boolean) => {
+	const scan = (view: string, map: (() => number[]) | undefined, compact: boolean) => {
 		for (const { variant, entry } of candidates) {
-			const needle = compact ? variant.value.replace(/[ \t\r\n]/g, "") : variant.value;
+			const needle = compact ? variant.compact : variant.value;
 			if (needle.length < 16 || needle.length > view.length) continue;
 			for (let idx = view.indexOf(needle); idx >= 0; idx = view.indexOf(needle, idx + 1)) {
 				let start = idx, end = idx + needle.length;
@@ -275,8 +275,9 @@ function appendEncodedSpans(
 					// Include a padded final quantum, never expose its remaining bytes.
 					for (let n = 0; n < 2 && view[end] === "="; n++) end++;
 				}
-				const origStart = map ? map[start]! : start;
-				const origEnd = map ? map[end - 1]! + 1 : end;
+				const indices = map?.();
+				const origStart = indices ? indices[start]! : start;
+				const origEnd = indices ? indices[end - 1]! + 1 : end;
 				if (compact && origEnd - origStart === end - start && needle === variant.value) continue;
 				if (spans.length >= spanLimit) return false;
 				spans.push({ start: origStart, end: origEnd, replacement: "<redacted:encoded:" + entry.label + ">" });
@@ -287,21 +288,27 @@ function appendEncodedSpans(
 	// stripped already handles ANSI/control and zero-width evasion, so its
 	// original-index map also covers encoded strings split by those characters.
 	if (!scan(text, undefined, false)) return false;
-	if (stripped !== text && !scan(stripped, indexMap, false)) return false;
+	if (stripped !== text && !scan(stripped, () => indexMap, false)) return false;
 	if (!/[ \t\r\n]/u.test(stripped)) return true;
 	// Avoid building the whitespace map for ordinary short/non-encoding
 	// fragments. This does not require a fixed line length or chunk size.
 	if (!/(?:[A-Za-z0-9+/_=%-][ \t\r\n]*){16}/u.test(stripped) &&
 		!candidates.some(({variant}) => !variant.base64 && /[^A-Za-z0-9+/_=%-]/u.test(variant.value))) return true;
-	let compact = "";
-	const compactMap: number[] = [];
-	for (let i = 0; i < stripped.length; i++) {
-		const c = stripped[i]!;
-		if (c === " " || c === "\t" || c === "\n" || c === "\r") continue;
-		compact += c;
-		compactMap.push(indexMap[i]!);
-	}
-	return scan(compact, compactMap, true);
+	const compact = stripped.replace(/[ \t\r\n]/g, "");
+	let compactMap: number[] | undefined;
+	// Ordinary text pays only the native string projection/search; construct
+	// the index map lazily when an encoded match actually needs replacement.
+	const getCompactMap = () => {
+		if (compactMap) return compactMap;
+		compactMap = [];
+		for (let i = 0; i < stripped.length; i++) {
+			const c = stripped[i]!;
+			if (c === " " || c === "\t" || c === "\n" || c === "\r") continue;
+			compactMap.push(indexMap[i]!);
+		}
+		return compactMap;
+	};
+	return scan(compact, getCompactMap, true);
 }
 
 export function scrubExactAndControlSplitSecrets(
