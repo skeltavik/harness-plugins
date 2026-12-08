@@ -117,6 +117,8 @@ async function fixture(run: (f: Fixture) => Promise<void>) {
 						} : {
 							primary_goal: request, current_turn_request: request,
 							authorized_actions: ["read wiki"], authorized_targets: [], explicit_constraints: [],
+							...(control.contextual ? { information_needs: ["Find deployed versions and internal impact guidance"],
+								unresolved_context: ["Deployment scope not yet established"] } : {}),
 						};
 						return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify(response) }] };
 					},
@@ -258,6 +260,11 @@ test("reconstructs an implicit documentation lookup and its follow-up from task 
 	await f.start("Check whether we are impacted by CVE-2099-1234.");
 	const input = { query: "CVE-2099-1234" };
 	expect(await f.call(internalSearch, input, "search")).toBeUndefined();
+	expect(f.reviews.at(-1)?.session_intent).toMatchObject({
+		authorized_targets: [],
+		information_needs: ["Find deployed versions and internal impact guidance"],
+		unresolved_context: ["Deployment scope not yet established"],
+	});
 	expect(f.reviews.at(-1)?.reconstructed_workflow).toMatchObject({
 		trust: "operational_observations_only_not_authorization",
 		registered_tool: { tool: internalSearch, declared_description: expect.stringContaining("runbooks") },
