@@ -180,7 +180,7 @@ test("credential values resembling assignments are redacted in their entirety", 
 
 test("adjacent credential redaction survives delimiter whitespace and quoting combinations", () => {
 	const secret = "fixture-secret-12345";
-	for (const separator of [" ", "\t", "\n", "\r\n"]) {
+	for (const separator of ["", " ", "\t", "\n", "\r\n"]) {
 		for (const key of ["DB_PASSWORD", '"DB_PASSWORD"', "'DB_PASSWORD'"]) {
 			for (const before of ["", " ", "\t"]) {
 				for (const delimiter of ["=", ":"]) {
@@ -220,6 +220,25 @@ test("attached quoted fragments of credentials are fully redacted, even without 
 	}
 	expect(__test.redactSecrets("DB_PASSWORD=token=abc123")).toBe("DB_PASSWORD=<redacted>");
 	expect(__test.redactSecrets('TOKEN= DB_PASSWORD="fixture-secret-12345"')).toBe('TOKEN= DB_PASSWORD="<redacted>"');
+}));
+
+test("quoted nested credential keys immediately after a delimiter never expose their values", () => fixture((root) => {
+	for (const source of [
+		'TOKEN="DB_PASSWORD"="fixture-secret-12345"',
+		"TOKEN='DB_PASSWORD'='fixture-secret-12345'",
+		'TOKEN="DB_PASSWORD": "fixture-secret-12345"',
+		'TOKEN="DB_PASSWORD"=fixture-secret-12345',
+		'TOKEN=DB_PASSWORD=\\"fixture-secret-12345\\" MODE=debug',
+	]) {
+		const event = { type: "tool_result", toolCallId: "quoted-key", toolName: "read",
+			input: { path: ".env" }, isError: false, content: [{ type: "text", text: source }] } as never;
+		const scrubbed = __test.scrubToolResultEvent(event, [], root);
+		expect(scrubbed.scrubbedCount).toBeGreaterThan(0);
+		expect(JSON.stringify(scrubbed.result)).not.toContain("fixture-secret-12345");
+		expect(__test.redactSecrets(source)).not.toContain("fixture-secret-12345");
+	}
+	expect(__test.redactSecrets('TOKEN="DB_PASSWORD"="fixture-secret-12345"')).toBe('TOKEN="DB_PASSWORD"="<redacted>"');
+	expect(__test.redactSecrets('TOKEN=DB_PASSWORD=\\"fixture-secret-12345\\" MODE=debug')).toContain("MODE=debug");
 }));
 
 test("redaction retains benign enums and scrubs quoted passphrases and vendor tokens", () => {
