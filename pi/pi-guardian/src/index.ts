@@ -865,7 +865,7 @@ function redactCredentialAssignments(text: string): string {
 			// safer to redact as the original credential's value.
 			if (following && keyHasSecretKeyword(following[1]!) &&
 				(following[0].length > match[0].length ||
-					(!quote && following[0].length === match[0].length &&
+					(!quote &&
 						/^(?:["']|\\["'])/.test(text.slice(nextAssignment.lastIndex, nextAssignment.lastIndex + 2))))) continue;
 		}
 
