@@ -893,7 +893,7 @@ function isSecretBearingToolResult(event: ToolResultEvent, cwd: string): boolean
 			seesDirectSensitiveRead("bash", event.input, cwd, isReadSensitivePath)) return true;
 		const segments = splitUnquotedShellSegments(event.input.command);
 		for (const seg of segments) {
-			const tokens = seg.split(/\s+/).filter(Boolean);
+			const tokens = seg.match(/(?:[^\s"\x27]+|"[^"]*"|\x27[^\x27]*\x27)+/g) ?? [];
 			while (tokens[0] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
 			if (tokens.length === 0) continue;
 			// A redirect can attach to the filename without whitespace.
@@ -1327,8 +1327,8 @@ function upsertLearnedPrecedent(
 	});
 
 	const now = Date.now();
-		const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
-		const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
+	const savedAction = cleanAction ? truncateText(cleanAction, 260) : undefined;
+	const normNote = cleanNote ? normalizeForDedupe(cleanNote) : "";
 
 	const sameScope = (p: LearnedPrecedent) => p.kind === entry.kind && p.scope === entry.scope &&
 		(entry.scope !== "project" || p.projectCwd === entry.projectCwd);
@@ -2275,8 +2275,8 @@ function shouldDeferCodemodeToNestedCalls(code: string): boolean {
 		}
 	}
 	if (/\b(?:models|globalThis|eval|Function|constructor|__proto__|prototype|this|Reflect|Proxy)\b/u.test(syntax)) return false;
-	return /\btools\s*\.\s*[\p{L}_$][\p{L}\p{N}_$]*\s*\(/u.test(syntax) ||
-		/\b(?:describeNamespace|describeTool|searchTools)\s*\(|\bALL_TOOLS\b/u.test(syntax);
+	return /(?<![\p{L}\p{N}_$.\u200c\u200d])tools\s*\.\s*[\p{L}_$][\p{L}\p{N}_$]*\s*\(/u.test(syntax) ||
+		/(?<![\p{L}\p{N}_$.\u200c\u200d])(?:(?:describeNamespace|describeTool|searchTools)\s*\(|ALL_TOOLS\b)/u.test(syntax);
 }
 
 /**
@@ -2316,7 +2316,7 @@ function canSkipWorkspaceRead(raw: unknown, cwd: string): boolean {
 		if (isAbsolute(raw) && isSafeTempFilePath(target, cwd) &&
 			lstatSync(target).isFile() && stat.isFile() && stat.nlink === 1 &&
 			(process.getuid === undefined || stat.uid === process.getuid()) &&
-			["/tmp", process.env.TMPDIR?.trim()].some(dir => dir && dirname(candidate) === resolveRealPathBestEffort(dir))) return true;
+			["/tmp", process.env.TMPDIR?.trim()].some(dir => dir && dirname(target) === resolve(dir) && dirname(candidate) === resolveRealPathBestEffort(dir))) return true;
 		if (root === dirname(root) || root === resolveRealPathBestEffort(homedir())) return false;
 		const path = relative(root, candidate);
 		return path !== "" && path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path)
