@@ -75,6 +75,59 @@ describe("context and output", () => {
 	});
 });
 
+function dutchConversation(reply: string, request = "Kun je de trage zoekfunctie verbeteren?") {
+	return [
+		{ type: "message", message: { role: "user", content: request } },
+		{ type: "message", message: { role: "assistant", stopReason: "stop", content: reply } },
+	];
+}
+
+describe("Nederlandstalige vervolggesprekken", () => {
+	test.each([
+		"De wijziging is klaar. Alle tests slagen.",
+		"De wijziging is klaar. Heb je nog vragen?",
+		"De FAQ bevat de volgende vraag:\n> Wil je dat ik de tests draai?\nDe FAQ is opgeslagen.",
+		"Het voorbeeld staat in README.md:\n```md\nWil je zelf kiezen?\n```",
+		"Gebruik de waarde `Wil je dit verwijderen?`",
+		"De documentatie staat op https://example.test/zoeken?",
+		"## Waarom?\nDe extra index voorkomt een volledige scan.",
+	])("slaat een afgerond antwoord zonder echte vervolgvraag over: %s", (reply) => {
+		expect(conversationExcerpt(dutchConversation(reply))).toBeUndefined();
+	});
+
+	test.each([
+		"Ik heb de trage query gevonden. Wil je dat ik ook de index toevoeg?",
+		"Komt dat overeen met je verwachtingen?",
+		"### Welke aanpak heeft je voorkeur?\n- Een index\n- Een andere query",
+		"Kies uit deze twee opties:\n- Alleen een index toevoegen.\n- De query herschrijven.",
+		"Laat me weten welke aanpak je voorkeur heeft.\n- Snelste oplossing\n- Grootste winst op termijn",
+	])("herkent een open vraag of keuze: %s", (reply) => {
+		expect(conversationExcerpt(dutchConversation(reply))).toContain("trage zoekfunctie");
+	});
+
+	test("behoudt de vraag en opties vóór een lange uitleg en de nieuwste gebruikersvraag", () => {
+		const request = "Verbeter zoeken op artikelnummer. " + "Achtergrond. ".repeat(150) + "Gebruik geen extra afhankelijkheden.";
+		const followUp = "Welke aanpak wil je?\n1. Voeg een index toe.\n2. Herschrijf de query.";
+		const reply = "Ik zie twee mogelijkheden.\n" + followUp + "\n\n" + "Technische toelichting. ".repeat(100) + "Einde toelichting.";
+		const olderTurns = [
+			...dutchConversation("Ik heb de stijlen aangepast.", "Pas eerst de kleuren aan."),
+			...dutchConversation("Alle componenten zijn gecontroleerd.", "Controleer daarna de formulieren."),
+		];
+		const excerpt = JSON.parse(conversationExcerpt([...olderTurns, ...dutchConversation(reply, request)])!);
+		expect(excerpt.at(-2).text).toContain("Verbeter zoeken op artikelnummer.");
+		expect(excerpt.at(-2).text).toContain("Gebruik geen extra afhankelijkheden.");
+		expect(excerpt.at(-1).text).toContain(followUp);
+		expect(excerpt.at(-1).text).not.toContain("Einde toelichting.");
+		const middle = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + reply))!);
+		expect(middle.at(-1).text).toContain(followUp);
+		const late = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + followUp))!);
+		expect(late.at(-1).text).toContain(followUp);
+		const singleLine = "Geschiedenis. ".repeat(100) + "Welke optie wil je? " + "Daarna volgt een toelichting. ".repeat(80);
+		const inline = JSON.parse(conversationExcerpt(dutchConversation(singleLine))!);
+		expect(inline.at(-1).text).toContain("Welke optie wil je?");
+	});
+});
+
 test("a real Pi editor keeps its cursor and borders; accepting inserts without sending", () => {
 	const editor = createEditor();
 	const initial = editor.render(40);
@@ -123,7 +176,7 @@ test("unrelated drafts and autocomplete retain normal key behavior", () => {
 	expect(suggestion).toBeUndefined();
 });
 
-test("wraps the existing editor, stays TUI-only and ignores cancelled responses", async () => {
+test("calls the model only for an unresolved Dutch follow-up in an idle TUI and ignores cancelled responses", async () => {
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -132,14 +185,17 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	let calls = 0;
 	let priorCreates = 0;
 	let signal: AbortSignal | undefined;
+	let sentExcerpt: string | undefined;
+	let currentBranch: Parameters<typeof conversationExcerpt>[0] = branch;
 	let editor = createEditor();
 	let factory: Factory = () => { priorCreates++; return createEditor(); };
 	const ctx = {
 		mode: "print", model: {}, isIdle: () => true,
-		sessionManager: { getBranch: () => branch },
-		modelRegistry: { complete: (_m: unknown, _req: unknown, options: { signal: AbortSignal }) => {
+		sessionManager: { getBranch: () => currentBranch },
+		modelRegistry: { complete: (_m: unknown, req: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
 			calls++;
 			signal = options.signal;
+			sentExcerpt = req.messages[0].content;
 			return new Promise<typeof reply>((r) => { resolve = r; });
 		} },
 		ui: {
@@ -166,14 +222,32 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	settled();
 	expect(calls).toBe(0);
 	ctx.mode = "tui";
+	currentBranch = dutchConversation("De tests zijn gedraaid. Alles is geslaagd.");
+	settled();
+	await Bun.sleep(350);
+	expect(calls).toBe(0);
+	expect(priorCreates).toBe(0);
+	currentBranch = dutchConversation("Wil je dat ik de tests draai?\n" + "Extra toelichting. ".repeat(120), "Kun je de wijziging nakijken?");
 	settled();
 	expect(priorCreates).toBe(1);
-	events.get("agent_start")!({}, ctx);
+	expect(calls).toBe(0); // give the user time to start typing
+	editor.handleInput("Nee");
+	editor.setText("");
+	await Bun.sleep(350);
+	expect(calls).toBe(0); // even if the draft was immediately cleared again
+	settled();
+	await Bun.sleep(350);
+	expect(calls).toBe(1);
+	expect(sentExcerpt).toContain("Wil je dat ik de tests draai?");
+	expect(sentExcerpt).toContain("Kun je de wijziging nakijken?");
+	editor.handleInput("Nee");
 	expect(signal?.aborted).toBe(true);
 	resolve(reply);
 	await Promise.resolve();
+	editor.setText("");
 	expect(editor.render(40)[1]).not.toContain("de tests");
 	settled();
+	await Bun.sleep(350);
 	resolve(reply);
 	await Promise.resolve();
 	expect(editor.render(40)[1]).toContain("de tests");
@@ -186,17 +260,21 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	};
 	restart(otherDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(2); // a malformed preference in another profile never opts in
 	restart(agentDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(3); // opt-in survives an extension restart
 	const replyAfterDisable = resolve;
 	await commands.get("next-prompt")!.handler("off", ctx);
 	expect(signal?.aborted).toBe(true);
 	replyAfterDisable(reply);
 	await Promise.resolve();
+	expect(editor.render(40)[1]).not.toContain("de tests");
 	restart(agentDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(3);
 	expect(editor.render(40)[1]).not.toContain("de tests");
 });

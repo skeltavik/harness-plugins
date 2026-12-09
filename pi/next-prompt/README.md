@@ -1,6 +1,6 @@
 # Next Prompt for Pi
 
-OMP-style follow-up suggestions for Pi 1.6.1+. After a completed reply, the extension can show one dim suggestion inside the interactive editor. It asks the active model to predict what **you** would say next, in your language, and may show nothing when there is no clear follow-up.
+OMP-style follow-up suggestions for Pi 1.6.1+. After a reply that appears to ask a follow-up question or invite a choice, the extension waits briefly to see if you start typing. If the editor stays empty, it asks the active model to predict what **you** would say next, in your language, and can show one dim suggestion. Finished replies without a follow-up are skipped.
 
 ```sh
 pi install "$HOME/src/harness-plugins/pi/next-prompt"
@@ -16,7 +16,7 @@ The extension decorates Pi's existing editor (including the Nerd Footer editor),
 
 ## Context and usage
 
-A prediction takes one extra request to the **same active model**, with an eight-second deadline. It receives up to six recent user/assistant messages (1,000 characters each, 4,000 total text characters), not raw tool results, tool arguments, images, or reasoning blocks. The text of a normal message may still contain pasted code, logs, or secrets. Common credential forms are redacted on a best-effort basis; leave suggestions off in profiles where no extra request is appropriate. No predictions are stored or submitted automatically, and no requests run in RPC or print mode.
+A prediction takes one extra request to the **same active model**, with an eight-second deadline. It receives excerpts from up to six recent user/assistant messages (1,000 characters each, 4,000 total text characters), prioritizing the latest user request and the area around the assistant's follow-up rather than always taking the end of the reply. It does not send raw tool results, tool arguments, images, or reasoning blocks. The text of a normal message may still contain pasted code, logs, or secrets. Common credential forms are redacted on a best-effort basis; leave suggestions off in profiles where no extra request is appropriate. No predictions are stored or submitted automatically, and no requests run in RPC or print mode.
 
 ## Development
 

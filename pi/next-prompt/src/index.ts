@@ -3,10 +3,11 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { decorateEditor } from "./editor.ts";
+import { decorateEditor, supportsGhostText } from "./editor.ts";
 import { conversationExcerpt, INSTRUCTIONS, parseSuggestion } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
+const PREDICTION_DELAY_MS = 300;
 
 function loadEnabled(path: string): boolean {
 	try {
@@ -31,57 +32,64 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	const settingsPath = join(agentDir, "next-prompt.json");
 	let enabled = loadEnabled(settingsPath);
 	let suggestion: string | undefined;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	let request: AbortController | undefined;
 	let editorTui: TUI | undefined;
+	let editorSupported = false;
 	const ownFactories = new WeakSet<EditorFactory>();
 
-	function clearSuggestion() {
+	function cancelPrediction() {
+		clearTimeout(timer);
+		timer = undefined;
 		request?.abort();
 		request = undefined;
+	}
+
+	function clearSuggestion() {
+		cancelPrediction();
 		suggestion = undefined;
 		editorTui?.requestRender();
 	}
 
-	function ensureEditor(ctx: ExtensionContext) {
+	function ensureEditor(ctx: ExtensionContext): boolean {
 		const previous = ctx.ui.getEditorComponent();
-		if (previous && ownFactories.has(previous)) return;
+		if (previous && ownFactories.has(previous)) return editorSupported;
 		const factory: EditorFactory = (tui, theme, keys) => {
 			editorTui = tui;
 			const editor = previous ? previous(tui, theme, keys) : new CustomEditor(tui, theme, keys);
+			editorSupported = supportsGhostText(editor);
 			return decorateEditor(editor, {
 				getSuggestion: () => suggestion,
 				clearSuggestion,
+				onInput: (editor) => {
+					if ((timer || request) && editor.getText() !== "") cancelPrediction();
+				},
 				dim: (text) => ctx.ui.theme.fg("dim", text),
 			});
 		};
 		ownFactories.add(factory);
 		ctx.ui.setEditorComponent(factory);
+		return editorSupported;
 	}
 
-	async function predict(ctx: ExtensionContext) {
-		const model = ctx.model;
-		if (!enabled || ctx.mode !== "tui" || !model || !ctx.isIdle() || ctx.ui.getEditorText() !== "") return;
-		const excerpt = conversationExcerpt(ctx.sessionManager.getBranch());
-		if (excerpt === undefined) return;
+	function canPredict(ctx: ExtensionContext): boolean {
+		return enabled && ctx.mode === "tui" && ctx.isIdle() && ctx.ui.getEditorText() === "";
+	}
+
+	async function predict(ctx: ExtensionContext, model: NonNullable<ExtensionContext["model"]>, excerpt: string) {
 		const controller = new AbortController();
-		request = controller;
-		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
 		try {
-			ensureEditor(ctx);
+			if (ctx.model !== model || !canPredict(ctx) || !ensureEditor(ctx)) return;
+			request = controller;
+			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
 			const reply = await ctx.modelRegistry.complete(model, {
 				systemPrompt: INSTRUCTIONS,
 				messages: [{ role: "user", content: excerpt, timestamp: Date.now() }],
 			}, { signal, maxTokens: 140 });
-			if (signal.aborted || request !== controller || !ctx.isIdle() || ctx.model !== model ||
+			if (signal.aborted || request !== controller || ctx.model !== model || !canPredict(ctx) ||
 				(reply.stopReason !== "stop" && reply.stopReason !== "length")) return;
 			const result = parseSuggestion(reply.content.map((part) => part.type === "text" ? part.text : "").join(""));
-			if (!result) return;
-			// Don't recreate an editor with a live draft if another extension replaced ours.
-			const factory = ctx.ui.getEditorComponent();
-			if (!factory || !ownFactories.has(factory)) {
-				if (ctx.ui.getEditorText() !== "") return;
-				ensureEditor(ctx);
-			}
+			if (!result || !ensureEditor(ctx)) return;
 			suggestion = result;
 			editorTui?.requestRender();
 		} catch {
@@ -93,7 +101,18 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 
 	pi.on("agent_settled", (event, ctx) => {
 		clearSuggestion();
-		if (!event.aborted) void predict(ctx); // Never block Pi's settled-event dispatch on model I/O.
+		const model = ctx.model;
+		if (event.aborted || !model || !canPredict(ctx)) return;
+		try {
+			const excerpt = conversationExcerpt(ctx.sessionManager.getBranch());
+			if (excerpt === undefined || !ensureEditor(ctx)) return;
+			timer = setTimeout(() => {
+				timer = undefined;
+				void predict(ctx, model, excerpt);
+			}, PREDICTION_DELAY_MS);
+		} catch {
+			// A failed editor setup should not affect the session either.
+		}
 	});
 	pi.on("agent_start", clearSuggestion);
 	pi.on("input", clearSuggestion);
