@@ -329,7 +329,11 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 		calls, notices, agentDir,
 		command: (args: string) => commands.get("next-prompt")!.handler(args, ctx),
 		run: async () => { events.get("agent_settled")!({ aborted: false }, ctx); await Bun.sleep(350); },
-		render: () => editor.render(40).join("\n"),
+		// Assert visible text, not the Pi TUI cursor or focused-character markers.
+		renderVisibleText: () => editor.render(40).join("\n")
+			.replaceAll(CURSOR_MARKER, "")
+			.replaceAll("\u001b_pi:fc\u0007", "")
+			.replaceAll("\u001b_pi:/fc\u0007", ""),
 	};
 }
 
@@ -348,8 +352,8 @@ describe("reasoning-aware prediction requests", () => {
 		expect(options.maxTokens).toBe(budget);
 		expect(options.disableContinuation).toBe(true);
 		expect(options.onPayload).toBeUndefined();
-		expect(fixture.render()).toContain("Draai de tests");
-		expect(fixture.render()).not.toContain("Not a suggestion");
+		expect(fixture.renderVisibleText()).toContain("Draai de tests");
+		expect(fixture.renderVisibleText()).not.toContain("Not a suggestion");
 	});
 
 	test.each(["openai-responses", "openai-completions"])("explicitly disables reasoning for %s", async (api) => {
@@ -366,14 +370,14 @@ describe("reasoning-aware prediction requests", () => {
 			? { ...payload, reasoning: { effort: "none" } }
 			: { ...payload, reasoning_effort: "none" });
 		expect(options.onPayload!(null)).toBeNull();
-		expect(fixture.render()).toContain("Draai de tests");
+		expect(fixture.renderVisibleText()).toContain("Draai de tests");
 	});
 
 	test("does not display truncated predictions", async () => {
 		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true }, {}, "length");
 		await fixture.run();
 		expect(fixture.calls).toHaveLength(1);
-		expect(fixture.render()).not.toContain("Draai de tests");
+		expect(fixture.renderVisibleText()).not.toContain("Draai de tests");
 	});
 });
 
