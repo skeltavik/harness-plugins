@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -189,14 +189,15 @@ test("calls the model only for an unresolved Dutch follow-up in an idle TUI and 
 	let currentBranch: Parameters<typeof conversationExcerpt>[0] = branch;
 	let editor = createEditor();
 	let factory: Factory = () => { priorCreates++; return createEditor(); };
+	const model = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
 	const ctx = {
-		mode: "print", model: {}, isIdle: () => true,
+		mode: "print", model, isIdle: () => true,
 		sessionManager: { getBranch: () => currentBranch },
-		modelRegistry: { complete: (_m: unknown, req: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
+		modelRegistry: { getAvailable: () => [model], streamSimple: (_m: unknown, req: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
 			calls++;
 			signal = options.signal;
 			sentExcerpt = req.messages[0].content;
-			return new Promise<typeof reply>((r) => { resolve = r; });
+			return { result: () => new Promise<typeof reply>((r) => { resolve = r; }) };
 		} },
 		ui: {
 			getEditorText: () => editor.getText(), getEditorComponent: () => factory,
@@ -277,4 +278,148 @@ test("calls the model only for an unresolved Dutch follow-up in an idle TUI and 
 	await Bun.sleep(350);
 	expect(calls).toBe(3);
 	expect(editor.render(40)[1]).not.toContain("de tests");
+});
+
+
+type TestModel = {
+	provider: string; id: string; api: string; reasoning: boolean; maxTokens?: number;
+	thinkingLevelMap?: { off?: string | null; minimal?: string | null; low?: string | null };
+};
+type TestOptions = {
+	signal: AbortSignal; maxTokens: number; reasoning?: string; disableContinuation?: boolean;
+	onPayload?: (payload: unknown) => unknown;
+};
+const sessionModel: TestModel = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
+const smallModel: TestModel = { provider: "hosted", id: "small", api: "openai-responses", reasoning: true, thinkingLevelMap: { off: "none" } };
+
+function predictionFixture(active: TestModel, available: TestModel[], settings: object = { enabled: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
+	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
+	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
+	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
+	const calls: { model: TestModel; options: TestOptions }[] = [];
+	const notices: string[] = [];
+	let editor = createEditor();
+	let factory: Factory = () => createEditor();
+	const ctx = {
+		mode: "tui", model: active, isIdle: () => true,
+		sessionManager: { getBranch: () => branch },
+		modelRegistry: {
+			getAvailable: () => available,
+			streamSimple: (model: TestModel, _context: unknown, options: TestOptions) => {
+				calls.push({ model, options });
+				return { result: async () => ({ stopReason, content: [
+					{ type: "thinking", text: "Not a suggestion" },
+					{ type: "text", text: "Draai de tests" },
+				] }) };
+			},
+		},
+		ui: {
+			getEditorText: () => editor.getText(), getEditorComponent: () => factory,
+			setEditorComponent: (next: Factory) => { factory = next; editor = next(tui, theme, {} as never) as Editor; },
+			theme: { fg: (_token: string, value: string) => value }, notify: (message: string) => { notices.push(message); },
+		},
+	};
+	const api = { on: events.set.bind(events), registerCommand: commands.set.bind(commands) } as unknown as ExtensionAPI;
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-next-prompt-"));
+	agentDirs.push(agentDir);
+	writeFileSync(join(agentDir, "next-prompt.json"), JSON.stringify(settings));
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify(hostSettings));
+	nextPrompt(api, agentDir);
+	return {
+		calls, notices, agentDir,
+		command: (args: string) => commands.get("next-prompt")!.handler(args, ctx),
+		run: async () => { events.get("agent_settled")!({ aborted: false }, ctx); await Bun.sleep(350); },
+		render: () => editor.render(40).join("\n"),
+	};
+}
+
+describe("reasoning-aware prediction requests", () => {
+	test.each([
+		{ name: "mandatory low", model: { ...sessionModel, reasoning: true, maxTokens: 4096, thinkingLevelMap: { off: null, minimal: null, low: "low" } }, effort: "low", budget: 1164 },
+		{ name: "mandatory minimal", model: { ...sessionModel, reasoning: true, maxTokens: 4096, thinkingLevelMap: { off: null, minimal: "minimal" } }, effort: "minimal", budget: 1164 },
+		{ name: "mandatory model limit", model: { ...sessionModel, reasoning: true, maxTokens: 600, thinkingLevelMap: { off: null } }, effort: "minimal", budget: 600 },
+		{ name: "ordinary", model: sessionModel, effort: undefined, budget: 140 },
+	])("$name", async ({ model, effort, budget }) => {
+		const fixture = predictionFixture(model, [model]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		const { options } = fixture.calls[0]!;
+		expect(options.reasoning).toBe(effort);
+		expect(options.maxTokens).toBe(budget);
+		expect(options.disableContinuation).toBe(true);
+		expect(options.onPayload).toBeUndefined();
+		expect(fixture.render()).toContain("Draai de tests");
+		expect(fixture.render()).not.toContain("Not a suggestion");
+	});
+
+	test.each(["openai-responses", "openai-completions"])("explicitly disables reasoning for %s", async (api) => {
+		const model = { ...smallModel, api };
+		const fixture = predictionFixture(model, [model]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		const { options } = fixture.calls[0]!;
+		expect(options.maxTokens).toBe(140);
+		expect(options.reasoning).toBeUndefined();
+		expect(options.disableContinuation).toBe(true);
+		const payload = { model: "test", temperature: 0 };
+		expect(options.onPayload!(payload)).toEqual(api === "openai-responses"
+			? { ...payload, reasoning: { effort: "none" } }
+			: { ...payload, reasoning_effort: "none" });
+		expect(options.onPayload!(null)).toBeNull();
+		expect(fixture.render()).toContain("Draai de tests");
+	});
+
+	test("does not display truncated predictions", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true }, {}, "length");
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		expect(fixture.render()).not.toContain("Draai de tests");
+	});
+});
+
+describe("prediction model privacy and availability", () => {
+	test("legacy settings remain session-only even with a hosted smallModel", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel]);
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("model: local/session");
+	});
+
+	test.each(["hosted/small", { provider: "hosted", id: "small" }, { provider: "hosted", modelId: "small" }])("small mode resolves host setting %j", async (selector) => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { enabled: true, model: "small" }, { smallModel: selector });
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("model: hosted/small");
+	});
+
+	test("small mode falls back only to an available session model", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true, model: "small" });
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
+		const unavailable = predictionFixture(sessionModel, [], { enabled: true, model: "small" });
+		await unavailable.run();
+		expect(unavailable.calls).toHaveLength(0);
+	});
+
+	test("session mode never uses another model if the session model is unavailable", async () => {
+		const fixture = predictionFixture(sessionModel, [smallModel]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(0);
+	});
+
+	test("model preference is explicit, persistent and independent of enablement", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { enabled: false });
+		await fixture.command("model small");
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(0);
+		await fixture.command("on");
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
+		await fixture.command("model session");
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel, sessionModel]);
+		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ enabled: true, model: "session" });
+	});
 });
