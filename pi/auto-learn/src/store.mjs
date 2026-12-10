@@ -15,6 +15,9 @@ function validateFile(s){if(!s.isFile()||s.nlink!==1||s.size>64000)throw Error("
 function regular(p){const s=stat(p);return s?validateFile(s):null;}
 function syncDir(p){const fd=openSync(p,constants.O_RDONLY);try{fsyncSync(fd);}finally{closeSync(fd);}}
 const utf8=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
+export function validExpiry(value){
+  return value===null||(Number.isSafeInteger(value)&&value>Date.now()&&value<=8_640_000_000_000_000);
+}
 export class Store {
   constructor(stateDir,root){
     mkdirSync(stateDir,{recursive:true,mode:0o700});this.stateDir=realpathSync(stateDir);
@@ -82,7 +85,9 @@ export class Store {
       return [{id:row.id,kind:row.kind,payload}];
     });
   }
-  discard(id){this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'").run(id);}
+  discard(id){
+    return this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM operations WHERE proposal_id=?)").run(id,id).changes===1;
+  }
   pending(session,entry,digest,signals){this.db.prepare("INSERT OR IGNORE INTO pending_candidates VALUES(?,?,?,?,?,'pending')").run(session,entry,Date.now(),digest,JSON.stringify(signals));}
   pendingFor(session){return this.db.prepare("SELECT * FROM pending_candidates WHERE session_id=? AND status='pending' ORDER BY created").all(session);}
   finish(session,entry,status){this.db.prepare("UPDATE pending_candidates SET status=? WHERE session_id=? AND entry_id=?").run(status,session,entry);}
@@ -165,7 +170,7 @@ export class Store {
   }
   /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] */
   addFact({scope,content,expires_at=null,source},proposalId=null){
-    if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||(expires_at!==null&&(!Number.isSafeInteger(expires_at)||expires_at<=Date.now())))throw Error("Invalid fact");
+    if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||!validExpiry(expires_at))throw Error("Invalid fact");
     const id=randomUUID();
     this.tx(()=>{
       if(proposalId&&this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId)?.status!=="pending")throw Error("Proposal no longer pending");

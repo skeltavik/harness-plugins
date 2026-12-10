@@ -23,7 +23,10 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
     sessionManager: { getSessionId: () => "fixture-session" },
     ui: {
       notify: message => notifications.push(message),
-      select: async (title, options) => { dialogs.push({ title, options }); return choice; },
+      select: async (title, options) => {
+        dialogs.push({ title, options });
+        return typeof choice === "function" ? choice(title, options) : choice;
+      },
     },
     modelRegistry: {
       getAvailable: () => [],
@@ -50,6 +53,7 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
     assert.equal((await invoke("manage_skill", fact)).isError, true);
     await command("classifier fixture/classifier");
     assert.equal((await invoke("manage_skill", { ...fact, expires_at: 1 })).isError, true);
+    assert.equal((await invoke("manage_skill", { ...fact, expires_at: Number.MAX_SAFE_INTEGER })).isError, true);
     assert.deepEqual(screened, []);
 
     assert.equal((await invoke("manage_skill", fact)).isError, false);
@@ -66,6 +70,14 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
     assert.deepEqual(await recall(other), []);
     await command("facts", other);
     assert.equal(notifications.at(-1), "[]");
+
+    await invoke("manage_skill", { ...fact, content: "The fixture runtime supports SQLite." });
+    await invoke("manage_skill", { ...fact, content: "The fixture runtime includes Git." });
+    choice = (title, options) => title === "Select a proposal" ? options.at(-1) : "Apply";
+    await command("review");
+    const [, preview] = dialogs.slice(-2);
+    const selectedFact = preview.title.split("\n").at(-1);
+    assert.deepEqual(new Set(await recall(project)), new Set([fact.content, selectedFact]));
   } finally {
     handlers.get("session_shutdown")({}, project);
     rmSync(dir, { recursive: true, force: true });

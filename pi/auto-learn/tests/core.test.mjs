@@ -53,16 +53,40 @@ test("two stores share WAL state and stale proposals cannot overwrite",()=>{
     const undo=a.undoPlan();a.apply(undo);assert.equal(a.read(name+"/SKILL.md"),p.files[0].after);assert.match(a.historyLog(),/autolearn\(undo\)/);
   }finally{a?.close();b?.close();rmSync(dir,{recursive:true,force:true});}
 });
-test("prepared journal resumes after simulated interruption",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-recovery-"));let a;
-  try{
-    a=new Store(join(dir,"state"),join(dir,"skills"));const p=makePlan(name,create,a.originals(name));
-    a.db.prepare("INSERT INTO operations(id,created,phase,payload) VALUES(?,?,?,?)").run("fixture-op",Date.now(),"prepared",JSON.stringify(p));
-    a.write(p.files[0].file,p.files[0].after,null);a.close();
-    a=new Store(join(dir,"state"),join(dir,"skills"));assert.equal(hash(a.read(name+"/SKILL.md")),p.files[0].afterHash);
-    assert.equal(a.db.prepare("SELECT phase FROM operations").get().phase,"finalized");a.recover();
-    assert.equal(a.historyLog().split("\n").length,1);
-  }finally{a?.close();rmSync(dir,{recursive:true,force:true});}
+test("journal recovers a two-file operation exactly once at each interruption point",async t=>{
+  for(const phase of ["prepared","first-file-written","audit-committed"]){
+    await t.test(phase,()=>{
+      const dir=mkdtempSync(join(tmpdir(),"al-recovery-"));let a;
+      const state=join(dir,"state"),skills=join(dir,"skills"),id="fixture-op";
+      try{
+        a=new Store(state,skills);
+        a.apply(makePlan(name,create,a.originals(name)));
+        const plan=makePlan(name,{action:"update",ops:[{
+          op:"create_reference",file:"references/details.md",content:"A fixture detail.\n",
+        }]},a.originals(name));
+        const proposal=a.stage("skill",{plan});
+        a.db.prepare("INSERT INTO operations(id,created,phase,payload,proposal_id) VALUES(?,?,?,?,?)")
+          .run(id,Date.now(),"prepared",JSON.stringify(plan),proposal);
+        if(phase!=="prepared"){
+          const first=plan.files[0];
+          a.write(first.file,first.after,first.baseHash);
+        }
+        if(phase==="audit-committed"){
+          const second=plan.files[1];
+          a.write(second.file,second.after,second.baseHash);
+          a.commit(id,plan);
+        }
+        assert.equal(a.discard(proposal),false);
+        a.close();a=undefined;
+        a=new Store(state,skills);
+        for(const file of plan.files)assert.equal(a.read(file.file),file.after);
+        assert.equal(a.db.prepare("SELECT phase FROM operations WHERE id=?").get(id).phase,"finalized");
+        assert.equal(a.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposal).status,"applied");
+        a.recover();
+        assert.equal(a.historyLog().split("\n").length,2);
+      }finally{a?.close();rmSync(dir,{recursive:true,force:true});}
+    });
+  }
 });
 test("rejects symlinked skills and scopes facts with TTL",()=>{
   const dir=mkdtempSync(join(tmpdir(),"al-facts-"));let s;
