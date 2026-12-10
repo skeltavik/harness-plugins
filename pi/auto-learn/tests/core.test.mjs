@@ -32,7 +32,7 @@ test("security gates block synthetic credentials and fail closed during outage",
   assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:.8})),true),"reject");
   assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:0}))),"propose");
 });
-test("short correction triggers capture",()=>{assert.equal(correction("Nee, gebruik de andere optie"),true);assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
+test("short correction triggers capture",()=>{assert.equal(correction("= 使用另一个选项"),true);assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
 test("capture skips empty evidence and excludes unrelated files",()=>{
   assert.equal(transcript([{type:"message",message:{role:"assistant",content:"An answer"}}]),null);
   const snapshot=transcript([{type:"message",message:{role:"user",content:"SQLite migration"}}]);

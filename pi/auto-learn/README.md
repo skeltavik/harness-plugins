@@ -18,13 +18,13 @@ Commands: `on`, `off`, `propose`, `passive`, `model`, `classifier`, `writer-skil
 
 ## Learning which fact to retrieve
 
-Enable `/autolearn memory observe on` in a project to learn from ordinary interactive corrections. After a question and a completed answer, a reply of `Nee, <exact reviewed fact>` or `No, <exact reviewed fact>` associates that question with the unique active fact. Conflicting observed answers mark the association as disputed. An explicit teaching command takes precedence. Use `/autolearn memory observe off` to stop collecting examples.
+Enable `/autolearn memory observe on` in a project to learn from ordinary interactive corrections. After a user prompt and a completed answer, replying with the exact text of a unique active reviewed fact associates the prompt with that fact. The optional prefix `= ` marks a correction explicitly in any language. Explicitly marked corrections can also trigger the configured proposal writer. Conflicting observed answers mark the association as disputed. An explicit teaching command takes precedence. Use `/autolearn memory observe off` to stop collecting examples.
 
 Use `/autolearn facts` to see reviewed fact IDs. Teach a project-specific lookup with `/autolearn memory teach <fact-id> <example question>`. Use `none` as the label for questions where returning a fact would be misleading. Use distinct examples from actual tasks. Repeating the same wording contributes one vote.
 
 After each label, Auto-Learn tests three similarity thresholds on held-out examples. A rule can influence both prompt recall and the `recall_facts` tool. Every decision must survive deletion of each individual topical term. Conflicting evidence returns the lookup to ordinary full-text search. `/autolearn memory status` shows the selected threshold and the number of supported held-out predictions. `/autolearn memory reset` clears the project's teaching examples and restores ordinary retrieval.
 
-The local database retains up to 256 keyed question signatures per project and the corresponding fact IDs or abstention labels. Pi may keep the original slash command in its session history. Teaching affects local retrieval and requires no provider request. [Research, experiments and limits](research/recall.md)
+Earlier draft examples stored without word order require fresh examples for calibration. The local database retains up to 256 keyed question signatures per project and the corresponding fact IDs or abstention labels. Pi may keep the original slash command in its session history. Teaching affects local retrieval and requires no provider request. [Research, experiments and limits](research/recall.md)
 
 ## Migration and remaining work
 

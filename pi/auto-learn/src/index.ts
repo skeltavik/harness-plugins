@@ -174,13 +174,13 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
       if(mode()==="off"||!s.get("observe:"+scope,false))return;
       const input=event.text.trim();
       if(input.startsWith("/")||input.length>2000||deterministic(input).status!=="clean")return;
-      if(input.endsWith("?")){lastQuestion={scope,session,text:input};return;}
-      const correction=/^(?:nee|no),\s+([^\n]{1,600})$/i.exec(input);
-      if(!correction||previous?.scope!==scope||previous.session!==session)return;
+      lastQuestion={scope,session,text:input};
+      const factText=input.replace(/^[=＝]\s+/u,"");
+      if(factText.length>600||previous?.scope!==scope||previous.session!==session)return;
       const messages=ctx.sessionManager.getBranch().slice(-24).flatMap(entry=>entry.type==="message"?[entry.message]:[]);
       const question=messages.at(-2),answer=messages.at(-1);
       if(question?.role==="user"&&textOf(question.content).trim()===previous.text&&answer?.role==="assistant"&&answer.stopReason==="stop"){
-        s.observeCorrection(scope,previous.text,correction[1]);
+        s.observeCorrection(scope,previous.text,factText);
       }
     }catch{/* optional observation must not interrupt an interactive prompt */}
   });
@@ -267,7 +267,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             safe(ctx,"Saved example. Held-out predictions: "+result.supported+"/"+result.total+". Active threshold: "+(result.threshold??"off"));
             return;
           }
-          if(!action||action==="status"){safe(ctx,JSON.stringify({...s.get("recall-model:"+scope,{threshold:null,supported:0,total:0}),observe:s.get("observe:"+scope,false)}));return;}
+          if(!action||action==="status"){safe(ctx,JSON.stringify({...s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0}),observe:s.get("observe:"+scope,false)}));return;}
           safe(ctx,"Use memory teach <fact-id|none> <example>, memory observe on|off, memory status or memory reset.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){s.set("mode",cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Automatic writes are not enabled in this foundation; review remains mandatory.":"Mode: "+mode());return;}

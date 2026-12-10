@@ -24,11 +24,10 @@ export function stressRecall() {
     calibrated: {correctOverrides:0,wrongOverrides:0,abstentions:0},
   };
   for (const [query, expected] of probes) {
-    // Both arms use the same features and polarity guard. The control selects the
+    // Both arms use the same Unicode word fingerprints. The control selects the
     // closest positive-overlap example even when support comes from a single cue.
     let nearest, best = 0;
     for (const example of examples) {
-      if (query.negative!==example.negative || query.relations!==example.relations) continue;
       const overlap = query.terms.filter(term => example.terms.includes(term)).length;
       const similarity = overlap / (query.terms.length + example.terms.length - overlap);
       if (similarity>best) { best=similarity; nearest=example.label; }

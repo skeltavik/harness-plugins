@@ -216,7 +216,7 @@ export class Store {
       this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,?) ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label,origin);
       this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
       const calibration=calibrate(this.recallExamples(scope));
-      this.set("recall-model:"+scope,calibration);
+      this.set("recall-order-model:"+scope,calibration);
       return calibration;
     });
   }
@@ -225,19 +225,19 @@ export class Store {
     if(matches.length===1)this.teachRecall(scope,matches[0].id,question,"correction");
   }
   recallExamples(scope){
-    return this.db.prepare("SELECT signature,label FROM recall_examples WHERE scope=?").all(scope)
+    return this.db.prepare("SELECT signature,label FROM recall_examples WHERE scope=? AND json_type(signature,'$.order')='array'").all(scope)
       .map(row=>({...JSON.parse(row.signature),label:row.label}));
   }
   clearRecall(scope){this.tx(()=>{
     this.db.prepare("DELETE FROM recall_examples WHERE scope=?").run(scope);
-    this.db.prepare("DELETE FROM kv WHERE key IN (?,?)").run("recall-model:"+scope,"observe:"+scope);
+    this.db.prepare("DELETE FROM kv WHERE key IN (?,?,?)").run("recall-order-model:"+scope,"recall-model:"+scope,"observe:"+scope);
   });}
   activeFact(scope,id){
     const row=this.db.prepare("SELECT content FROM facts WHERE id=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?)").get(id,scope,Date.now());
     return typeof row?.content==="string"?{content:row.content}:undefined;
   }
   recall(scope,query){
-    const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-model:"+scope);
+    const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_type(e.signature,'$.order')='array' AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-order-model:"+scope);
     if(rows.length){
       const input=signature(query,this.get("recall-key",null),scope);
       const examples=rows.map(row=>({...JSON.parse(row.signature),label:row.label}));

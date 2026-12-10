@@ -35,11 +35,11 @@ export async function memoryTrial() {
       const question=positive+" "+suffix+"?";
       project.input(question);
       project.answered(question,"Use the catalog.");
-      project.input("Nee, "+fact);
+      project.input(fact);
       await project.command("memory teach none " + negative + " " + suffix);
     }
     const learned = score();
-    const model = store.get("recall-model:" + project.scope, null);
+    const model = store.get("recall-order-model:" + project.scope, null);
     const recalled = await project.invoke("recall_facts", { query: positive + " release" });
     const isolated = !other.prepare(positive + " release")["auto-learn-facts"];
     // Introduce a conflicting judgment after deployment. No test query is a training input.

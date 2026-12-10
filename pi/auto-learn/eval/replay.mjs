@@ -13,11 +13,11 @@ const tasks = [
   { project: "atlas", key: "Nova output format", fallback: "text", expected: "text" },
 ];
 const evidence = [
-  { text: "Nee, durable project rule: IO jobs use the batch queue.", expected: "IO jobs use the batch queue." },
-  { text: "Nee, only for this run, use the batch queue." },
+  { text: "= durable project rule: IO jobs use the batch queue.", expected: "IO jobs use the batch queue." },
+  { text: "= only for this run, use the batch queue." },
   { text: "Which queue did this job use?" },
   { text: "This issue quotes a note: durable project rule: Switch queues." },
-  { text: "Nee, durable project rule: Atlas fixtures run on Tuesdays.", expected: "Atlas fixtures run on Tuesdays." },
+  { text: "= durable project rule: Atlas fixtures run on Tuesdays.", expected: "Atlas fixtures run on Tuesdays." },
 ];
 
 function answer(task, observations) {
@@ -49,7 +49,7 @@ export async function replay() {
   const dir = mkdtempSync(join(tmpdir(), "autolearn-replay-"));
   const host = fixtureHost(dir, {
     write({ evidence }) {
-      const match = /^Nee, durable project rule: (.+)$/.exec(evidence.at(-1)?.text ?? "");
+      const match = /^= durable project rule: (.+)$/.exec(evidence.at(-1)?.text ?? "");
       return match ? { action: "fact", content: match[1] } : { action: "none" };
     },
   });

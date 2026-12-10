@@ -1,21 +1,18 @@
 import { createHmac } from "node:crypto";
 
-// Keep polarity separate: a single-token deletion must never turn a negative into a positive example.
-const negation = new Set("no not never without avoid geen niet nooit zonder vermijd".split(" "));
-const filler = new Set("a an the is are of to for how what do i we it de het een is wat hoe ik we voor van".split(" "));
-
-const directional = new Set("from to into before after van naar voor na".split(" "));
+const segmenter = new Intl.Segmenter("und", { granularity: "word" });
 
 export function signature(query, key, scope) {
   if (typeof query !== "string" || query.length > 2000) return null;
-  const words = query.normalize("NFKC").toLowerCase().replace(/n['’]t\b/g, " not").match(/[\p{L}\p{N}]+/gu) ?? [];
-  const terms = [...new Set(words.filter(word => !filler.has(word) && !negation.has(word)))];
-  if (terms.length < 3 || terms.length > 32) return null;
-  const hashTerm = word => createHmac("sha256", key).update(scope).update("\0").update(word).digest("hex").slice(0, 32);
-  const relations = words.flatMap((word,i) => directional.has(word)
-    ? [word+" "+(words.slice(i+1).find(next => !filler.has(next) && !directional.has(next)) ?? "")]
-    : []);
-  return { negative: words.some(word => negation.has(word)), relations: hashTerm(relations.join("\0")), terms: terms.map(hashTerm).sort() };
+  const normalized = query.normalize("NFKC").toLowerCase();
+  const words = Array.from(segmenter.segment(normalized)).filter(part => part.isWordLike).map(part => part.segment);
+  if (words.length > 64) return null;
+  const vocabulary = [...new Set(words)];
+  if (vocabulary.length < 3 || vocabulary.length > 32) return null;
+  const hashes = new Map(vocabulary.map(word => [word,
+    createHmac("sha256", key).update(scope).update("\0").update(word).digest("hex").slice(0, 32),
+  ]));
+  return { terms: [...hashes.values()].sort(), order: words.map(word => hashes.get(word)) };
 }
 
 // A label must win on the original query AND after independently dropping each term.
@@ -25,7 +22,13 @@ function indexExamples(examples) {
 }
 
 function neighborsFor(query, index) {
-  return index.filter(e => e !== query && e.negative === query.negative && e.relations === query.relations).map(e => {
+  const vocabulary = new Set(query.terms);
+  return index.filter(e => {
+    if (e === query || e.order.length !== query.order.length) return false;
+    const shared = query.order.filter(term => e.stored.has(term));
+    const other = e.order.filter(term => vocabulary.has(term));
+    return shared.length === other.length && shared.every((term, i) => term === other[i]);
+  }).map(e => {
     const hits = query.terms.filter(term => e.stored.has(term)).length;
     return { label: e.label, stored: e.stored, hits, union: query.terms.length + e.stored.size - hits };
   });

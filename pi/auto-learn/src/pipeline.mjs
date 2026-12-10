@@ -1,6 +1,6 @@
 import { hash } from "./patch.mjs";
 import { deterministic } from "./security.mjs";
-export const correction = text => /(?:^|\n|\s)(?:no[,!. ]|nee[,!. ]|not like that|niet zo|gebruik altijd|use instead|actually[, ]|that failed|dat faalde|klopt niet|stop[,!. ])/i.test(text);
+export const correction = text => /^[=＝]\s+\S/u.test(text.trim());
 export function shouldCapture({toolCalls,corrected,min=5}){return corrected||toolCalls>=min;}
 export function textOf(content){
   if(typeof content==="string")return content;
