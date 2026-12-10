@@ -28,6 +28,16 @@ const branch = [
 	] } },
 ];
 
+// Pi 1.9 adds focus-cell markers around the cursor glyph. They are terminal metadata, not visible text.
+function visibleEditorText(text: string): string {
+	return text.replaceAll(CURSOR_MARKER, "").replace(/\x1b_pi:\/?fc\x07/g, "");
+}
+
+test("visible text ignores Pi cursor and focus-cell metadata without removing ordinary characters", () => {
+	expect(visibleEditorText(CURSOR_MARKER + "\x1b_pi:fc\x07D\x1b_pi:/fc\x07raai de tests")).toBe("Draai de tests");
+	expect(visibleEditorText("Different text")).toBe("Different text");
+});
+
 function createEditor() {
 	const editor = new Editor(tui, theme, { paddingX: 1 });
 	editor.focused = true;
@@ -329,7 +339,7 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 		calls, notices, agentDir,
 		command: (args: string) => commands.get("next-prompt")!.handler(args, ctx),
 		run: async () => { events.get("agent_settled")!({ aborted: false }, ctx); await Bun.sleep(350); },
-		render: () => editor.render(40).join("\n"),
+		render: () => visibleEditorText(editor.render(40).join("\n")),
 	};
 }
 
