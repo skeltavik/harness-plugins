@@ -56,7 +56,7 @@ export function makePlan(name,proposal,originals) {
   if(proposal.action==="create"){
     if(originals.size)throw Error("Skill already exists");
     if(typeof proposal.body!=="string"||!proposal.body.trim()||/^---(?:\r?\n|$)/.test(proposal.body))throw Error("Invalid body");
-    put("SKILL.md","---\nname: "+name+"\ndescription: "+JSON.stringify(description(proposal.description))+"\nmetadata:\n  managed_by: auto-learn-v3\n---\n\n"+proposal.body.trim()+"\n");
+    put("SKILL.md","---\nname: "+name+"\ndescription: "+JSON.stringify(description(proposal.description))+"\nmetadata:\n  managed_by: auto-learn\n---\n\n"+proposal.body.trim()+"\n");
   }else if(proposal.action==="delete"){
     if(originals.size!==1||!originals.has("SKILL.md"))throw Error("Refusing delete with references or other assets");
     next.delete("SKILL.md");changed.add("SKILL.md");

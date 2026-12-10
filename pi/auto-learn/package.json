@@ -8,7 +8,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
-    "eval": "node eval/replay.mjs"
+    "eval": "node eval/replay.mjs && node eval/memory.mjs && node eval/recall-stress.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.6.1",

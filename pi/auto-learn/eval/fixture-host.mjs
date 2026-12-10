@@ -54,6 +54,13 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
         cwd, scope: "repo:" + hash(cwd),
         setSkills: value => { skills = value; },
         setEvidence: text => { branch = [{ id: "user", type: "message", message: { role: "user", content: text } }]; },
+        input: (text,source="interactive") => handlers.get("input")({text,source},ctx),
+        answered(question,answer) {
+          branch=[
+            {id:"question",type:"message",message:{role:"user",content:question}},
+            {id:"answer",type:"message",message:{role:"assistant",content:answer,stopReason:"stop"}},
+          ];
+        },
         command: args => commands.get("autolearn")(args, ctx),
         invoke: (name, params) => tools.get(name)("fixture", params, undefined, undefined, ctx),
         start: () => handlers.get("session_start")({}, ctx),

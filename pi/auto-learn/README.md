@@ -1,4 +1,4 @@
-# Auto-Learn v3 (foundation / draft)
+# Auto-Learn (foundation / draft)
 
 A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync or external embedding provider.
 
@@ -15,6 +15,16 @@ By default, the store lives in the Pi agent directory under `autolearn/` with sk
 All model-generated mutations are proposals. Review shows the real unified diff and reruns both gates; an unavailable classifier blocks application and content staging. Proposals appear in the project directory where they were staged. Use `/autolearn review legacy` to discard older skill proposals that lack a recorded project, then restage the change from the original project if needed. Reviewed skills live in the shared managed library. Facts stay scoped to the project directory where they were recorded. Pending metadata (hashes and counters, not raw transcripts) survives restarts. A successful turn or a new subject is not proof of verification. The local Git audit is separate from the knowledge directory, with no remote, and a SQLite operation journal reconciles interrupted writes. Git/SQLite are not one atomic filesystem transaction; readers may observe a multi-file change in progress. Do not run external writers concurrently.
 
 Commands: `on`, `off`, `propose`, `passive`, `model`, `classifier`, `writer-skills`, `min`, `now`, `review`, `history`, `undo`, `list`, `delete`, `facts`, `health`. The legacy `auto` command selects propose, not unattended writes. Model-issued updates and deletions require a current skill grant. Use `recall_facts` to read scoped, reviewed, unexpired facts. Behavioral proposals cannot be applied automatically. Use `--no-autolearn` to disable the session.
+
+## Learning which fact to retrieve
+
+Enable `/autolearn memory observe on` in a project to learn from ordinary interactive corrections. After a question and a completed answer, a reply of `Nee, <exact reviewed fact>` or `No, <exact reviewed fact>` associates that question with the unique active fact. Conflicting observed answers mark the association as disputed. An explicit teaching command takes precedence. Use `/autolearn memory observe off` to stop collecting examples.
+
+Use `/autolearn facts` to see reviewed fact IDs. Teach a project-specific lookup with `/autolearn memory teach <fact-id> <example question>`. Use `none` as the label for questions where returning a fact would be misleading. Use distinct examples from actual tasks. Repeating the same wording contributes one vote.
+
+After each label, Auto-Learn tests three similarity thresholds on held-out examples. A rule can influence both prompt recall and the `recall_facts` tool. Every decision must survive deletion of each individual topical term. Conflicting evidence returns the lookup to ordinary full-text search. `/autolearn memory status` shows the selected threshold and the number of supported held-out predictions. `/autolearn memory reset` clears the project's teaching examples and restores ordinary retrieval.
+
+The local database retains up to 256 keyed question signatures per project and the corresponding fact IDs or abstention labels. Pi may keep the original slash command in its session history. Teaching affects local retrieval and requires no provider request. [Research, experiments and limits](research/recall.md)
 
 ## Migration and remaining work
 

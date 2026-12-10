@@ -11,7 +11,7 @@ Review tool calls in context, see model and quota information in your terminal, 
 | Review tool calls against what you actually asked the agent to do | [Pi Guardian](pi/pi-guardian/README.md) | Pi |
 | See the active model, Git status, context usage, and more in a theme-aware footer | [Nerd Footer](pi/nerd-footer/README.md) | Pi |
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) | Pi |
-| Build a local, reviewed knowledge library | [Auto-Learn v3 (draft)](pi/auto-learn/README.md) | Pi |
+| Build a local, reviewed knowledge library | [Auto-Learn (draft)](pi/auto-learn/README.md) | Pi |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) | Pi |
 | See remaining Codex quota in the status line | [Codex Usage Bar](omp/codex-usage-bar/) | OMP |
 | Use native Codex compaction in a dedicated preset | [Native Codex](dsh/native-codex-plugin/README.md) | DSH |
