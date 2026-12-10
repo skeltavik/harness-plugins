@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,25 +13,21 @@ import { hash } from "../src/patch.mjs";
 test("the same interactive learning path works across scripts without correction keywords",async()=>{
   const dir=mkdtempSync(join(tmpdir(),"al-scripts-"));
   const host=fixtureHost(dir),store=host.openStore();
-  const cases=[
-    ["nl","nachtelijke verwerking van facturen","Gebruik wachtrij zeven.","maart april mei juni"],
-    ["en","nightly processing of invoices","Use queue seven.","march april may june"],
-    ["es","procesamiento nocturno de facturas","Utiliza la cola siete.","marzo abril mayo junio"],
-    ["ar","معالجة الفواتير في الليل","استخدم قائمة الانتظار السابعة.","مارس أبريل مايو يونيو"],
-    ["hi","रात में बिलों की प्रक्रिया","सातवीं कतार का उपयोग करें।","मार्च अप्रैल मई जून"],
-    ["ja","夜間の請求書処理","七番のキューを使う。","三月 四月 五月 六月"],
-    ["zh","夜间发票处理流程","使用第七个队列。","三月 四月 五月 六月"],
-    ["th","ประมวลผลใบแจ้งหนี้ตอนกลางคืน","ใช้คิวที่เจ็ด","มีนาคม เมษายน พฤษภาคม มิถุนายน"],
-  ];
+  const cases=JSON.parse(readFileSync(new URL("./fixtures/conversation-feedback.json",import.meta.url),"utf8"));
   try{
-    for(const [language,topic,fact,months] of cases){
+    for(const {language,topic,fact,months,feedback} of cases){
       const project=host.context(language);project.start();
-      await project.command("on");await project.command("memory observe on");
+      await project.command("on");
       store.addFact({scope:project.scope,content:fact,source:"review:fixture"});
-      const [first,second,third,heldOut]=months.split(" ");
+      const [first,second,third,heldOut]=months;
       for(const suffix of [first,second,third]){
         const prompt=topic+" "+suffix;
-        project.input(prompt);project.answered(prompt,"…");project.input(fact);
+        project.input(prompt);project.answered(prompt,"…");project.input(feedback);
+        assert.ok(project.prepare(feedback)["auto-learn-feedback"]);
+        const matches=await project.invoke("learn_from_feedback",{action:"find",value:feedback});
+        const candidate=JSON.parse(matches.content[0].text).find(x=>x.content===fact);
+        assert.ok(candidate,language);
+        assert.ok(!(await project.invoke("learn_from_feedback",{action:"associate",value:candidate.id})).isError);
       }
       assert.equal(store.get("recall-order-model:"+project.scope,null)?.supported,3,language);
       assert.deepEqual(store.recall(project.scope,topic+" "+heldOut),[{content:fact}],language);
@@ -59,34 +55,59 @@ test("held-out retrieval beats the lexical control and withdraws after contradic
   });
 });
 
-test("only opted-in interactive corrections of a completed answer teach an existing fact",async()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-observe-"));
-  const host=fixtureHost(dir),project=host.context("alpha"),store=host.openStore();
-  const question="Which copper dispatch schedule?", first="Use queue seven.", second="Use queue eight.";
-  const correct=(content,source="interactive")=>{
-    project.input(question);
-    project.answered(question,"Use the catalog.");
-    project.input("= "+content,source);
-  };
+test("feedback requires a real follow-up to a completed answer, is scoped and counts once per turn",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-feedback-"));
+  const host=fixtureHost(dir),project=host.context("alpha"),other=host.context("beta"),store=host.openStore();
+  const question="Which copper dispatch schedule?", feedback="Actually that belongs on the seventh queue.";
+  const apply=(value,ctx=project)=>ctx.invoke("learn_from_feedback",{action:"associate",value});
+  function follow(source="interactive",answered=question){
+    project.input(question);project.answered(answered,"Use the catalog.");
+    project.input(feedback,source);project.prepare(feedback);
+  }
   try{
     project.start();await project.command("on");
-    const firstId=store.addFact({scope:project.scope,content:first,source:"review:test"});
-    store.addFact({scope:project.scope,content:second,source:"review:test"});
-    correct(first);
-    await project.command("memory observe on");
-    correct(first,"extension");correct(first,"rpc");correct("An unreviewed fact.");
-    project.input(question);project.answered("Another question?","Answer.");project.input(first);
+    const id=store.addFact({scope:project.scope,content:"Use queue seven.",source:"review:test"});
+    const otherId=store.addFact({scope:other.scope,content:"Use queue nine.",source:"review:test"});
+    for(const source of ["extension","rpc"]){follow(source);assert.ok((await apply(id)).isError);}
+    follow("interactive","Different question");assert.ok((await apply(id)).isError);
+    follow();assert.ok((await apply(otherId)).isError);assert.ok((await apply(id,other)).isError);
     assert.deepEqual(store.recallExamples(project.scope),[]);
-    correct(first);correct(first);
-    assert.deepEqual(store.recallExamples(project.scope).map(row=>row.label),[firstId]);
-    correct(second);
+    assert.ok(!(await apply(id)).isError);
+    assert.ok((await project.invoke("learn_from_feedback",{action:"abstain"})).isError);
+    follow();await apply(id);
+    assert.deepEqual(store.recallExamples(project.scope).map(row=>row.label),[id]);
+    follow();await project.invoke("learn_from_feedback",{action:"abstain"});
     assert.equal(store.recallExamples(project.scope)[0].label,"disputed");
-    await project.command("memory teach "+firstId+" "+question);
-    correct(second);
-    assert.equal(store.recallExamples(project.scope)[0].label,firstId);
-    await project.command("memory reset");correct(first);
-    assert.deepEqual(store.recallExamples(project.scope),[]);
+    await project.command("memory reset");assert.deepEqual(store.recallExamples(project.scope),[]);
+    follow();await project.command("off");assert.ok((await apply(id)).isError);
     assert.deepEqual(host.requests,[]);
+  }finally{project.stop();store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test("a new fact is screened, shown, confirmed in chat and trained against the original question",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-confirm-"));
+  const host=fixtureHost(dir),project=host.context("alpha"),store=host.openStore();
+  const question="Which queue handles nightly exports?", correction="Those go to the overflow queue.", content="Nightly exports use the overflow queue.";
+  const invoke=(action,value)=>project.invoke("learn_from_feedback",{action,value});
+  function follow(question,answer,reply){
+    project.answered(question,answer);project.input(reply);project.prepare(reply);
+  }
+  try{
+    project.start();await project.command("on");await project.command("classifier fixture/classifier");
+    for(const shown of [false,true]){
+      project.input(question);follow(question,"Use the main queue.",correction);
+      assert.ok(!(await invoke("propose",content)).isError);
+      assert.equal(store.listFacts(project.scope).length,0);
+      assert.ok((await invoke("confirm")).isError);
+      follow(correction,shown?"Save this? "+content:"Save this?", "Yes, that is correct.");
+      assert.equal(Boolean((await invoke("confirm")).isError),!shown);
+    }
+    const [fact]=store.listFacts(project.scope);
+    assert.equal(fact.content,content);
+    const [row]=store.recallExamples(project.scope);
+    assert.equal(row.label,fact.id);
+    assert.deepEqual(row.order,signature(question,store.get("recall-key",null),project.scope).order);
+    assert.equal(host.screened.length,3);
   }finally{project.stop();store.close();rmSync(dir,{recursive:true,force:true});}
 });
 

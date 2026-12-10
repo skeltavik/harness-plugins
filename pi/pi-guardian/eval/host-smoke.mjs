@@ -142,7 +142,7 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(commands.filter((name) => name === "next-prompt").length, 1, "Expected one /next-prompt command");
 			assert.equal(commands.filter((name) => name === "autolearn").length, 1, "Expected one /autolearn command");
 			const learningTools = runner.getAllRegisteredTools().map(({ definition }) => definition.name);
-			for (const name of ["manage_skill", "recall_facts"]) {
+			for (const name of ["manage_skill", "recall_facts", "learn_from_feedback"]) {
 				assert.equal(learningTools.filter((tool) => tool === name).length, 1, "Expected one Auto-Learn tool: " + name);
 			}
 			for (const event of ["session_start", "agent_settled", "tool_call", "tool_result"]) {

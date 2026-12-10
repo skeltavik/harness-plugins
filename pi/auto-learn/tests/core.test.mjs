@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.mjs";
 import { makePlan,hash } from "../src/patch.mjs";
 import { deterministic,gate,decision } from "../src/security.mjs";
-import { correction,shouldCapture,transcript,rankSkills } from "../src/pipeline.mjs";
+import { shouldCapture,transcript,rankSkills } from "../src/pipeline.mjs";
 const name="fixture-skill";
 const initial="---\nname: fixture-skill\ndescription: Example\n---\n\n## Setup\n\nKeep these steps.\n\n## Notes\n\n"+("Important unrelated line.\n".repeat(480));
 const create={action:"create",description:"A reusable fixture",body:"## Setup\n\nRun the local fixture."};
@@ -32,7 +32,7 @@ test("security gates block synthetic credentials and fail closed during outage",
   assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:.8})),true),"reject");
   assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:0}))),"propose");
 });
-test("short correction triggers capture",()=>{assert.equal(correction("= 使用另一个选项"),true);assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
+test("short correction triggers capture",()=>{assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
 test("capture skips empty evidence and excludes unrelated files",()=>{
   assert.equal(transcript([{type:"message",message:{role:"assistant",content:"An answer"}}]),null);
   const snapshot=transcript([{type:"message",message:{role:"user",content:"SQLite migration"}}]);

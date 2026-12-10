@@ -4,7 +4,7 @@ An approved fact may contain the answer without containing any of the project's 
 
 ## Research basis
 
-Reflexion studies how an agent can use task feedback stored across attempts. It motivates keeping reusable feedback outside the model weights. Here the feedback is an explicit association between a question and a reviewed fact. [Shinn et al., Reflexion](https://arxiv.org/abs/2303.11366)
+Reflexion studies how an agent can use task feedback stored across attempts. It motivates keeping reusable feedback outside the model weights. The session model interprets a user's correction and associates the original question with a reviewed fact or an abstention. The replay scripts the model's tool decisions, so it measures the downstream fit and retrieval, not live feedback interpretation. [Shinn et al., Reflexion](https://arxiv.org/abs/2303.11366)
 
 Huang et al. found that intrinsic self-correction can degrade reasoning in their experiments. That result motivated an independent label for our tests. A writer's confidence and an absence of user complaints supply no labels. [Large Language Models Cannot Self-Correct Reasoning Yet](https://arxiv.org/abs/2310.01798)
 

@@ -181,48 +181,66 @@ export class Store {
     const p=JSON.parse(row.payload);
     return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
   }
-  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] */
-  addFact({scope,content,expires_at=null,source},proposalId=null){
+  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] */
+  addFact({scope,content,expires_at=null,source},proposalId=null,question=null){
     if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||!validExpiry(expires_at))throw Error("Invalid fact");
-    const id=randomUUID();
-    this.tx(()=>{
+    return this.tx(()=>{
       if(proposalId&&this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId)?.status!=="pending")throw Error("Proposal no longer pending");
+      if(question!==null){
+        const existing=this.db.prepare("SELECT id FROM facts WHERE scope=? AND content=? AND expires_at IS NULL AND dismissed=0 ORDER BY rowid DESC LIMIT 1").get(scope,content);
+        if(typeof existing?.id==="string"){this.fitFeedback(scope,existing.id,question,false);return existing.id;}
+      }
+      const id=randomUUID();
       this.db.prepare("INSERT INTO facts VALUES(?,?,?,?,?,?,0)").run(id,scope,content,Date.now(),expires_at,source);
       this.db.prepare("INSERT INTO facts_fts VALUES(?,?)").run(id,content);
+      if(question!==null)this.fitFeedback(scope,id,question,false);
       if(proposalId)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(proposalId);
-    });return id;
+      return id;
+    });
   }
   facts(scope,query){
     const terms=(query.match(/[\p{L}\p{N}]{2,}/gu)??[]).slice(0,20).map(t=>'"'+t+'"');
     if(!terms.length)return [];
     return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT 8").all(terms.join(" OR "),scope,Date.now())
-      .flatMap(row=>typeof row.content==="string"?[{...row,content:row.content}]:[]);
+      .flatMap(row=>typeof row.id==="string"&&typeof row.content==="string"?[{...row,id:row.id,content:row.content}]:[]);
   }
-  teachRecall(scope,label,query,origin="command"){
+  feedbackCandidates(scope,query){
+    const hits=this.facts(scope,query);
+    // FTS can miss translations and scripts without spaces. Fill the bounded
+    // candidate set from recent reviewed facts for the session model to compare.
+    const recent=this.db.prepare("SELECT id,content FROM facts WHERE dismissed=0 AND (scope=? OR scope='global') AND (expires_at IS NULL OR expires_at>?) ORDER BY verified_at DESC,rowid DESC LIMIT 8").all(scope,Date.now());
+    const candidates=new Map();
+    for(const fact of [...hits,...recent]){
+      if(typeof fact.id==="string"&&typeof fact.content==="string"&&deterministic(fact.content).status==="clean")
+        candidates.set(fact.id,{id:fact.id,content:fact.content});
+    }
+    return [...candidates.values()].slice(0,8);
+  }
+  teachRecall(scope,label,query){
+    return this.tx(()=>this.fitFeedback(scope,label,query));
+  }
+  // Called inside the same transaction as the label or the newly reviewed fact.
+  fitFeedback(scope,label,query,requireExample=true){
     if(deterministic(query).status!=="clean")throw Error("Unsuitable example");
-    return this.tx(()=>{
-      if(origin==="correction"&&!this.get("observe:"+scope,false))return;
-      if(label!=="none"&&!this.activeFact(scope,label))throw Error("Select an active reviewed fact");
-      let key=this.get("recall-key",null);
-      if(!key){key=randomBytes(32).toString("hex");this.set("recall-key",key);}
-      const example=signature(query,key,scope);
-      if(!example)throw Error("Use 3 to 32 distinct topical words");
-      const encoded=JSON.stringify(example);
-      const old=this.db.prepare("SELECT label,origin FROM recall_examples WHERE scope=? AND signature=?").get(scope,encoded);
-      if(origin==="correction"&&old){
-        if(old.origin==="command"||old.label===label||old.label==="disputed")return;
-        label="disputed";
-      }
-      this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,?) ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label,origin);
-      this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
-      const calibration=calibrate(this.recallExamples(scope));
-      this.set("recall-order-model:"+scope,calibration);
-      return calibration;
-    });
-  }
-  observeCorrection(scope,question,content){
-    const matches=this.db.prepare("SELECT id FROM facts WHERE content=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?) LIMIT 2").all(content,scope,Date.now());
-    if(matches.length===1)this.teachRecall(scope,matches[0].id,question,"correction");
+    if(label!=="none"&&!this.activeFact(scope,label))throw Error("Select an active reviewed fact");
+    let key=this.get("recall-key",null);
+    if(!key){key=randomBytes(32).toString("hex");this.set("recall-key",key);}
+    const example=signature(query,key,scope);
+    if(!example){
+      if(requireExample)throw Error("Question outside training bounds");
+      return;
+    }
+    const encoded=JSON.stringify(example);
+    const old=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,encoded);
+    if(old){
+      if(old.label===label||old.label==="disputed")return;
+      label="disputed";
+    }
+    this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,'correction') ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label);
+    this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
+    const calibration=calibrate(this.recallExamples(scope));
+    this.set("recall-order-model:"+scope,calibration);
+    return calibration;
   }
   recallExamples(scope){
     return this.db.prepare("SELECT signature,label FROM recall_examples WHERE scope=? AND json_type(signature,'$.order')='array'").all(scope)

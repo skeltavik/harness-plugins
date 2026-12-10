@@ -1,6 +1,5 @@
 import { hash } from "./patch.mjs";
 import { deterministic } from "./security.mjs";
-export const correction = text => /^[=＝]\s+\S/u.test(text.trim());
 export function shouldCapture({toolCalls,corrected,min=5}){return corrected||toolCalls>=min;}
 export function textOf(content){
   if(typeof content==="string")return content;
@@ -14,7 +13,7 @@ export function transcript(entries){
   if(!selected.some(m=>m.role==="user"&&m.text.trim()))return null;
   const content=JSON.stringify(selected);
   if(content.length>24000||selected.some(m=>deterministic(m.text).status!=="clean"))return null;
-  return {content,query:selected.map(m=>m.text).join("\n"),digest:hash(content),corrected:messages.filter(m=>m.role==="user").slice(-1).some(m=>correction(textOf(m.content)))};
+  return {content,query:selected.map(m=>m.text).join("\n"),digest:hash(content)};
 }
 /**
  * @template {{name: string, text: string}} T
