@@ -1,0 +1,160 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync,lstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { hash,skillName,relativeFile,planFromFiles } from "./patch.mjs";
+import { deterministic,planText } from "./security.mjs";
+
+function stat(p){try{return lstatSync(p);}catch(e){if(e.code==="ENOENT")return null;throw e;}}
+function directory(p,create=false){
+  const s=stat(p);if(!s&&create){try{mkdirSync(p,{mode:0o700});}catch(e){if(e.code!=="EEXIST")throw e;}return directory(p);}
+  if(!s||!s.isDirectory()||s.isSymbolicLink())throw Error("Unsafe managed directory");
+}
+function regular(p){const s=stat(p);if(!s)return null;if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>64000)throw Error("Unsafe managed file");return s;}
+function syncDir(p){const fd=openSync(p,constants.O_RDONLY);try{fsyncSync(fd);}finally{closeSync(fd);}}
+export class Store {
+  constructor(stateDir,root){
+    mkdirSync(stateDir,{recursive:true,mode:0o700});this.stateDir=realpathSync(stateDir);
+    this.root=path.resolve(root);mkdirSync(path.dirname(this.root),{recursive:true,mode:0o700});directory(this.root,true);
+    if(realpathSync(this.root)!==this.root)throw Error("Managed root resolves through symlinks");
+    const dbPath=path.join(this.stateDir,"autolearn.db");
+    const existing=stat(dbPath);if(existing&&(!existing.isFile()||existing.nlink!==1))throw Error("Unsafe database");
+    const fd=openSync(dbPath,constants.O_CREAT|constants.O_RDWR|constants.O_NOFOLLOW,0o600);closeSync(fd);chmodSync(dbPath,0o600);
+    this.db=new DatabaseSync(dbPath);
+    this.db.exec("PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;"+
+      "CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);"+
+      "CREATE TABLE IF NOT EXISTS skill_meta(name TEXT PRIMARY KEY,reads INTEGER NOT NULL DEFAULT 0,causal_errors INTEGER NOT NULL DEFAULT 0,updates INTEGER NOT NULL DEFAULT 0,last_read_at INTEGER,last_updated_at INTEGER);"+
+      "CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,created INTEGER NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL);"+
+      "CREATE TABLE IF NOT EXISTS pending_candidates(session_id TEXT NOT NULL,entry_id TEXT NOT NULL,created INTEGER NOT NULL,transcript_hash TEXT NOT NULL,signals TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(session_id,entry_id));"+
+      "CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY,scope TEXT NOT NULL,content TEXT NOT NULL,verified_at INTEGER NOT NULL,expires_at INTEGER,source TEXT NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0);"+
+      "CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(id UNINDEXED,content);"+
+      "CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,created INTEGER NOT NULL,phase TEXT NOT NULL,payload TEXT NOT NULL,commit_sha TEXT,proposal_id TEXT UNIQUE);");
+    this.history=path.join(this.stateDir,"history.git");
+    this.tx(()=>{const prev=this.get("managed-root",null);if(prev&&prev!==this.root)throw Error("Managed root changed; explicit migration required");this.set("managed-root",this.root);this.initGit();});
+    this.recover();
+  }
+  close(){this.db.close();}
+  tx(fn){this.db.exec("BEGIN IMMEDIATE");try{const result=fn();this.db.exec("COMMIT");return result;}catch(e){this.db.exec("ROLLBACK");throw e;}}
+  get(key,fallback){const r=this.db.prepare("SELECT value FROM kv WHERE key=?").get(key);return r?JSON.parse(r.value):fallback;}
+  set(key,value){this.db.prepare("INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,JSON.stringify(value));}
+  read(rel){
+    const [name,...parts]=rel.split("/");skillName(name);const file=relativeFile(parts.join("/"));
+    directory(this.root);const dir=path.join(this.root,name);if(!stat(dir))return null;directory(dir);
+    if(file!=="SKILL.md"){const refs=path.join(dir,"references");if(!stat(refs))return null;directory(refs);}
+    const full=path.join(dir,file);if(!regular(full))return null;const fd=openSync(full,constants.O_RDONLY|constants.O_NOFOLLOW);
+    try{return readFileSync(fd,"utf8");}finally{closeSync(fd);}
+  }
+  originals(name){
+    skillName(name);const out=new Map(),dir=path.join(this.root,name);if(!stat(dir))return out;directory(dir);
+    const router=this.read(name+"/SKILL.md");if(router!==null)out.set("SKILL.md",router);
+    for(const item of readdirSync(dir)){
+      if(item==="SKILL.md")continue;
+      if(item!=="references"){out.set("asset:"+item,null);continue;}
+      const refs=path.join(dir,item);directory(refs);
+      for(const f of readdirSync(refs)){try{relativeFile("references/"+f);}catch{out.set("asset:references/"+f,null);continue;}out.set("references/"+f,this.read(name+"/references/"+f));}
+    }
+    // A prior deletion leaves an empty directory; it is safe to recreate only an empty skill.
+    return out;
+  }
+  names(){directory(this.root);return readdirSync(this.root).filter(n=>{try{skillName(n);return this.read(n+"/SKILL.md")!==null;}catch{return false;}});}
+  recordRead(name){skillName(name);this.db.prepare("INSERT INTO skill_meta(name,reads,last_read_at) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET reads=reads+1,last_read_at=excluded.last_read_at").run(name,Date.now());}
+  stage(kind,payload){
+    if(deterministic(JSON.stringify(payload)).status!=="clean")throw Error("Blocked proposal");
+    const id=randomUUID();this.db.prepare("INSERT INTO proposals VALUES(?,?,?,?,?)").run(id,Date.now(),kind,"pending",JSON.stringify(payload));return id;
+  }
+  proposals(){return this.db.prepare("SELECT * FROM proposals WHERE status='pending' ORDER BY created,id").all().map(r=>({...r,payload:JSON.parse(r.payload)}));}
+  discard(id){this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'").run(id);}
+  pending(session,entry,digest,signals){this.db.prepare("INSERT OR IGNORE INTO pending_candidates VALUES(?,?,?,?,?,'pending')").run(session,entry,Date.now(),digest,JSON.stringify(signals));}
+  pendingFor(session){return this.db.prepare("SELECT * FROM pending_candidates WHERE session_id=? AND status='pending' ORDER BY created").all(session);}
+  finish(session,entry,status){this.db.prepare("UPDATE pending_candidates SET status=? WHERE session_id=? AND entry_id=?").run(status,session,entry);}
+  gitEnv(extra={}){return {PATH:process.env.PATH??"/usr/bin:/bin",HOME:this.stateDir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_AUTHOR_NAME:"Auto-Learn",GIT_AUTHOR_EMAIL:"autolearn@localhost",GIT_COMMITTER_NAME:"Auto-Learn",GIT_COMMITTER_EMAIL:"autolearn@localhost",...extra};}
+  initGit(){
+    if(stat(this.history)){directory(this.history);if(!stat(path.join(this.history,"HEAD"))?.isFile())throw Error("Invalid audit repository");return;}
+    const r=spawnSync("git",["init","--bare","--initial-branch=main",this.history],{encoding:"utf8",env:this.gitEnv()});
+    if(r.status!==0)throw Error("Git initialization failed");chmodSync(this.history,0o700);
+  }
+  git(args,input,extra={},allow=false){
+    const r=spawnSync("git",["--git-dir="+this.history,...args],{input,encoding:"utf8",maxBuffer:2_000_000,env:this.gitEnv(extra)});
+    if(r.status!==0){if(allow)return null;throw Error("Local Git operation failed");}return r.stdout.trim();
+  }
+  head(){return this.git(["rev-parse","--verify","refs/heads/main"],undefined,{},true);}
+  historyLog(){return this.git(["log","--format=%h %s","-n","10","refs/heads/main"],undefined,{},true)??"";}
+  commit(id,plan){
+    const head=this.head();
+    if(head&&this.git(["show","-s","--format=%B",head]).split("\n").includes("Operation-ID: "+id))return head;
+    const tmp=mkdtempSync(path.join(this.stateDir,"index-"));
+    try{
+      const env={GIT_INDEX_FILE:path.join(tmp,"index")};
+      if(head)this.git(["read-tree",head],undefined,env);
+      for(const f of plan.files){
+        if(f.after===null)this.git(["update-index","--force-remove","--",f.file],undefined,env);
+        else{const blob=this.git(["hash-object","-w","--stdin"],f.after);this.git(["update-index","--add","--cacheinfo","100644,"+blob+","+f.file],undefined,env);}
+      }
+      const tree=this.git(["write-tree"],undefined,env);
+      const commit=this.git(["commit-tree",tree,...(head?["-p",head]:[])],"autolearn("+plan.action+"): "+plan.name+"\n\nOperation-ID: "+id+"\n");
+      this.git(["update-ref","refs/heads/main",commit,head??"0".repeat(40)]);return commit;
+    }finally{rmSync(tmp,{recursive:true,force:true});}
+  }
+  write(rel,value,expected){
+    const [name,...parts]=rel.split("/");skillName(name);const file=relativeFile(parts.join("/"));
+    const old=this.read(rel);if(hash(old)!==expected)throw Error("Stale file during apply");if(old===value)return;
+    const dir=path.join(this.root,name);directory(dir,true);const parent=file==="SKILL.md"?dir:path.join(dir,"references");directory(parent,true);
+    const full=path.join(dir,file);
+    if(value===null){regular(full);unlinkSync(full);syncDir(parent);return;}
+    const tmp=path.join(parent,".autolearn-"+randomUUID()+".tmp");
+    try{
+      const fd=openSync(tmp,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);
+      try{writeFileSync(fd,value,"utf8");fsyncSync(fd);}finally{closeSync(fd);}
+      if(hash(this.read(rel))!==expected)throw Error("Stale file during apply");
+      renameSync(tmp,full);syncDir(parent);
+    }finally{if(stat(tmp))unlinkSync(tmp);}
+  }
+  apply(plan,proposalId=null){
+    if(deterministic(planText(plan)).status!=="clean")throw Error("Blocked operation");
+    const id=randomUUID();
+    this.tx(()=>{
+      this.reconcileLocked();
+      if(proposalId){const p=this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId);if(p?.status!=="pending")throw Error("Proposal no longer pending");}
+      for(const f of plan.files)if(hash(this.read(f.file))!==f.baseHash)throw Error("Stale patch; regenerate and review");
+      this.db.prepare("INSERT INTO operations(id,created,phase,payload,proposal_id) VALUES(?,?,?,?,?)").run(id,Date.now(),"prepared",JSON.stringify(plan),proposalId);
+    });
+    this.recover();return id;
+  }
+  recover(){return this.tx(()=>this.reconcileLocked());}
+  reconcileLocked(){
+    for(const row of this.db.prepare("SELECT * FROM operations WHERE phase='prepared' ORDER BY created,id").all()){
+      const p=JSON.parse(row.payload);
+      if(deterministic(planText(p)).status!=="clean")throw Error("Unsafe journal content; manual recovery required");
+      for(const f of p.files){const h=hash(this.read(f.file));if(h!==f.baseHash&&h!==f.afterHash)throw Error("Journal conflict; external change preserved");}
+      for(const f of p.files){const h=hash(this.read(f.file));if(h!==f.afterHash)this.write(f.file,f.after,h);}
+      const commit=this.commit(row.id,p);
+      this.db.prepare("UPDATE operations SET phase='finalized',commit_sha=? WHERE id=?").run(commit,row.id);
+      if(row.proposal_id)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(row.proposal_id);
+      this.db.prepare("INSERT INTO skill_meta(name,updates,last_updated_at) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET updates=updates+1,last_updated_at=excluded.last_updated_at").run(p.name,Date.now());
+    }
+  }
+  undoPlan(){
+    const row=this.db.prepare("SELECT * FROM operations WHERE phase='finalized' ORDER BY rowid DESC LIMIT 1").get();if(!row)return null;
+    const p=JSON.parse(row.payload);
+    return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
+  }
+  addFact({scope,content,expires_at=null,source},proposalId=null){
+    if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||(expires_at!==null&&(!Number.isSafeInteger(expires_at)||expires_at<=Date.now())))throw Error("Invalid fact");
+    const id=randomUUID();
+    this.tx(()=>{
+      if(proposalId&&this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId)?.status!=="pending")throw Error("Proposal no longer pending");
+      this.db.prepare("INSERT INTO facts VALUES(?,?,?,?,?,?,0)").run(id,scope,content,Date.now(),expires_at,source);
+      this.db.prepare("INSERT INTO facts_fts VALUES(?,?)").run(id,content);
+      if(proposalId)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(proposalId);
+    });return id;
+  }
+  facts(scope,query){
+    const terms=(query.match(/[\p{L}\p{N}]{2,}/gu)??[]).slice(0,20).map(t=>'"'+t+'"');
+    if(!terms.length)return [];
+    return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT 8").all(terms.join(" OR "),scope,Date.now());
+  }
+  listFacts(){return this.db.prepare("SELECT id,scope,content,expires_at FROM facts WHERE dismissed=0 ORDER BY verified_at DESC").all();}
+  dismissFact(id){this.db.prepare("UPDATE facts SET dismissed=1 WHERE id=?").run(id);}
+  pruneFacts(){return this.db.prepare("UPDATE facts SET dismissed=1 WHERE expires_at IS NOT NULL AND expires_at<=? AND dismissed=0").run(Date.now()).changes;}
+}

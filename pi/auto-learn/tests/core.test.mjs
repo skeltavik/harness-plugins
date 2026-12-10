@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync,rmSync,writeFileSync,mkdirSync,symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/store.mjs";
+import { makePlan,hash } from "../src/patch.mjs";
+import { deterministic,gate,decision } from "../src/security.mjs";
+import { correction,shouldCapture } from "../src/pipeline.mjs";
+const name="fixture-skill";
+const initial="---\nname: fixture-skill\ndescription: Example\n---\n\n## Setup\n\nKeep these steps.\n\n## Notes\n\n"+("Important unrelated line.\n".repeat(480));
+const create={action:"create",description:"A reusable fixture",body:"## Setup\n\nRun the local fixture."};
+test("exact update preserves every unrelated byte in a large skill",()=>{
+  const plan=makePlan(name,{action:"update",ops:[{op:"replace_block",file:"SKILL.md",oldText:"Keep these steps.",newText:"Keep all these steps."}]},new Map([["SKILL.md",initial]]));
+  assert.equal(plan.files[0].after,initial.replace("Keep these steps.","Keep all these steps."));
+  assert.match(plan.diff,/\+Keep all these steps/);
+});
+test("rejects full rewrites, repeated anchors, stubs, traversal and shrink",()=>{
+  const original=new Map([["SKILL.md",initial]]);
+  for(const p of [{action:"update",body:"short"},{action:"update",ops:[{op:"replace_block",file:"SKILL.md",oldText:"Important unrelated line.",newText:""}]},{action:"update",ops:[{op:"append_section",file:"SKILL.md",heading:"Stub",content:"rest unchanged"}]},{action:"update",ops:[{op:"create_reference",file:"../outside.md",content:"x"}]},{action:"update",ops:[{op:"replace_block",file:"SKILL.md",oldText:"Important unrelated line.\n".repeat(480),newText:"short"}]}])assert.throws(()=>makePlan(name,p,original));
+});
+test("split moves a complete section byte-for-byte",()=>{
+  const section="## Notes\n\n"+("Important unrelated line.\n".repeat(480));
+  const plan=makePlan(name,{action:"update",ops:[{op:"split_section",file:"references/notes.md",oldText:section}]},new Map([["SKILL.md",initial]]));
+  assert.equal(plan.files.find(f=>f.file.endsWith("/notes.md")).after,section);
+  assert.match(plan.files.find(f=>f.file.endsWith("/SKILL.md")).after,/references\/notes.md/);
+});
+test("security gates block synthetic credentials and fail closed during outage",async()=>{
+  assert.equal(deterministic("password: "+ "A1b2C3d4E5f6G7").status,"blocked");
+  assert.equal(deterministic("ordinary fixture instructions").status,"clean");
+  assert.equal(decision(await gate("benign",undefined),true),"defer");
+  assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:.8})),true),"reject");
+  assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:0}))),"propose");
+});
+test("short correction triggers capture",()=>{assert.equal(correction("Nee, gebruik de andere optie"),true);assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
+test("two stores share WAL state and stale proposals cannot overwrite",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-test-"));let a,b;
+  try{
+    a=new Store(join(dir,"state"),join(dir,"skills"));b=new Store(join(dir,"state"),join(dir,"skills"));
+    const p=makePlan(name,create,a.originals(name));a.apply(p);
+    const x=makePlan(name,{action:"update",ops:[{op:"append_section",file:"SKILL.md",heading:"New",content:"Extra information."}]},a.originals(name));
+    const y=makePlan(name,{action:"update",ops:[{op:"append_section",file:"SKILL.md",heading:"Other",content:"Other information."}]},b.originals(name));
+    a.recordRead(name);b.recordRead(name);assert.equal(a.db.prepare("SELECT reads FROM skill_meta WHERE name=?").get(name).reads,2);
+    a.apply(x);assert.throws(()=>b.apply(y),/Stale/);assert.match(a.read(name+"/SKILL.md"),/Extra information/);
+    const undo=a.undoPlan();a.apply(undo);assert.equal(a.read(name+"/SKILL.md"),p.files[0].after);assert.match(a.historyLog(),/autolearn\(undo\)/);
+  }finally{a?.close();b?.close();rmSync(dir,{recursive:true,force:true});}
+});
+test("prepared journal resumes after simulated interruption",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-recovery-"));let a;
+  try{
+    a=new Store(join(dir,"state"),join(dir,"skills"));const p=makePlan(name,create,a.originals(name));
+    a.db.prepare("INSERT INTO operations(id,created,phase,payload) VALUES(?,?,?,?)").run("fixture-op",Date.now(),"prepared",JSON.stringify(p));
+    a.write(p.files[0].file,p.files[0].after,null);a.close();
+    a=new Store(join(dir,"state"),join(dir,"skills"));assert.equal(hash(a.read(name+"/SKILL.md")),p.files[0].afterHash);
+    assert.equal(a.db.prepare("SELECT phase FROM operations").get().phase,"finalized");a.recover();
+    assert.equal(a.historyLog().split("\n").length,1);
+  }finally{a?.close();rmSync(dir,{recursive:true,force:true});}
+});
+test("rejects symlinked skills and scopes facts with TTL",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-facts-"));let s;
+  try{
+    s=new Store(join(dir,"state"),join(dir,"skills"));mkdirSync(join(dir,"external"));writeFileSync(join(dir,"external","SKILL.md"),initial);symlinkSync(join(dir,"external"),join(s.root,name),"dir");
+    assert.throws(()=>s.originals(name));
+    const a="repo:"+hash("a"),b="repo:"+hash("b");s.addFact({scope:a,content:"Synthetic runtime fixture",expires_at:Date.now()+10000,source:"test"});
+    assert.equal(s.facts(a,"runtime").length,1);assert.equal(s.facts(b,"runtime").length,0);
+    assert.throws(()=>s.addFact({scope:a,content:"expired runtime",expires_at:Date.now()-1,source:"test"}));
+  }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
+});
