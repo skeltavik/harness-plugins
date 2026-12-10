@@ -42,8 +42,9 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
       const block = turns.shift();
       assert.ok(block,"unexpected model turn");
       if(block.type==="toolCall"){
-        assert.ok(context.tools.some(tool=>tool.name===block.name));
-        assert.match(JSON.stringify([context.systemPrompt,context.messages]),/Interpret the user.s latest message/);
+        const system=context.messages.filter(message=>message.role==="system");
+        assert.ok(system.some(message=>message.toolsAdded?.some(tool=>tool.name===block.name)));
+        assert.ok(system.some(message=>message.sections?.["auto-learn-feedback"]?.includes("Interpret the user")));
       }
       const stream = createAssistantMessageEventStream();
       const reason = block.type==="toolCall"?"toolUse":"stop";
@@ -60,7 +61,7 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     await session.prompt("Which queue handles the invoices?");
     await session.prompt("Actually they belong in the seventh one.");
     const result = session.agent.state.messages.find(m=>m.role==="toolResult"&&m.toolCallId==="feedback");
-    assert.equal(result?.isError,false,JSON.stringify(result?.content));
+    assert.equal(result?.isError,false,JSON.stringify(result?.content??session.agent.state.messages.at(-1)?.errorMessage??"Missing feedback result"));
     assert.deepEqual(store.recallExamples(scope).map(example=>example.label),[id]);
     assert.deepEqual(turns,[]);
   } finally {
