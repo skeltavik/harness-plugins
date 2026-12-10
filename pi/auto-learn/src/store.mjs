@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync,lstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
+import { mkdirSync,lstatSync,fstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -8,11 +8,13 @@ import { deterministic,planText } from "./security.mjs";
 
 function stat(p){try{return lstatSync(p);}catch(e){if(e.code==="ENOENT")return null;throw e;}}
 function directory(p,create=false){
-  const s=stat(p);if(!s&&create){try{mkdirSync(p,{mode:0o700});}catch(e){if(e.code!=="EEXIST")throw e;}return directory(p);}
+  const s=stat(p);if(!s&&create){try{mkdirSync(p,{mode:0o700});syncDir(path.dirname(p));}catch(e){if(e.code!=="EEXIST")throw e;}return directory(p);}
   if(!s||!s.isDirectory()||s.isSymbolicLink())throw Error("Unsafe managed directory");
 }
-function regular(p){const s=stat(p);if(!s)return null;if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||s.size>64000)throw Error("Unsafe managed file");return s;}
+function validateFile(s){if(!s.isFile()||s.nlink!==1||s.size>64000)throw Error("Unsafe managed file");return s;}
+function regular(p){const s=stat(p);return s?validateFile(s):null;}
 function syncDir(p){const fd=openSync(p,constants.O_RDONLY);try{fsyncSync(fd);}finally{closeSync(fd);}}
+const utf8=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
 export class Store {
   constructor(stateDir,root){
     mkdirSync(stateDir,{recursive:true,mode:0o700});this.stateDir=realpathSync(stateDir);
@@ -42,11 +44,19 @@ export class Store {
     const [name,...parts]=rel.split("/");skillName(name);const file=relativeFile(parts.join("/"));
     directory(this.root);const dir=path.join(this.root,name);if(!stat(dir))return null;directory(dir);
     if(file!=="SKILL.md"){const refs=path.join(dir,"references");if(!stat(refs))return null;directory(refs);}
-    const full=path.join(dir,file);if(!regular(full))return null;const fd=openSync(full,constants.O_RDONLY|constants.O_NOFOLLOW);
-    try{return readFileSync(fd,"utf8");}finally{closeSync(fd);}
+    const full=path.join(dir,file);if(!regular(full))return null;const fd=openSync(full,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try{
+      validateFile(fstatSync(fd));
+      const bytes=readFileSync(fd);
+      if(bytes.length>64000||bytes.includes(0))throw Error("Unsafe managed content");
+      return utf8.decode(bytes);
+    }finally{closeSync(fd);}
   }
   originals(name){
-    skillName(name);const out=new Map(),dir=path.join(this.root,name);if(!stat(dir))return out;directory(dir);
+    skillName(name);
+    /** @type {Map<string, string | null>} */
+    const out=new Map();
+    const dir=path.join(this.root,name);if(!stat(dir))return out;directory(dir);
     const router=this.read(name+"/SKILL.md");if(router!==null)out.set("SKILL.md",router);
     for(const item of readdirSync(dir)){
       if(item==="SKILL.md")continue;
@@ -63,7 +73,15 @@ export class Store {
     if(deterministic(JSON.stringify(payload)).status!=="clean")throw Error("Blocked proposal");
     const id=randomUUID();this.db.prepare("INSERT INTO proposals VALUES(?,?,?,?,?)").run(id,Date.now(),kind,"pending",JSON.stringify(payload));return id;
   }
-  proposals(){return this.db.prepare("SELECT * FROM proposals WHERE status='pending' ORDER BY created,id").all().map(r=>({...r,payload:JSON.parse(r.payload)}));}
+  /** @param {string | null} [scope] */
+  proposals(scope){
+    return this.db.prepare("SELECT id,kind,payload FROM proposals WHERE status='pending' ORDER BY created,id").all().flatMap(row=>{
+      if(typeof row.id!=="string"||typeof row.kind!=="string"||typeof row.payload!=="string")return [];
+      const payload=JSON.parse(row.payload);
+      if(scope!==undefined&&(scope===null?payload.scope!==undefined:payload.scope!==scope))return [];
+      return [{id:row.id,kind:row.kind,payload}];
+    });
+  }
   discard(id){this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'").run(id);}
   pending(session,entry,digest,signals){this.db.prepare("INSERT OR IGNORE INTO pending_candidates VALUES(?,?,?,?,?,'pending')").run(session,entry,Date.now(),digest,JSON.stringify(signals));}
   pendingFor(session){return this.db.prepare("SELECT * FROM pending_candidates WHERE session_id=? AND status='pending' ORDER BY created").all(session);}
@@ -110,12 +128,18 @@ export class Store {
       renameSync(tmp,full);syncDir(parent);
     }finally{if(stat(tmp))unlinkSync(tmp);}
   }
+  /** @param {ReturnType<typeof planFromFiles>} plan @param {string | null} [proposalId] */
   apply(plan,proposalId=null){
     if(deterministic(planText(plan)).status!=="clean")throw Error("Blocked operation");
     const id=randomUUID();
     this.tx(()=>{
       this.reconcileLocked();
       if(proposalId){const p=this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId);if(p?.status!=="pending")throw Error("Proposal no longer pending");}
+      if(plan.action==="create"&&this.originals(plan.name).size)throw Error("Stale create; skill already exists");
+      if(plan.action==="delete"){
+        const current=this.originals(plan.name);
+        if(current.size!==1||!current.has("SKILL.md"))throw Error("Stale delete; skill contains other assets or is missing");
+      }
       for(const f of plan.files)if(hash(this.read(f.file))!==f.baseHash)throw Error("Stale patch; regenerate and review");
       this.db.prepare("INSERT INTO operations(id,created,phase,payload,proposal_id) VALUES(?,?,?,?,?)").run(id,Date.now(),"prepared",JSON.stringify(plan),proposalId);
     });
@@ -139,6 +163,7 @@ export class Store {
     const p=JSON.parse(row.payload);
     return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
   }
+  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] */
   addFact({scope,content,expires_at=null,source},proposalId=null){
     if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||(expires_at!==null&&(!Number.isSafeInteger(expires_at)||expires_at<=Date.now())))throw Error("Invalid fact");
     const id=randomUUID();
@@ -152,9 +177,10 @@ export class Store {
   facts(scope,query){
     const terms=(query.match(/[\p{L}\p{N}]{2,}/gu)??[]).slice(0,20).map(t=>'"'+t+'"');
     if(!terms.length)return [];
-    return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT 8").all(terms.join(" OR "),scope,Date.now());
+    return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT 8").all(terms.join(" OR "),scope,Date.now())
+      .flatMap(row=>typeof row.content==="string"?[{...row,content:row.content}]:[]);
   }
-  listFacts(){return this.db.prepare("SELECT id,scope,content,expires_at FROM facts WHERE dismissed=0 ORDER BY verified_at DESC").all();}
-  dismissFact(id){this.db.prepare("UPDATE facts SET dismissed=1 WHERE id=?").run(id);}
+  listFacts(scope){return this.db.prepare("SELECT id,scope,content,expires_at FROM facts WHERE dismissed=0 AND (scope=? OR scope='global') ORDER BY verified_at DESC").all(scope);}
+  dismissFact(id,scope){this.db.prepare("UPDATE facts SET dismissed=1 WHERE id=? AND (scope=? OR scope='global')").run(id,scope);}
   pruneFacts(){return this.db.prepare("UPDATE facts SET dismissed=1 WHERE expires_at IS NOT NULL AND expires_at<=? AND dismissed=0").run(Date.now()).changes;}
 }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.mjs";
 import { makePlan,hash } from "../src/patch.mjs";
 import { deterministic,gate,decision } from "../src/security.mjs";
-import { correction,shouldCapture } from "../src/pipeline.mjs";
+import { correction,shouldCapture,transcript,rankSkills } from "../src/pipeline.mjs";
 const name="fixture-skill";
 const initial="---\nname: fixture-skill\ndescription: Example\n---\n\n## Setup\n\nKeep these steps.\n\n## Notes\n\n"+("Important unrelated line.\n".repeat(480));
 const create={action:"create",description:"A reusable fixture",body:"## Setup\n\nRun the local fixture."};
@@ -33,6 +33,14 @@ test("security gates block synthetic credentials and fail closed during outage",
   assert.equal(decision(await gate("benign",async()=>({secret:0,unsafe:0}))),"propose");
 });
 test("short correction triggers capture",()=>{assert.equal(correction("Nee, gebruik de andere optie"),true);assert.equal(shouldCapture({toolCalls:0,corrected:true,min:5}),true);});
+test("capture skips empty evidence and excludes unrelated files",()=>{
+  assert.equal(transcript([{type:"message",message:{role:"assistant",content:"An answer"}}]),null);
+  const snapshot=transcript([{type:"message",message:{role:"user",content:"SQLite migration"}}]);
+  assert.deepEqual(rankSkills(snapshot.query,[
+    {name:"database",text:"A SQLite backup"},
+    {name:"layout",text:"Frontend typography"},
+  ]).map(skill=>skill.name),["database"]);
+});
 test("two stores share WAL state and stale proposals cannot overwrite",()=>{
   const dir=mkdtempSync(join(tmpdir(),"al-test-"));let a,b;
   try{
@@ -64,5 +72,21 @@ test("rejects symlinked skills and scopes facts with TTL",()=>{
     const a="repo:"+hash("a"),b="repo:"+hash("b");s.addFact({scope:a,content:"Synthetic runtime fixture",expires_at:Date.now()+10000,source:"test"});
     assert.equal(s.facts(a,"runtime").length,1);assert.equal(s.facts(b,"runtime").length,0);
     assert.throws(()=>s.addFact({scope:a,content:"expired runtime",expires_at:Date.now()-1,source:"test"}));
+  }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
+});
+test("a stale deletion preserves new references and invalid UTF-8 is never rewritten",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-originals-"));let s;
+  try{
+    s=new Store(join(dir,"state"),join(dir,"skills"));
+    s.apply(makePlan(name,create,s.originals(name)));
+    const deletion=makePlan(name,{action:"delete"},s.originals(name));
+    const refs=join(s.root,name,"references");
+    mkdirSync(refs);
+    const reference=join(refs,"appendix.md");
+    writeFileSync(reference,"A newly authored reference.");
+    assert.throws(()=>s.apply(deletion),/other assets/);
+    assert.match(s.read(name+"/SKILL.md"),/local fixture/);
+    writeFileSync(reference,Buffer.from([0xff,0xfe]));
+    assert.throws(()=>s.originals(name),/utf-8/i);
   }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
 });
