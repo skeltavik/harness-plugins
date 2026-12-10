@@ -100,10 +100,13 @@ if (process.argv[2] !== "--isolated") {
 	const [installed, ...extras] = settingsManager.getPackages();
 	assert(typeof installed === "string" && extras.length === 0, "Expected one local install in the clean profile");
 	assert.equal(resolve(agentDir, installed), source, "Pi CLI did not persist the staged package");
+	const indexedSkill = join(cwd, "additional-skill.md");
+	if (!webSearchOnly) writeFileSync(indexedSkill, "---\nname: additional-skill\ndescription: Offline skill fixture\n---\n\nFixture.");
 	const loader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
 		settingsManager,
+		...(webSearchOnly ? {} : { additionalSkillPaths: [indexedSkill] }),
 		...(mcpAuthority ? { extensionFactories: [{ name: "mcp", builtin: true, factory: createMcpExtension() }] }
 			: { disabledBuiltinExtensions: ["mcp"] }),
 	});
@@ -147,6 +150,9 @@ if (process.argv[2] !== "--isolated") {
 			}
 			const errors = [];
 			await session.bindExtensions({ onError: (error) => errors.push(error) });
+			assert(runner.createCommandContext().getSystemPromptOptions().skills.some(
+				({ name, filePath }) => name === "additional-skill" && realpathSync(filePath) === realpathSync(indexedSkill),
+			), "Pi did not expose a configured skill path through the command context");
 			writeFileSync(join(cwd, "README.md"), "offline fixture");
 			const credentialFixture = join(agentDir, "credential-fixture", "auth.json");
 			mkdirSync(dirname(credentialFixture));

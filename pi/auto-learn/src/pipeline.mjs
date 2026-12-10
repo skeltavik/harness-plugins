@@ -16,7 +16,11 @@ export function transcript(entries){
   if(content.length>24000||selected.some(m=>deterministic(m.text).status!=="clean"))return null;
   return {content,query:selected.map(m=>m.text).join("\n"),digest:hash(content),corrected:messages.filter(m=>m.role==="user").slice(-1).some(m=>correction(textOf(m.content)))};
 }
-/** @param {string} query @param {{name: string, text: string}[]} skills */
+/**
+ * @template {{name: string, text: string}} T
+ * @param {string} query
+ * @param {T[]} skills
+ */
 export function rankSkills(query,skills){
   const words=s=>new Set(s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)??[]);
   const q=words(query);

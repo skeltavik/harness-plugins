@@ -30,6 +30,7 @@ export class Store {
     this.db.exec("PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;"+
       "CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);"+
       "CREATE TABLE IF NOT EXISTS skill_meta(name TEXT PRIMARY KEY,reads INTEGER NOT NULL DEFAULT 0,causal_errors INTEGER NOT NULL DEFAULT 0,updates INTEGER NOT NULL DEFAULT 0,last_read_at INTEGER,last_updated_at INTEGER);"+
+      "CREATE TABLE IF NOT EXISTS writer_skills(scope TEXT NOT NULL,writer TEXT NOT NULL,name TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,writer,name));"+
       "CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,created INTEGER NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL);"+
       "CREATE TABLE IF NOT EXISTS pending_candidates(session_id TEXT NOT NULL,entry_id TEXT NOT NULL,created INTEGER NOT NULL,transcript_hash TEXT NOT NULL,signals TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(session_id,entry_id));"+
       "CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY,scope TEXT NOT NULL,content TEXT NOT NULL,verified_at INTEGER NOT NULL,expires_at INTEGER,source TEXT NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0);"+
@@ -71,6 +72,16 @@ export class Store {
     return out;
   }
   names(){directory(this.root);return readdirSync(this.root).filter(n=>{try{skillName(n);return this.read(n+"/SKILL.md")!==null;}catch{return false;}});}
+  writerSkills(scope,writer){
+    return this.db.prepare("SELECT name,digest FROM writer_skills WHERE scope=? AND writer=? ORDER BY name").all(scope,writer)
+      .flatMap(row=>typeof row.name==="string"&&typeof row.digest==="string"?[{name:row.name,digest:row.digest}]:[]);
+  }
+  allowWriterSkill(scope,writer,name,digest){
+    this.db.prepare("INSERT INTO writer_skills VALUES(?,?,?,?) ON CONFLICT(scope,writer,name) DO UPDATE SET digest=excluded.digest").run(scope,writer,name,digest);
+  }
+  revokeWriterSkill(scope,name){
+    this.db.prepare("DELETE FROM writer_skills WHERE scope=? AND name=?").run(scope,name);
+  }
   recordRead(name){skillName(name);this.db.prepare("INSERT INTO skill_meta(name,reads,last_read_at) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET reads=reads+1,last_read_at=excluded.last_read_at").run(name,Date.now());}
   stage(kind,payload){
     if(deterministic(JSON.stringify(payload)).status!=="clean")throw Error("Blocked proposal");
