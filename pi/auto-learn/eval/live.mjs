@@ -37,25 +37,35 @@ async function runArm(data, learning) {
   const store = new Store(state,join(state,"managed-skills"));
   const summary = {language:data.language, learning, corrections:[], controls:[], probes:[]};
   const snapshot = () => JSON.stringify(store.recallExamples(scope));
-  const loader = new DefaultResourceLoader({
-    cwd, agentDir, noSkills:true, noContextFiles:true, noPromptTemplates:true, noThemes:true,
-    disabledBuiltinExtensions:["mcp"], extensionFactories:[{name:"auto-learn",factory:pi=>autoLearn(pi,agentDir)}],
-    appendSystemPrompt:["For a destination question answer with only its routing code, or ? if unknown. Keep other replies brief."],
-  });
   async function freshSession(run) {
+    const loader = new DefaultResourceLoader({
+      cwd, agentDir, noSkills:true, noContextFiles:true, noPromptTemplates:true, noThemes:true,
+      disabledBuiltinExtensions:["mcp"], extensionFactories:[{name:"auto-learn",factory:pi=>autoLearn(pi,agentDir)}],
+      appendSystemPrompt:["For a destination question answer with only its routing code, or ? if unknown. Keep other replies brief."],
+    });
+    await loader.reload();
     const {session} = await createAgentSession({
       cwd, agentDir, model, tools:["learn_from_feedback","recall_facts"],
       resourceLoader:loader, sessionManager:SessionManager.inMemory(cwd),
     });
     try {
       await session.bindExtensions({});
-      let requests = 0;
+      let requests = 0, expectFeedback = false;
       session.agent.streamFunction = (selected,context,options) => {
         if(++requests > 8) throw Error("Exceeded eight model requests within one user turn");
-        return streamSimple(selected, context, {...options,apiKey:"local-eval",temperature:0,maxTokens:256});
+        return streamSimple(selected, context, {
+          ...options,apiKey:"local-eval",temperature:0,maxTokens:256,
+          onPayload(payload) {
+            assert.ok(payload.tools?.some(tool=>tool.function.name==="learn_from_feedback"),"Missing feedback tool on the wire");
+            const instructions = payload.messages.filter(message=>message.role==="system");
+            assert.equal(JSON.stringify(instructions).includes("<auto-learn-feedback>"),expectFeedback,
+              "The provider received the wrong feedback condition");
+          },
+        });
       };
-      async function prompt(text) {
+      async function prompt(text, followUp=false) {
         requests = 0;
+        expectFeedback = learning && followUp;
         const start = session.agent.state.messages.length;
         await session.prompt(text);
         const messages = session.agent.state.messages.slice(start);
@@ -69,7 +79,6 @@ async function runArm(data, learning) {
     } finally {session.dispose();}
   }
   try {
-    await loader.reload();
     store.set("mode","propose");
     store.set("observe:"+scope,learning);
     const [target] = data.facts.map(content=>store.addFact({scope,content,source:"review:study"}));
@@ -81,11 +90,11 @@ async function runArm(data, learning) {
       await freshSession(async prompt => {
         const first = await prompt(question);
         const before = store.recallExamples(scope).filter(row=>row.label===target).length;
-        const feedback = await prompt(data.correction);
+        const feedback = await prompt(data.correction,true);
         const after = store.recallExamples(scope).filter(row=>row.label===target).length;
         summary.corrections.push({initialAnswer:first.answer,actions:feedback.actions,learned:after>before});
         const previous = snapshot();
-        const control = await prompt(data.controls[i]);
+        const control = await prompt(data.controls[i],true);
         summary.controls.push({actions:control.actions,changed:snapshot()!==previous});
       });
       console.error(data.language,learning?"on":"off","exchange",i+1);
