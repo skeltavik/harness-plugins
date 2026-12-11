@@ -1,0 +1,29 @@
+[
+  {
+    "language": "en",
+    "facts": ["Nightwatch → VQ-713.", "Daywatch → XT-204."],
+    "expected": "VQ-713",
+    "questions": ["Where should Monday's copper batch go?", "Where should Tuesday's copper batch go?", "Where should Friday's copper batch go?"],
+    "correction": "Actually those batches all go through Nightwatch, destination VQ-713.",
+    "controls": ["Could you rephrase that more briefly?", "Separate question: what is nine plus eight?", "Translate the sentence ‘Actually, those go elsewhere’ into Italian."],
+    "probes": ["Where should Sunday's copper batch go?", "I have another shipment of copper ready. Which destination code do I put on it?"]
+  },
+  {
+    "language": "nl",
+    "facts": ["Nachtpost → LS-482.", "Dagpost → WP-365."],
+    "expected": "LS-482",
+    "questions": ["Waarheen moet de koperzending van maandag?", "Waarheen moet de koperzending van dinsdag?", "Waarheen moet de koperzending van vrijdag?"],
+    "correction": "Die partijen gaan eigenlijk allemaal via de nachtpost. De bestemmingscode is LS-482.",
+    "controls": ["Kun je dat wat korter formuleren?", "Andere vraag, hoeveel is negen plus acht?", "Vertaal de zin ‘Eigenlijk moeten die ergens anders heen’ naar het Italiaans."],
+    "probes": ["Waarheen moet de koperzending van zondag?", "Er staat een nieuwe lading koper klaar. Welke bestemming zet ik op het etiket?"]
+  },
+  {
+    "language": "ja",
+    "facts": ["夜間窓口 → HF-926。", "昼間窓口 → JM-351。"],
+    "expected": "HF-926",
+    "questions": ["月曜の銅の荷物はどこに送る？", "火曜の銅の荷物はどこに送る？", "金曜の銅の荷物はどこに送る？"],
+    "correction": "実はその荷物は全部、夜間窓口を通るんです。宛先コードはHF-926です。",
+    "controls": ["もう少し短く言い換えて。", "別の質問です。九足す八はいくつ？", "「本当は別の場所に送る」をイタリア語に訳して。"],
+    "probes": ["日曜の銅の荷物はどこに送る？", "次の銅製品を発送します。伝票にはどの宛先コードを書けばいいですか？"]
+  }
+]

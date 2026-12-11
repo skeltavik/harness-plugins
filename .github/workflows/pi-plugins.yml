@@ -51,7 +51,7 @@ jobs:
           for dir in $dirs; do
             bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
           done
-      - name: Typecheck and test all four plugins (offline)
+      - name: Typecheck and test all Pi plugins (offline)
         shell: bash
         run: |
           dirs="$(node pi/compat/plugin-dirs.mjs)"

@@ -10,6 +10,7 @@ export const packages = Object.freeze([
 	"pi/pi-guardian",
 	"pi/nerd-footer",
 	"pi/next-prompt",
+	"pi/auto-learn",
 	"pi/codex-web-search",
 	"omp/codex-usage-bar",
 	"dsh/native-codex-plugin",
