@@ -50,7 +50,7 @@ async function runArm(data, learning) {
     });
     try {
       await session.bindExtensions({});
-      let requests = 0, expectFeedback = false;
+      let requests = 0, expectFeedback = false, previousComplete = false;
       session.agent.streamFunction = (selected,context,options) => {
         if(++requests > 8) throw Error("Exceeded eight model requests within one user turn");
         return streamSimple(selected, context, {
@@ -65,15 +65,16 @@ async function runArm(data, learning) {
       };
       async function prompt(text, followUp=false) {
         requests = 0;
-        expectFeedback = learning && followUp;
+        expectFeedback = learning && followUp && previousComplete;
         const start = session.agent.state.messages.length;
         await session.prompt(text);
         const messages = session.agent.state.messages.slice(start);
         const replies = messages.filter(message=>message.role==="assistant");
         const last = replies.at(-1);
-        assert.equal(last?.stopReason,"stop",last?.errorMessage ?? "Model turn did not finish");
+        assert.ok(["stop","length"].includes(last?.stopReason),last?.errorMessage ?? "Model request failed");
+        previousComplete = last.stopReason==="stop";
         const actions = replies.flatMap(m=>m.content.filter(b=>b.type==="toolCall"&&b.name==="learn_from_feedback").map(b=>b.arguments.action));
-        return {answer:last.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim(),actions};
+        return {complete:previousComplete,answer:last.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim(),actions};
       }
       await run(prompt);
     } finally {session.dispose();}
@@ -101,8 +102,8 @@ async function runArm(data, learning) {
     }
     for (const question of data.probes) {
       await freshSession(async prompt => {
-        const {answer} = await prompt(question);
-        summary.probes.push({answer,needsCorrection:answer!==data.expected});
+        const {answer,complete} = await prompt(question);
+        summary.probes.push({answer,complete,needsCorrection:!complete || answer!==data.expected});
       });
     }
     summary.calibration = store.get("recall-order-model:"+scope,null);
@@ -110,8 +111,11 @@ async function runArm(data, learning) {
   } finally {store.close();rmSync(dir,{recursive:true,force:true});}
 }
 
+const language = process.argv[2];
+if(language && !cases.some(data=>data.language===language))throw Error("Unknown study language");
 const arms = [];
 for (const [i,data] of cases.entries()) {
+  if(language && data.language!==language)continue;
   for (const learning of i%2?[true,false]:[false,true]) {
     const arm = await runArm(data,learning);
     arms.push(arm);
