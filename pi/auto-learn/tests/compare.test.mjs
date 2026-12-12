@@ -105,6 +105,27 @@ test("answer context distinguishes a reviewed value from a miss and an unavailab
   assert.equal((await sections())["auto-learn-lookup"],undefined);
 });
 
+test("a full-length reviewed answer survives JSON quoting without list overhead",async t=>{
+  const f=await setup(t);
+  const text='A "quoted" answer\n'.padEnd(600,"z");
+  const id=f.store.addFact({scope:f.scope,content:text,source:"review:test"});
+  const grant=f.store.comparison(f.scope).id;
+  for(const q of questions)f.store.teachRecall(f.scope,id,q,"",grant);
+  const context=await f.ask();
+  assert.equal(JSON.parse(context.split("\n").at(-1)).answer,text);
+  const tool=await f.project.invoke("recall_facts",{query});
+  assert.deepEqual(JSON.parse(tool.content[0].text),[text]);
+});
+
+test("a lexical overlap alone is not presented as a verified answer",async t=>{
+  const f=await setup(t);
+  f.store.addFact({scope:f.scope,content:"Lime Otter Runner.",source:"review:test"});
+  const section=await f.ask("Which test runner does Raven use?");
+  assert.match(section,/search results, not verified answers/);
+  assert.doesNotMatch(section,/answer found/);
+  assert.equal(f.calls.length,0);
+});
+
 test("consent is project, endpoint and model bound; revocation forgets plaintext",async t=>{
   const f=await setup(t);
   for(const q of questions)await f.train(q);
