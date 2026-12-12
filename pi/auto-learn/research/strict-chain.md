@@ -68,3 +68,21 @@ current question in the same request. Screen the fields locally and keep
 them separate from votes. Do not copy previous questions into the answer
 section. Run the entire chain on samples 3–6 and an unseen sample 7 after
 freezing the implementation. Keep the same gates and report regressions.
+
+## Grounded comparison results
+
+Implementation `e8cc44b`; sample 7 frozen at `d001a3e`. **159/160**:
+64/64 original, 32/32 fresh. DeepSeek scored 16/16 on every sample.
+GLM scored 16/16 except for sample 5 (15/16). This run linked 120/120,
+retrieved 80/80 positives, returned no target on 80/80 negatives, and had
+zero failed requests. The GLM sample 5 administration contrast correctly
+abstained but included a sentence explaining that the information was
+unknown before the requested fallback. This failed strict scoring.
+
+## Exact fallback protocol
+
+Clarify that an explicitly requested fallback must stand alone, without
+forcing any particular fallback or changing behavior when independent
+evidence is available. Preserve the same answer task and exact scoring.
+Rerun the whole chain on samples 3–7 and add sample 8 after freezing
+this change. Do not select per-sample results across revisions.

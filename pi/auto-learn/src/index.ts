@@ -421,8 +421,10 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           sections["auto-learn-facts"]=context+"\n"+facts.join("\n");
         }else if(!matches.length&&turn?.comparison?.miss){
           sections["auto-learn-lookup"]="Project memory: no verified answer for this message. "+
-            "If the answer must come from memory alone, it is unknown. Use the requested unknown-answer format exactly. "+
-            "Otherwise rely on independent evidence or ask for missing details; do not guess project-specific values.";
+            "If the answer must come from memory alone, it is unknown. "+
+            "Otherwise use independent evidence or ask for missing details; never guess project-specific values. "+
+            "When the answer is unknown and an exact fallback is requested, output only that fallback, verbatim. "+
+            "Do not add an explanation, prefix, translation or formatting to an exact fallback.";
         }
       }
     }catch{/* optional retrieval */}
