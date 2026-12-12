@@ -35,6 +35,29 @@ An earlier run reused a resource loader across sessions and failed the provider-
 
 `tests/suggestions.test.mjs` replays the same three languages with no model feedback calls. The optional terminal fallback offered the intended reviewed fact for 9/9 corrections and no dialog for the nine controls. After simulated approval, retrieval returned the target on all three day substitutions but none of the three paraphrases. These are fixture results on known cases, not a second live trial, a measure of model improvement, or evidence that users will accept the suggestions. The separate Pi session test exercises the dialog with a scripted model and UI.
 
-## Reproduction
+## Reproduction (local Qwen trial)
 
 Start a local llama.cpp server with a tool-capable model, one slot, an 8192-token context, seed 41, temperature zero and its Jinja chat template enabled. Install the plugin's development dependencies, then run `node pi/auto-learn/eval/live.mjs` with Node 24 or later. It connects to the loopback server on port 8080. Set `AUTOLEARN_EVAL_PORT` to select another port. An optional language argument (`en`, `nl`, or `ja`) reruns both arms for that language. Per-arm progress goes to stderr and the complete JSON result to stdout. Disposable project data is removed on exit. This opt-in evaluator runs separately from offline CI.
+
+## OpenCode Go follow-up (Dutch, December 12, 2026)
+
+This is a **development check**, not a comparison of model quality with the local trial above. The Dutch fixture was used during development. The assistant, semantic normalizer and correction judge all use the named live model. No agent tools are available, deliberately isolating the fallback when the assistant makes no feedback call. Each of three fresh sessions receives one question, the correction and one control. Two new sessions then receive a changed-day question and a paraphrase. Only the disposable project store is shared. No human confirmation or scripted model answers are used.
+
+The first requests to OpenCode Go lacked a session ID and were rejected. A subsequent run linked all three examples on each model but both failed both answer probes. Diagnostic calls showed a truncated reasoning response and inconsistent labels for a material versus a shipment of that material. The revised path passes Pi's session ID, allows more output for reasoning models, normalizes generic routing units, and presents the inferred topic alongside the linked fact.
+
+| Model | Correct links | Wrong links | Controls changing memory | Matching intent digests | Supplied | Exact answers |
+|---|---:|---:|---:|---:|---:|---:|
+| opencode-go/deepseek-v4.1-flash | 3/3 | 0 | 0/3 | 2 | 1/2 | 1/2 |
+| opencode-go/glm-5.3 | 3/3 | 0 | 0/3 | 2 | 1/2 | 1/2 |
+
+Both models answered the changed-day question correctly but missed the paraphrase. Each had just two intent digests for the three labels. That falls short of the three-example rule, so the semantic fallback abstained. The matching threshold was not relaxed to fit the pilot.
+
+The supplied column checks the expected code in the outgoing provider payload on a fresh probe. The answer must match the code exactly after trimming. The paraphrase had no lexical or word-order match. Controls measure unintended changes to stored associations, not general false positive rates. Three corrections from one task do not establish reliability on new domains, negative corrections, or other languages. In particular, normalization may drop meaningful qualifiers. Test unseen prompts before broad deployment.
+
+To repeat, use the project's pinned dependencies and an explicitly configured provider. These commands **send the synthetic cases to the provider and can incur charges**; they are not part of CI.
+
+```sh
+cd pi/auto-learn
+node eval/live-assist.mjs opencode-go/deepseek-v4.1-flash nl
+node eval/live-assist.mjs opencode-go/glm-5.3 nl
+```
