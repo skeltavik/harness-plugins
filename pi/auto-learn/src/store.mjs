@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync,lstatSync,fstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
-import { randomUUID, randomBytes } from "node:crypto";
+import { createHmac, randomUUID, randomBytes } from "node:crypto";
 import { calibrate, decideRecall, feedbackMatch, signature } from "./recall.mjs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -37,6 +37,7 @@ export class Store {
       "CREATE TABLE IF NOT EXISTS facts(id TEXT PRIMARY KEY,scope TEXT NOT NULL,content TEXT NOT NULL,verified_at INTEGER NOT NULL,expires_at INTEGER,source TEXT NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0);"+
       "CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(id UNINDEXED,content);"+
       "CREATE TABLE IF NOT EXISTS recall_examples(scope TEXT NOT NULL,signature TEXT NOT NULL,label TEXT NOT NULL,origin TEXT NOT NULL,PRIMARY KEY(scope,signature));"+
+      "CREATE TABLE IF NOT EXISTS recall_intents(scope TEXT NOT NULL,signature TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,signature),FOREIGN KEY(scope,signature) REFERENCES recall_examples(scope,signature) ON DELETE CASCADE);"+
       "CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,created INTEGER NOT NULL,phase TEXT NOT NULL,payload TEXT NOT NULL,commit_sha TEXT,proposal_id TEXT UNIQUE);");
     this.history=path.join(this.stateDir,"history.git");
     this.tx(()=>{const prev=this.get("managed-root",null);if(prev&&prev!==this.root)throw Error("Managed root changed; explicit migration required");this.set("managed-root",this.root);this.initGit();});
@@ -181,19 +182,19 @@ export class Store {
     const p=JSON.parse(row.payload);
     return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
   }
-  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] */
-  addFact({scope,content,expires_at=null,source},proposalId=null,question=null){
+  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] @param {string | undefined} [intent] */
+  addFact({scope,content,expires_at=null,source},proposalId=null,question=null,intent=undefined){
     if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||!validExpiry(expires_at))throw Error("Invalid fact");
     return this.tx(()=>{
       if(proposalId&&this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId)?.status!=="pending")throw Error("Proposal no longer pending");
       if(question!==null){
         const existing=this.db.prepare("SELECT id FROM facts WHERE scope=? AND content=? AND expires_at IS NULL AND dismissed=0 ORDER BY rowid DESC LIMIT 1").get(scope,content);
-        if(typeof existing?.id==="string"){this.fitFeedback(scope,existing.id,question,false);return existing.id;}
+        if(typeof existing?.id==="string"){this.fitFeedback(scope,existing.id,question,false,intent);return existing.id;}
       }
       const id=randomUUID();
       this.db.prepare("INSERT INTO facts VALUES(?,?,?,?,?,?,0)").run(id,scope,content,Date.now(),expires_at,source);
       this.db.prepare("INSERT INTO facts_fts VALUES(?,?)").run(id,content);
-      if(question!==null)this.fitFeedback(scope,id,question,false);
+      if(question!==null)this.fitFeedback(scope,id,question,false,intent);
       if(proposalId)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(proposalId);
       return id;
     });
@@ -224,19 +225,19 @@ export class Store {
     if(key&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
     return feedbackMatch(text,this.feedbackCandidates(scope,text));
   }
-  linkSuggestion(scope,question,text,candidate){
+  linkSuggestion(scope,question,text,candidate,intent=""){
     return this.tx(()=>{
       const fresh=this.suggestFeedback(scope,question,text);
       if(!fresh||fresh.id!==candidate.id||fresh.content!==candidate.content)return false;
-      this.fitFeedback(scope,fresh.id,question);
+      this.fitFeedback(scope,fresh.id,question,true,intent);
       return true;
     });
   }
-  teachRecall(scope,label,query){
-    return this.tx(()=>this.fitFeedback(scope,label,query));
+  teachRecall(scope,label,query,intent=""){
+    return this.tx(()=>this.fitFeedback(scope,label,query,true,intent));
   }
   // Called inside the same transaction as the label or the newly reviewed fact.
-  fitFeedback(scope,label,query,requireExample=true){
+  fitFeedback(scope,label,query,requireExample=true,intent=""){
     if(deterministic(query).status!=="clean")throw Error("Unsuitable example");
     if(label!=="none"&&!this.activeFact(scope,label))throw Error("Select an active reviewed fact");
     let key=this.get("recall-key",null);
@@ -253,6 +254,9 @@ export class Store {
       label="disputed";
     }
     this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,'correction') ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label);
+    if(intent){
+      this.db.prepare("INSERT OR IGNORE INTO recall_intents VALUES(?,?,?)").run(scope,encoded,this.intentDigest(scope,intent));
+    }
     this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
     const calibration=calibrate(this.recallExamples(scope));
     this.set("recall-order-model:"+scope,calibration);
@@ -270,7 +274,23 @@ export class Store {
     const row=this.db.prepare("SELECT content FROM facts WHERE id=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?)").get(id,scope,Date.now());
     return typeof row?.content==="string"?{content:row.content}:undefined;
   }
-  recall(scope,query){
+  intentDigest(scope,intent){
+    return createHmac("sha256",this.get("recall-key",null)).update("intent:v1\0").update(scope).update("\0").update(intent).digest("hex");
+  }
+  semanticFact(scope,query,intent){
+    const key=this.get("recall-key",null);
+    if(!key)return;
+    const input=signature(query,key,scope);
+    if(!input)return;
+    // Never override even a single contrary label for this exact question.
+    const known=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(input));
+    const votes=this.db.prepare("SELECT e.label,count(*) AS n FROM recall_intents i JOIN recall_examples e USING(scope,signature) WHERE i.scope=? AND i.digest=? GROUP BY e.label").all(scope,this.intentDigest(scope,intent));
+    if(votes.length!==1||Number(votes[0].n)<3)return;
+    const label=votes[0].label;
+    if(typeof label!=="string"||label==="none"||label==="disputed"||(known&&known.label!==label))return;
+    return this.activeFact(scope,label);
+  }
+  recall(scope,query,intent=""){
     const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_type(e.signature,'$.order')='array' AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-order-model:"+scope);
     if(rows.length){
       const input=signature(query,this.get("recall-key",null),scope);
@@ -282,7 +302,10 @@ export class Store {
         if(fact)return [fact];
       }
     }
-    return this.facts(scope,query);
+    const lexical=this.facts(scope,query);
+    if(lexical.length||!intent)return lexical;
+    const semantic=this.semanticFact(scope,query,intent);
+    return semantic?[semantic]:[];
   }
   listFacts(scope){return this.db.prepare("SELECT id,scope,content,expires_at FROM facts WHERE dismissed=0 AND (scope=? OR scope='global') ORDER BY verified_at DESC").all(scope);}
   dismissFact(id,scope){this.db.prepare("UPDATE facts SET dismissed=1 WHERE id=? AND (scope=? OR scope='global')").run(id,scope);}

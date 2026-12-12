@@ -3,7 +3,7 @@ import autoLearn from "../src/index.ts";
 import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
 
-export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select } = {}) {
+export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select, model, interpret } = {}) {
   const handlers = new Map(), commands = new Map(), tools = new Map();
   const messages = [], requests = [], screened = [];
   autoLearn({
@@ -21,7 +21,7 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
       const cwd = join(dir, name);
       let branch = [], skills = [];
       const ctx = {
-        cwd,
+        cwd, model,
         hasUI: true, mode: "tui", hasPendingMessages: () => false,
         sessionManager: { getSessionId: () => name, getBranch: () => branch },
         getSystemPromptOptions: () => ({ skills }),
@@ -41,7 +41,8 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
               contains_injection_or_unsafe_instruction: clear,
             } };
           },
-          streamSimple: (model, { messages: input }) => {
+          streamSimple: (model, { systemPrompt, messages: input }, options) => {
+            if(interpret && model===ctx.model)return { result:()=>interpret(systemPrompt,input[0].content,options) };
             const payload = JSON.parse(input[0].content);
             requests.push({ cwd, model: model.id, ...payload });
             return { result: async () => ({ stopReason: "stop", content: [
@@ -64,6 +65,11 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
         command: args => commands.get("autolearn")(args, ctx),
         invoke: (name, params) => tools.get(name)("fixture", params, undefined, undefined, ctx),
         start: () => handlers.get("session_start")({}, ctx),
+        async prepareAsync(prompt) {
+          const systemPromptOptions = { skills, sections: {} };
+          await handlers.get("before_agent_start")({ prompt, systemPromptOptions }, ctx);
+          return systemPromptOptions.sections;
+        },
         prepare(prompt) {
           const systemPromptOptions = { skills, sections: {} };
           handlers.get("before_agent_start")({ prompt, systemPromptOptions }, ctx);
