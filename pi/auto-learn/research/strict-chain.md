@@ -25,3 +25,27 @@ set, report it as development data and freeze a new sample. Do not equate any
 finite benchmark with universal correctness. Use synthetic data only. Keep
 the review gate, optional features, project consent, local lookup precedence,
 and conservative conflict handling. Run offline tests, inventory and CI.
+
+## First full run
+
+Implementation `9877fb5`, sample 5 frozen at `05d81d9`. The integrity check
+rejected a draft answer containing a word from its contrast before inference.
+We used an unrelated value to keep the lexical baseline empty, as with sample 4.
+
+| Model | Sample 3 | Sample 4 | Sample 5 (new) |
+|---|---:|---:|---:|
+| DeepSeek V4.1 Flash | 15/16 | 16/16 | 16/16 |
+| GLM 5.3 | 16/16 | 16/16 | 15/16 |
+
+**Failed**: 63/64 on the original samples, 31/32 on fresh data. All 72 links
+succeeded; no baseline or contrast hits. DeepSeek returned two votes instead
+of three on a translated software question. GLM returned unknown on one
+administration question despite a correct match. No final request failures.
+
+## Next run protocol
+
+Replace positional comparison with an explicit partition of question IDs by
+meaning. Validate all IDs, including groups not containing the current question.
+Keep the same evidence threshold and clarify the basis for using a bare answer.
+Recheck all three previous sets and add a new sample 6 after the code freeze.
+Use the same strict criteria for all four sets, with no pooling across revisions.
