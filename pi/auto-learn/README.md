@@ -1,6 +1,6 @@
 # Auto-Learn (foundation / draft)
 
-A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync or external embedding provider.
+A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional and restricted to a loopback provider.
 
 ## Install / opt in
 
@@ -28,6 +28,17 @@ In the terminal, enable `/autolearn memory suggest on` for the current project (
 
 This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Unsolicited suggestions skip already labeled questions. Explicit judged corrections can still dispute an earlier association, invalidating its vote rather than overwriting it.
 
+### Reuse Pi Guardian models
+
+In a terminal, run `/autolearn memory guardian on`. Review the model names and the embedding endpoint, then choose **Approve for project**. Run `/autolearn on` for proposal mode if needed. Guardian itself can stay disabled. Auto-Learn copies selectors only, not Guardian's rules, decisions, or history. It never writes to Guardian. The opt-in is scoped to the current directory and does not change the proposal writer or the screening classifier for new facts and skills.
+
+- `/autolearn memory guardian status` shows the approved pair; `/autolearn memory guardian off` removes both. Run the import again to pick up later changes.
+- `/autolearn memory decision provider/model` selects a Pi classifier independently. It takes precedence over the chat judge for links to reviewed facts. It may receive the question, short prior answer, correction and matching fact. A score of at least 0.90 is required. Failure does not fall through to a different judge.
+- `/autolearn memory embedding provider/model` selects a loopback OpenAI-compatible embedding endpoint. Use `off` instead of either selector to remove that selection. Independently enabled chat features retain their own settings.
+- Import requires an explicit Guardian classifier, not `auto`. The embedding selector is used only when Guardian's similarity backend is `embeddings`. An automatic embedding selector uses the explicit Pi host embedding model. Network providers other than loopback are not supported for embeddings.
+
+With **both** helpers approved, a miss on an eligible interactive prompt can trigger direct fact search. The local service embeds the question and up to eight recent reviewed facts. At most three candidates with cosine similarity ≥0.45 go to the decision provider. Only one direct answer scoring ≥0.90 with every alternative below 0.50 is used. This is a read-only search, not evidence for a new association. It cannot replace calibrated abstentions, override known labels, or create a memory. Vectors are discarded after the request. An offline endpoint leaves existing lookup paths available. Provider calls may incur charges; enabling local embeddings does **not** make the decision provider local.
+
 ### Optional model-assisted recall
 
 With proposal mode enabled (`/autolearn on`), opt in separately for the current project and active session model:
@@ -43,7 +54,7 @@ Earlier draft examples stored without word order require fresh examples for cali
 
 ## Migration and remaining work
 
-This draft intentionally does not import v2 JSON proposals/undo or existing libraries automatically. Back up the old files and disable the old extension; review and migrate deliberately. The initial local audit only tracks new operations, not the entire pre-existing library. A later PR must finish legacy history import, complete read-only corpus/contradiction detection, causal tool attribution and verification, progressive split UI, true two-phase candidate replay, embeddings as opt-in, approval-aware auto mode, stronger host integration and privacy review. The foundation is not a drop-in replacement for all v2 commands. Do not merge until compatibility and security tests pass.
+This draft intentionally does not import v2 JSON proposals/undo or existing libraries automatically. Back up the old files and disable the old extension; review and migrate deliberately. The initial local audit only tracks new operations, not the entire pre-existing library. A later PR must finish legacy history import, complete read-only corpus/contradiction detection, causal tool attribution and verification, progressive split UI, true two-phase candidate replay, approval-aware auto mode, stronger host integration and privacy review. The foundation is not a drop-in replacement for all v2 commands. Do not merge until compatibility and security tests pass.
 
 ## Checks
 

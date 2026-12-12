@@ -217,6 +217,13 @@ export class Store {
     }
     return [...candidates.values()].slice(0,8);
   }
+  searchCandidates(scope,query){
+    // A direct fact search must not bypass an existing label or disagreement.
+    const key=this.get("recall-key",null);
+    const example=key&&signature(query,key,scope);
+    if(example&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return [];
+    return this.feedbackCandidates(scope,query);
+  }
   suggestFeedback(scope,question,text,{explicit=false}={}){
     // No persistent key or example until the user actually chooses to teach.
     const key=this.get("recall-key",null);
@@ -308,7 +315,7 @@ export class Store {
       const input=signature(query,this.get("recall-key",null),scope);
       const examples=rows.map(row=>({...JSON.parse(row.signature),label:row.label}));
       const decision=decideRecall(input,examples,rows[0].threshold);
-      if(decision==="none")return {facts:[],linked:false};
+      if(decision==="none")return {facts:[],linked:false,abstained:true};
       if(decision!==undefined){
         const fact=this.activeFact(scope,decision);
         if(fact)return {facts:[fact],linked:true};

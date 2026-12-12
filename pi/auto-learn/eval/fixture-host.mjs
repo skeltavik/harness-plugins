@@ -3,7 +3,7 @@ import autoLearn from "../src/index.ts";
 import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
 
-export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select, model, interpret } = {}) {
+export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select, model, interpret, registry } = {}) {
   const handlers = new Map(), commands = new Map(), tools = new Map();
   const messages = [], requests = [], screened = [];
   autoLearn({
@@ -49,6 +49,7 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
               { type: "text", text: JSON.stringify(await write(payload)) },
             ] }) };
           },
+          ...registry,
         },
       };
       return {

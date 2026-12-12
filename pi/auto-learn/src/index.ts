@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { intentPrompt, judgePrompt, decodeIntent } from "./interpret.mjs";
+import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers } from "./helpers.ts";
 import { Store, validExpiry } from "./store.mjs";
 import { hash, makePlan, skillName } from "./patch.mjs";
 import { deterministic, gate, decision, planText, provenance } from "./security.mjs";
@@ -47,19 +48,22 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   let tools:string[]=[],count=0,sessionId="",lastStart=0;
   let busy=false;
   type Draft = {content:string;question:string;intent?:string};
-  type Turn = {scope:string;session:string;text:string;intent?:string;question?:string;questionIntent?:string;answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
+  type Turn = {scope:string;session:string;text:string;helpers:Helpers;match?:Candidate;intent?:string;question?:string;questionIntent?:string;answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
   let inputTurn:Turn|undefined, activeTurn:Turn|undefined;
   let turnSkills:{session:string;cwd:string;index:SkillIndex}|undefined;
   const {state,root}=config(agentDir);
   const store=()=>{if(initError)throw Error("Auto-Learn store unavailable");if(!db)db=new Store(state,root);return db;};
   const mode=():Mode=>store().get("mode","off");
   const modelSelection=(ctx:ExtensionContext,kind:"model"|"classifier")=>store().get(kind+":"+scopeFor(ctx.cwd),"") as string;
+  const helpers=(scope:string):Helpers=>store().get("helpers:"+scope,noHelpers);
   type Feature = "semantic" | "judge";
+  const observing=(ctx:ExtensionContext,turn:Turn)=>turn===inputTurn&&!disabled()&&mode()==="propose"&&
+    turn.scope===scopeFor(ctx.cwd)&&turn.session===ctx.sessionManager.getSessionId()&&store().get("observe:"+turn.scope,true);
+  const helpersCurrent=(ctx:ExtensionContext,turn:Turn)=>observing(ctx,turn)&&
+    JSON.stringify(turn.helpers)===JSON.stringify(helpers(turn.scope));
   const optedIn=(feature:Feature,ctx:ExtensionContext,turn:Turn)=>{
-    const s=store();
-    return turn===inputTurn&&!disabled()&&mode()==="propose"&&turn.scope===scopeFor(ctx.cwd)&&
-      turn.session===ctx.sessionManager.getSessionId()&&s.get("observe:"+turn.scope,true)&&
-      !!ctx.model&&s.get(feature+":"+turn.scope,"")===modelSpec(ctx.model);
+    if(feature==="judge"&&turn.helpers.decision)return helpersCurrent(ctx,turn);
+    return observing(ctx,turn)&&!!ctx.model&&store().get(feature+":"+turn.scope,"")===modelSpec(ctx.model);
   };
   async function interpret(feature:Feature,ctx:ExtensionContext,turn:Turn,systemPrompt:string,data:Record<string,string>){
     try{
@@ -210,7 +214,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     try{
       const text=event.text.trim(),scope=scopeFor(ctx.cwd),session=ctx.sessionManager.getSessionId();
       if(mode()==="off"||!store().get("observe:"+scope,true)||!text||text.startsWith("/")||text.length>2000||deterministic(text).status!=="clean")return;
-      inputTurn={scope,session,text};
+      inputTurn={scope,session,text,helpers:helpers(scope)};
       if(previous?.scope!==scope||previous.session!==session)return;
       const branch=ctx.sessionManager.getBranch();
       const lastMessage=branch.findLast(entry=>entry.type==="message");
@@ -244,10 +248,20 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   });
   async function agrees(ctx:ExtensionContext,turn:Turn,fact:string){
     if(!turn.question||!turn.answer||turn.confirmation)return false;
-    const raw=await interpret("judge",ctx,turn,judgePrompt,{
-      question:turn.question,answer:turn.answer,followUp:turn.text,fact,
-    });
-    return raw==="LINK";
+    const state={question:turn.question,answer:turn.answer,followUp:turn.text,fact};
+    if(turn.helpers.decision)return judgeCorrection(ctx,turn.helpers.decision,state,()=>helpersCurrent(ctx,turn));
+    return await interpret("judge",ctx,turn,judgePrompt,state)==="LINK";
+  }
+  function lookup(ctx:ExtensionContext,query:string,turn?:Turn){
+    const s=store(),scope=scopeFor(ctx.cwd);
+    const intent=turn&&optedIn("semantic",ctx,turn)?turn.intent:undefined;
+    const result=s.lookup(scope,query,intent);
+    if(!turn?.match||result.facts.length||result.abstained||!helpersCurrent(ctx,turn))return result;
+    const match=turn.match;
+    if(s.searchCandidates(scope,query).some(f=>f.id===match.id&&f.content===match.content)){
+      return {facts:[match],linked:false,abstained:false};
+    }
+    return result;
   }
   async function offerFeedback(ctx:ExtensionContext,turn:Turn){
     if(turn.used||turn.confirmation||!turn.question)return;
@@ -321,7 +335,16 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           if(turn!==activeTurn||!optedIn("semantic",ctx,turn))return;
           if(topic&&ctx.model)turn.intent=JSON.stringify([modelSpec(ctx.model),topic]);
         }
-        const {facts:matches,linked}=store().lookup(scopeFor(ctx.cwd),prompt,turn?.intent);
+        let result=lookup(ctx,prompt,turn);
+        if(turn?.helpers.embedding&&turn.helpers.decision&&!result.facts.length&&!result.abstained&&helpersCurrent(ctx,turn)){
+          const current=()=>turn===activeTurn&&helpersCurrent(ctx,turn);
+          const s=store(),candidates=s.searchCandidates(turn.scope,prompt);
+          const valid=()=>current()&&candidates.every(f=>s.activeFact(turn.scope,f.id)?.content===f.content);
+          turn.match=await searchReviewed(ctx,turn.helpers,prompt,candidates,valid);
+          if(!current())return;
+          result=lookup(ctx,prompt,turn);
+        }
+        const {facts:matches,linked}=result;
         const facts:string[]=[];let budget=600;
         for(const f of matches){if(deterministic(f.content).status==="clean"&&f.content.length+3<=budget){facts.push("- "+f.content);budget-=f.content.length+3;}}
         if(facts.length){
@@ -355,7 +378,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             result=JSON.stringify(facts);break;
           }
           case "associate":
-            if(s.get("judge:"+scope,"")){
+            if(turn.helpers.decision||s.get("judge:"+scope,"")){
               if(!optedIn("judge",ctx,turn))throw Error("Configured feedback judge is not active");
               const explicit={explicit:true};
               const candidate=s.suggestFeedback(scope,turn.question,turn.text,explicit);
@@ -417,8 +440,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     async execute(_id,params,_signal,_onUpdate,ctx){
       try{
         if(disabled()||mode()==="off")throw Error("Disabled");
-        const intent=activeTurn?.text===params.query&&optedIn("semantic",ctx,activeTurn)?activeTurn.intent:undefined;
-        const facts=store().recall(scopeFor(ctx.cwd),params.query,intent).map(x=>x.content).filter(x=>deterministic(x).status==="clean");return {content:[{type:"text",text:JSON.stringify(facts)}],details:{count:facts.length}};}
+        const turn=activeTurn?.text===params.query?activeTurn:undefined;
+        const facts=lookup(ctx,params.query,turn).facts.map(x=>x.content).filter(x=>deterministic(x).status==="clean");return {content:[{type:"text",text:JSON.stringify(facts)}],details:{count:facts.length}};}
       catch{return {content:[{type:"text",text:"Facts unavailable."}],details:{count:0},isError:true};}
     }
   });
@@ -429,6 +452,21 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(disabled())throw Error("Auto-Learn disabled for this session");
         const s=store(),scope=scopeFor(ctx.cwd),[cmd,...rest]=args.trim().split(/\s+/),arg=rest.join(" ");
         if(cmd==="memory"){
+          if(["guardian","decision","embedding"].includes(rest[0])){
+            const old=helpers(scope);
+            if(arg==="guardian status"){safe(ctx,helperStatus(old));return;}
+            let next:Helpers|undefined;
+            try{next=await configureHelpers(ctx,agentDir,old,rest);}
+            catch{
+              safe(ctx,"Model selection unchanged. Use the terminal, an explicit Pi classifier and a local embedding provider. Check auto-mode.json for Guardian imports.","warning");
+              return;
+            }
+            if(!next)return;
+            if(disabled()||scopeFor(ctx.cwd)!==scope||JSON.stringify(helpers(scope))!==JSON.stringify(old))return;
+            inputTurn=activeTurn=undefined;
+            s.set("helpers:"+scope,next);
+            safe(ctx,helperStatus(next));return;
+          }
           if(["semantic","judge"].includes(rest[0])&&rest.length===2&&["on","off"].includes(rest[1])){
             if(rest[1]==="on"&&!ctx.model)throw Error("Select a session model first");
             const spec=rest[1]==="on"&&ctx.model?modelSpec(ctx.model):"";
@@ -446,7 +484,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             const calibration=s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0});
             safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope)}));return;
           }
-          safe(ctx,"Use memory status, memory reset, memory semantic on|off, memory judge on|off or memory suggest on|off.","warning");return;
+          safe(ctx,"Use memory status|reset, memory guardian on|off|status, memory decision|embedding provider/model|off, or memory semantic|judge|suggest on|off.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){inputTurn=activeTurn=undefined;if(cmd==="on")s.set("observe:"+scope,true);s.set("mode",cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Automatic writes are not enabled in this foundation; review remains mandatory.":"Mode: "+mode());return;}
         if(cmd==="model"||cmd==="classifier"){if(arg!=="off"&&!/^[^/\s]+\/\S+$/.test(arg))throw Error("Use provider/model or off");s.set(cmd+":"+scope,arg==="off"?"":arg);controller?.abort();safe(ctx,cmd+" selection saved for this project. Explicitly selected providers may receive screened learning content.");return;}
@@ -513,7 +551,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           }else throw Error("Behavioral proposals must be edited into user-owned instructions manually");
           safe(ctx,"Applied reviewed proposal "+p.id);return;
         }
-        if(cmd==="health"||!cmd||cmd==="status"){safe(ctx,"Auto-Learn | mode="+mode()+" | skills="+s.names().length+" | judge="+(s.get("judge:"+scope,"")||"off")+" | semantic="+(s.get("semantic:"+scope,"")||"off")+" | suggestions="+(s.get("suggest:"+scope,false)?"on":"off")+" | pending="+s.proposals(scope).length+"\nStore: "+state+"\nSkills: "+root+"\nProject writer: "+(modelSelection(ctx,"model")||"not configured")+"\nProject classifier: "+(modelSelection(ctx,"classifier")||"not configured"));return;}
+        if(cmd==="health"||!cmd||cmd==="status"){safe(ctx,"Auto-Learn | mode="+mode()+" | skills="+s.names().length+" | judge="+(s.get("judge:"+scope,"")||"off")+" | semantic="+(s.get("semantic:"+scope,"")||"off")+" | suggestions="+(s.get("suggest:"+scope,false)?"on":"off")+" | pending="+s.proposals(scope).length+"\n"+helperStatus(helpers(scope))+"\nStore: "+state+"\nSkills: "+root+"\nProject writer: "+(modelSelection(ctx,"model")||"not configured")+"\nProject classifier: "+(modelSelection(ctx,"classifier")||"not configured"));return;}
         safe(ctx,"Unknown or not yet implemented command; use /autolearn status.","warning");
       }catch{safe(ctx,"Auto-Learn command refused or deferred. Existing knowledge preserved.","warning");}
     }
