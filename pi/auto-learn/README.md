@@ -76,11 +76,16 @@ comparison. This does not auto-approve new facts or skills.
 See the [comparison evaluation](research/comparison.md) for what was tested
 and the differences between successful retrieval and a correct final answer.
 A successful comparison supplies the reviewed value as answer data, not
-instructions. A completed comparison without enough agreement reports no
+instructions. The answer section may also include two short, screened
+excerpts from the current question (subject and requested property).
+These hints never add votes or change the support requirement.
+A completed comparison without enough agreement reports no
 verified answer, not that the answer is unknowable from other sources.
 Model failures and unavailable batches do not produce a verified miss.
 See the [paired answer evaluation](research/answer-handoff.md) for gains on
 unknown-answer handling and remaining misses on positive questions.
+The [strict live evaluation](research/strict-chain.md) checks each step
+separately, including the final answer and any exact fallback requested.
 
 ### Reuse Pi Guardian models
 

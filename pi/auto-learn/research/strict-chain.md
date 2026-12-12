@@ -86,3 +86,63 @@ forcing any particular fallback or changing behavior when independent
 evidence is available. Preserve the same answer task and exact scoring.
 Rerun the whole chain on samples 3–7 and add sample 8 after freezing
 this change. Do not select per-sample results across revisions.
+
+## Exact fallback results
+
+Implementation `826a433`, sample 8 frozen at `276570f`. An initial draft
+answer shared a word with the new bakery query; it was replaced before
+inference to pass the offline lexical separation check. All samples use
+the same two-language mix, four domains and one fact per temporary project.
+Results are from the same implementation, including every unsuccessful run.
+
+| Model | 3 | 4 | 5 | 6 | 7 | 8 (new) | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash | 16 | 15 | 16 | 16 | 15 | 15 | 93/96 |
+| GLM 5.3 | 16 | 16 | 16 | 16 | 16 | 16 | 96/96 |
+
+**Strict gate not met**: 189/192 final answers, including 63/64 on the
+original samples and 31/32 on fresh questions. Both models linked 72/72
+corrections each. The combined run retrieved 95/96 positives and supplied
+no facts on 96/96 negatives. All 95 supplied values were answered correctly.
+No baseline hits, wrong facts, prompt/tool disagreements or failed answer
+requests. One malformed GLM comparison on sample 8 recovered on the single
+allowed retry; no correcting or retrying generated answers.
+
+The failing strict commands were all DeepSeek:
+
+- Sample 4, preferences, paraphrase 1: two positive votes and one negative.
+  The plugin correctly enforced the evidence floor, but the answer was missed.
+- Sample 7, administration, contrast 1, and sample 8, infrastructure,
+  contrast 1: correct abstentions with unwanted explanation, not the
+  requested single question mark. Both are scored wrong.
+
+The drop on sample 4 occurred even though the comparison prompt was
+unchanged. This is a stochastic model evaluation, not a guarantee of
+repeatability. The earlier perfect 64/64 subset cannot replace this run.
+These tests do not establish accuracy on arbitrary domains, long sessions,
+ordinary full-text hits, or less explicit corrections.
+
+## Reproduce
+
+From `pi/auto-learn`, run each model and sample exactly once. Billable:
+a complete six-sample, two-model pass requests 144 live judgments, up to 192
+comparisons (plus possible malformed-output recovery), and 192 live answers.
+The fixture supplies an initial admission of uncertainty, a literal user
+correction and an acknowledgment. Reviewed answers are synthetic. This
+tests live decisions through the plugin handlers plus isolated answer calls,
+not a whole interactive conversation. It does not enable any installed plugin.
+
+```sh
+failed=0
+for model in opencode-go/deepseek-v4.1-flash opencode-go/glm-5.3; do
+  for sample in 3 4 5 6 7 8; do
+    node eval/generalization.mjs "$model" "$sample" chain --strict --show-misses || failed=1
+  done
+done
+exit "$failed"
+```
+
+The command prints every report before its final assertions. `--show-misses`
+prints short synthetic mismatch excerpts; omit it for categorical output.
+The offline tests check baseline isolation and the plugin's behavior, **not**
+the above live scores. The live gate is deliberately separate from CI.
