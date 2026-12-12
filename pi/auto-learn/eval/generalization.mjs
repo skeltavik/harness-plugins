@@ -14,12 +14,12 @@ delete process.env.AUTOLEARN_SKILLS_DIR;
 const spec=process.argv[2];
 assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/model");
 const sample=process.argv[3]??"1";
-assert.ok(["1","2","3","4","5","6"].includes(sample),"Choose sample 1 through 6");
+assert.ok(["1","2","3","4","5","6","7"].includes(sample),"Choose sample 1 through 7");
 const mode=process.argv[4]??"digest";
 assert.ok(["digest","compare","chain","pooled"].includes(mode));
 const pooled=mode==="pooled";
 const chain=mode==="chain",compare=mode!=="digest";
-assert.ok(!chain||["3","4","5","6"].includes(sample),"Chain requires full literal corrections");
+assert.ok(!chain||["3","4","5","6","7"].includes(sample),"Chain requires full literal corrections");
 const flags=process.argv.slice(5);
 assert.ok(flags.every(f=>["--paired","--show-misses","--strict"].includes(f))&&(!flags.length||chain||pooled));
 const paired=flags.includes("--paired"),showMisses=flags.includes("--show-misses");
@@ -56,8 +56,9 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
         return reply;
       }
       if(compare){
+        const votes=decodeComparison(raw,Object.keys(JSON.parse(content)).length-1);
         attempts.push(reply.stopReason!=="stop"?reply.stopReason:
-          decodeComparison(raw,Object.keys(JSON.parse(content)).length-1)!==undefined?raw:"invalid");
+          votes===undefined?"invalid":JSON.stringify(votes));
         return reply;
       }
       const topic=reply.stopReason==="stop" && decodeIntent(raw);
@@ -98,6 +99,12 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     for(const entry of cases)assert.equal(values.includes(entry.fact),!!prompt["auto-learn-facts"]?.includes(entry.fact));
     const probe={normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at,
       handoff:prompt["auto-learn-facts"]?"facts":prompt["auto-learn-lookup"]?"miss":"none"};
+    if(strict&&probe.handoff==="facts"){
+      const record=JSON.parse(prompt["auto-learn-facts"].split("\n").at(-1));
+      assert.deepEqual(values,[record.answer]);
+      probe.grounded=!!(record.subject&&record.property);
+      if(probe.grounded)assert.ok(query.includes(record.subject)&&query.includes(record.property));
+    }
     if((chain||pooled)&&!train.includes(query)){
       const context=prompt["auto-learn-facts"]??prompt["auto-learn-lookup"]??"";
       const variants=paired?["previous","answer"]:["answer"];

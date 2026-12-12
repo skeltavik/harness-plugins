@@ -93,7 +93,7 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     const author=store.addFact({scope,content:"Nova Vale",source:"review:fixture"});
     for(const text of ["Who wrote the manual?","Name the manual author.","Who is the author of the handbook?"])
       store.teachRecall(scope,author,text,"",grant);
-    const replies=["[[\"current\",\"q1\",\"q2\",\"q3\"]]","[[\"current\"],[\"q1\",\"q2\",\"q3\"]]"];
+    const replies=["[true,true,true]","[false,false,false]"];
     t.mock.method(session.modelRuntime,"streamSimple",()=>({
       result:async()=>({stopReason:"stop",content:[{type:"text",text:replies.shift()}]}),
     }));

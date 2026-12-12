@@ -49,3 +49,22 @@ meaning. Validate all IDs, including groups not containing the current question.
 Keep the same evidence threshold and clarify the basis for using a bare answer.
 Recheck all three previous sets and add a new sample 6 after the code freeze.
 Use the same strict criteria for all four sets, with no pooling across revisions.
+
+## Partition run
+
+Implementation `799f538`; sample 6 frozen at `ced59f5`. **Failed**:
+DeepSeek scored 15, 16, 16, 16 out of 16 on samples 3–6 respectively.
+GLM scored 14, 16, 14, 16. The fresh sample passed but the original
+two samples dropped to 61/64. Both models separated one software training
+question from its paraphrases; GLM also failed to use two correct answers.
+All 96 labels linked, no false hits. Five initially malformed GLM lookups
+recovered on the existing retry. We rejected this change rather than taking
+the best samples from different implementations.
+
+## Grounded comparison protocol
+
+Restore per-example votes and ask for short, verbatim fields from the
+current question in the same request. Screen the fields locally and keep
+them separate from votes. Do not copy previous questions into the answer
+section. Run the entire chain on samples 3–6 and an unseen sample 7 after
+freezing the implementation. Keep the same gates and report regressions.
