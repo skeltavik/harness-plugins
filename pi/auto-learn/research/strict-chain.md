@@ -156,3 +156,26 @@ the six previous suites (3–8), two models, flags and strict gates above;
 no additional inference pass or new sample within this authorization.
 They are **all development data** for this iteration, not an unseen test.
 A perfect pass, if observed, would establish the fixed-suite score only.
+
+## Additional pass results (current)
+
+Implementation `c298ec3`, same evaluator and cases as `1b45611`. Each
+model/sample pair ran once. **190/192 exact answers (98.96%), not 100%.**
+
+| Model | 3 | 4 | 5 | 6 | 7 | 8 | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash | 16 | 15 | 16 | 16 | 16 | 16 | 95/96 |
+| GLM 5.3 | 16 | 16 | 16 | 16 | 15 | 16 | 95/96 |
+
+- 144/144 links, 95/96 positive retrievals and zero baseline or contrast
+  hits. The prompt and tool agreed. 94/96 exact positive answers and
+  96/96 exact fallbacks. No failed final requests. Four comparisons
+  recovered on retry (one truncated response, three invalid responses).
+- DeepSeek, sample 4, second preferences paraphrase: two true votes and
+  one false. No target reached the model and it returned unknown.
+- GLM, sample 7, second administration paraphrase: all three votes true,
+  the correct reviewed answer was supplied without optional subject/property
+  spans, but the model returned unknown. This does not establish why.
+- Those two strict commands exited 1. The ten other commands passed. The
+  original 64 questions scored 63/64. Do not combine GLM's previous result
+  with the latest DeepSeek result, or infer general reliability from this set.
