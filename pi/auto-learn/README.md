@@ -22,6 +22,12 @@ With Auto-Learn enabled, correct the assistant in normal conversation. The sessi
 
 For a new project fact the model asks the user to confirm the proposed wording in chat. The project classifier screens that wording before it is shown and again before it is saved. The plugin binds confirmation to the immediately preceding answer displaying that fact. Saving the reviewed fact and fitting an eligible training example share a database transaction. Corrections about reusable procedures can trigger the configured proposal writer and retain the existing skill review process.
 
+### When the model misses a correction
+
+In the terminal, enable `/autolearn memory suggest on` for the current project (default off; disable with `/autolearn memory suggest off`). This requires proposal mode. After a completed follow-up where the model did not act on feedback, Auto-Learn can offer **Skip** or **Link fact**. Review the original question and the existing fact together. Linking adds a retrieval example, not a new fact or a skill. Cancel, skip and timeout leave memory unchanged. No extra model call is made.
+
+This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Already labeled questions are skipped.
+
 After each label, Auto-Learn tests three similarity thresholds on held-out examples. A rule can influence both prompt recall and the `recall_facts` tool. Every decision must survive deletion of each individual topical term. Conflicting evidence returns the lookup to ordinary full-text search. `/autolearn memory status` shows the selected threshold and the number of supported held-out predictions. `/autolearn memory reset` clears the project's teaching examples and restores ordinary retrieval.
 
 Earlier draft examples stored without word order require fresh examples for calibration. The local database retains up to 256 keyed question signatures per project and the corresponding fact IDs or abstention labels. Pi handles conversation history as usual. A previously disabled project keeps its feedback opt-out until Auto-Learn is enabled there again. Fitting the retrieval model runs locally. Matching feedback to an existing reviewed fact uses the active session model. [Research, experiments and limits](research/recall.md)

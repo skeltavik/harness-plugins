@@ -29,7 +29,11 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
   try {
     await loader.reload();
     ({ session } = await createAgentSession({cwd, agentDir, model, resourceLoader:loader, sessionManager:SessionManager.inMemory(cwd)}));
-    await session.bindExtensions({});
+    const dialogs=[];
+    await session.bindExtensions({mode:"tui",uiContext:{
+      notify(){},
+      select:async(title,options)=>{dialogs.push({title,options});return "Link fact";},
+    }});
     await session.prompt("/autolearn on");
     const scope = "repo:"+hash(cwd);
     const id = store.addFact({scope,content:"Invoices use queue seven.",source:"review:fixture"});
@@ -63,6 +67,20 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     const result = session.agent.state.messages.find(m=>m.role==="toolResult"&&m.toolCallId==="feedback");
     assert.equal(result?.isError,false,JSON.stringify(result?.content??session.agent.state.messages.at(-1)?.errorMessage??"Missing feedback result"));
     assert.deepEqual(store.recallExamples(scope).map(example=>example.label),[id]);
+    assert.deepEqual(turns,[]);
+    assert.deepEqual(dialogs,[]);
+
+    // The session model abstains, then acknowledges the answer without using a tool.
+    await session.prompt("/autolearn memory suggest on");
+    const route=store.addFact({scope,content:"Dispatch via Elm Grove.",source:"review:fixture"});
+    turns.push({type:"text",text:"I don't know."},{type:"text",text:"Understood."});
+    await session.prompt("How should I send the parcels?");
+    await session.prompt("Actually, dispatch via Elm Grove.");
+    assert.equal(dialogs.length,1);
+    assert.deepEqual(dialogs[0].options,["Skip","Link fact"]);
+    assert.match(dialogs[0].title,/How should I send the parcels\?/);
+    assert.match(dialogs[0].title,/Dispatch via Elm Grove\./);
+    assert.deepEqual(store.recallExamples(scope).map(example=>example.label).sort(),[id,route].sort());
     assert.deepEqual(turns,[]);
   } finally {
     session?.dispose();

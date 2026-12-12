@@ -3,7 +3,7 @@ import autoLearn from "../src/index.ts";
 import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
 
-export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {} } = {}) {
+export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select } = {}) {
   const handlers = new Map(), commands = new Map(), tools = new Map();
   const messages = [], requests = [], screened = [];
   autoLearn({
@@ -22,12 +22,12 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
       let branch = [], skills = [];
       const ctx = {
         cwd,
-        hasUI: true,
+        hasUI: true, mode: "tui", hasPendingMessages: () => false,
         sessionManager: { getSessionId: () => name, getBranch: () => branch },
         getSystemPromptOptions: () => ({ skills }),
         ui: {
           notify: message => messages.push(message),
-          select: async (_title, options) => options.includes("Apply") ? "Apply" : options[0],
+          select: select ?? (async (_title, options) => options.includes("Apply") ? "Apply" : options[0]),
         },
         modelRegistry: {
           getAvailable: () => [{ provider: "fixture", id: "writer" }, { provider: "fixture", id: "alternate" }],
@@ -69,6 +69,7 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
           handlers.get("before_agent_start")({ prompt, systemPromptOptions }, ctx);
           return systemPromptOptions.sections;
         },
+        settle: (aborted=false) => handlers.get("agent_settled")({aborted},ctx),
         stop: () => handlers.get("session_shutdown")({}, ctx),
       };
     },

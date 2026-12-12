@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync,lstatSync,fstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
 import { randomUUID, randomBytes } from "node:crypto";
-import { calibrate, decideRecall, signature } from "./recall.mjs";
+import { calibrate, decideRecall, feedbackMatch, signature } from "./recall.mjs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { hash,skillName,relativeFile,planFromFiles } from "./patch.mjs";
@@ -215,6 +215,22 @@ export class Store {
         candidates.set(fact.id,{id:fact.id,content:fact.content});
     }
     return [...candidates.values()].slice(0,8);
+  }
+  suggestFeedback(scope,question,text){
+    // No persistent key or example until the user actually chooses to teach.
+    const key=this.get("recall-key",null);
+    const example=signature(question,key??"",scope);
+    if(!example)return;
+    if(key&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
+    return feedbackMatch(text,this.feedbackCandidates(scope,text));
+  }
+  linkSuggestion(scope,question,text,candidate){
+    return this.tx(()=>{
+      const fresh=this.suggestFeedback(scope,question,text);
+      if(!fresh||fresh.id!==candidate.id||fresh.content!==candidate.content)return false;
+      this.fitFeedback(scope,fresh.id,question);
+      return true;
+    });
   }
   teachRecall(scope,label,query){
     return this.tx(()=>this.fitFeedback(scope,label,query));

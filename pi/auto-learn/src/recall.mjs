@@ -2,10 +2,32 @@ import { createHmac } from "node:crypto";
 
 const segmenter = new Intl.Segmenter("und", { granularity: "word" });
 
+function tokenize(text) {
+  const normalized = text.normalize("NFKC").toLowerCase();
+  return Array.from(segmenter.segment(normalized)).filter(part => part.isWordLike).map(part => part.segment);
+}
+
+// Literal overlap can justify asking, never a label. Require the complete fact
+// in order, allowing intervening words in the user's explanation.
+export function feedbackMatch(text, candidates) {
+  if (/[?？؟`"“”‘’«»「」『』]|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) return;
+  const words = tokenize(text);
+  const matches = candidates.filter(({content}) => {
+    const terms = tokenize(content);
+    if (new Set(terms).size < 3) return false;
+    let i = 0;
+    for (const word of words) {
+      if (word === terms[i]) i++;
+      if (i === terms.length) return true;
+    }
+    return false;
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function signature(query, key, scope) {
   if (typeof query !== "string" || query.length > 2000) return null;
-  const normalized = query.normalize("NFKC").toLowerCase();
-  const words = Array.from(segmenter.segment(normalized)).filter(part => part.isWordLike).map(part => part.segment);
+  const words = tokenize(query);
   if (words.length > 64) return null;
   const vocabulary = [...new Set(words)];
   if (vocabulary.length < 3 || vocabulary.length > 32) return null;

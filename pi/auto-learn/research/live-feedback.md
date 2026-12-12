@@ -31,6 +31,10 @@ The measured model was Qwen3-4B-Instruct-2507, Q4_K_M, running on CPU with llama
 
 An earlier run reused a resource loader across sessions and failed the provider-payload check on replay. Its results are excluded. The corrected run completed both English and Dutch arms. A Japanese probe in the disabled arm reached the token limit. Both Japanese arms were rerun with the same model settings after the evaluator was updated to count truncated answers. One Japanese disabled-arm probe was truncated in the scored run.
 
+## Offline follow-up: user-confirmed suggestions
+
+`tests/suggestions.test.mjs` replays the same three languages with no model feedback calls. The optional terminal fallback offered the intended reviewed fact for 9/9 corrections and no dialog for the nine controls. After simulated approval, retrieval returned the target on all three day substitutions but none of the three paraphrases. These are fixture results on known cases, not a second live trial, a measure of model improvement, or evidence that users will accept the suggestions. The separate Pi session test exercises the dialog with a scripted model and UI.
+
 ## Reproduction
 
 Start a local llama.cpp server with a tool-capable model, one slot, an 8192-token context, seed 41, temperature zero and its Jinja chat template enabled. Install the plugin's development dependencies, then run `node pi/auto-learn/eval/live.mjs` with Node 24 or later. It connects to the loopback server on port 8080. Set `AUTOLEARN_EVAL_PORT` to select another port. An optional language argument (`en`, `nl`, or `ja`) reruns both arms for that language. Per-arm progress goes to stderr and the complete JSON result to stdout. Disposable project data is removed on exit. This opt-in evaluator runs separately from offline CI.
