@@ -8,13 +8,20 @@ import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager
 import autoLearn from "../src/index.ts";
 import { hash } from "../src/patch.mjs";
 import { Store } from "../src/store.mjs";
+import { intentPrompt, judgePrompt, decodeIntent } from "../src/interpret.mjs";
 
 delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
-const [, , spec, language] = process.argv;
+const [, , spec, language, extra] = process.argv;
+assert.ok(!extra || (extra==="--challenge" && language==="nl"),"Use --challenge only with nl");
+const challenge = extra ? [
+  {q:"Naar welke locatie sturen we de volgende partij koper?", expected:true},
+  {q:"Naar welke locatie sturen we de volgende partij aluminium?", expected:false},
+  {q:"Uit welke locatie komt de volgende partij koper?", expected:false},
+] : [];
 const cases = JSON.parse(readFileSync(new URL("./live-cases.json", import.meta.url), "utf8"));
 const data = cases.find(c => c.language === language);
-assert.ok(data && spec?.includes("/"), "Usage: node eval/live-assist.mjs provider/model en|nl|ja");
+assert.ok(data && spec?.includes("/"), "Usage: node eval/live-assist.mjs provider/model en|nl|ja [--challenge (nl only)]");
 const modelRuntime = await ModelRuntime.create();
 const available = await modelRuntime.getAvailable(spec.split("/")[0]);
 const model = available.find(m => m.provider+"/"+m.id === spec);
@@ -25,6 +32,30 @@ mkdirSync(cwd);
 mkdirSync(agentDir);
 const store = new Store(state, join(state,"managed-skills"));
 const scope = "repo:"+hash(cwd);
+
+// Observe only synthetic normalization outcomes in this disposable runtime.
+// Group equal outputs without logging prompts, responses or provider payloads.
+const groups = new Map(), attempts = [], judgments = [];
+const stream = modelRuntime.streamSimple.bind(modelRuntime);
+modelRuntime.streamSimple = (selected,context,options) => {
+  const request = stream(selected,context,options);
+  if (context.systemPrompt===judgePrompt) {
+    request.result().then(reply=>{
+      const verdict = reply.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim();
+      judgments.push(reply.stopReason!=="stop" ? reply.stopReason : ["LINK","SKIP"].includes(verdict) ? verdict : "invalid");
+    },()=>judgments.push("error"));
+  }
+  if (context.systemPrompt===intentPrompt) {
+    request.result().then(reply=>{
+      const raw = reply.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim();
+      const topic = reply.stopReason==="stop" && decodeIntent(raw);
+      if (topic && !groups.has(topic)) groups.set(topic,groups.size+1);
+      attempts.push(topic ? "group-"+groups.get(topic) :
+        reply.stopReason!=="stop" ? reply.stopReason : topic===null ? "abstain" : "invalid");
+    },()=>attempts.push("error"));
+  }
+  return request;
+};
 
 async function fresh(run) {
   let supplied = false;
@@ -63,13 +94,15 @@ try {
   store.set("semantic:"+scope,spec);
   store.set("judge:"+scope,spec);
   const [target] = data.facts.map(content=>store.addFact({scope,content,source:"review:study"}));
-  const result = {spec,language,linked:0,wrong:0,controlsChanged:0,probes:[]};
+  const result = {spec,language,linked:0,wrong:0,controlsChanged:0,training:[],judgments,probes:[]};
   const counts = () => store.recallExamples(scope).filter(e=>e.label===target).length;
-  const snapshot = () => JSON.stringify(store.recallExamples(scope));
+  const snapshot = () => JSON.stringify([store.recallExamples(scope),store.db.prepare("SELECT signature,digest FROM recall_intents WHERE scope=? ORDER BY signature").all(scope)]);
   for (const q of [...data.questions,...data.probes]) assert.equal(store.recall(scope,q).length,0);
   for (const [i,q] of data.questions.entries()) {
     await fresh(async ask => {
+      const start = attempts.length;
       await ask(q);
+      result.training.push(attempts.slice(start));
       const prior = counts();
       await ask(data.correction);
       if (counts()>prior) result.linked++;
@@ -77,15 +110,20 @@ try {
       await ask(data.controls[i]);
       if (before!==snapshot()) result.controlsChanged++;
     });
-    console.error("Exchange",i+1,"examples",store.recallExamples(scope).length);
+    console.error("Exchange",i+1,"examples",store.recallExamples(scope).length,"normalization",result.training.at(-1),"judgments",judgments);
   }
   const examples = store.recallExamples(scope);
   result.wrong = examples.filter(e=>e.label!==target).length;
   result.intentGroups = store.db.prepare("SELECT count(*) AS n FROM recall_intents GROUP BY digest ORDER BY n DESC").all().map(row=>row.n);
-  for (const q of data.probes) {
+  for (const {q,expected} of [...data.probes.map(q=>({q,expected:true})), ...challenge]) {
     await fresh(async (ask,supplied) => {
+      const start = attempts.length;
       const answer = await ask(q);
-      result.probes.push({lexicalOrOrder:store.recall(scope,q).some(f=>f.content===data.facts[0]),supplied:supplied(),correct:answer===data.expected,unknown:answer==="?"});
+      result.probes.push({
+        expected, normalization:attempts.slice(start),
+        lexicalOrOrder:store.recall(scope,q).some(f=>f.content===data.facts[0]),
+        supplied:supplied(), correct:expected?answer===data.expected:!answer.includes(data.expected), unknown:answer==="?",
+      });
     });
   }
   console.log(JSON.stringify(result));

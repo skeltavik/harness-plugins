@@ -61,3 +61,18 @@ cd pi/auto-learn
 node eval/live-assist.mjs opencode-go/deepseek-v4.1-flash nl
 node eval/live-assist.mjs opencode-go/glm-5.3 nl
 ```
+
+### Semantic recovery and contrast probes
+
+Append `--challenge` to either Dutch command. This adds a second paraphrase, a different material (aluminium), and the reverse relation (origin rather than destination). The evaluator groups equivalent normalization outputs within a run and records judge outcomes without logging model text. The exact cause of the two missing digests in the initial trial cannot be reconstructed from their counts alone.
+
+A first instrumented run retrieved the fact on both paraphrases for DeepSeek, but only one answer contained the expected code. GLM normalized all three training questions alike but persisted only two links, so the three-vote gate correctly withheld the fact. A separate probe hit an output limit and then timed out. These are distinct from a semantic mismatch.
+
+After clarifying incidental dates and missing answers and selecting low reasoning effort and temperature zero for OpenCode Go helper requests, one new run produced:
+
+| Model | Judged links | Agreement | Day substitution | Paraphrases supplied / answered | Target supplied on contrasts | Controls changing memory |
+|---|---:|---:|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash | 3/3 | 3/3 | 1/1 | 2/2 / 2/2 | 0/2 | 0/3 |
+| GLM 5.3 | 3/3 | 3/3 | 1/1 | 2/2 / 2/2 | 0/2 | 0/3 |
+
+Neither paraphrase had a lexical or word-order hit. The outgoing provider payload contained the target code, and both answers matched it exactly. Neither contrast received the target code; this does not evaluate the correctness of unrelated answers. Both models completed the final normalization requests without retries. The retry and missing-digest repair paths are covered separately by deterministic tests. These are development results on one small fixture, not an estimate of out-of-sample reliability.

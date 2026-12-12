@@ -2,7 +2,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type Exte
 import { Type } from "typebox";
 import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
-import { intentPrompt, judgePrompt, parseIntent } from "./interpret.mjs";
+import { intentPrompt, judgePrompt, decodeIntent } from "./interpret.mjs";
 import { Store, validExpiry } from "./store.mjs";
 import { hash, makePlan, skillName } from "./patch.mjs";
 import { deterministic, gate, decision, planText, provenance } from "./security.mjs";
@@ -65,12 +65,28 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     try{
       const model=ctx.model;
       if(!model||!optedIn(feature,ctx,turn)||Object.values(data).some(t=>deterministic(t).status!=="clean"))return;
-      const signal=AbortSignal.timeout(25000);
-      const reply=await ctx.modelRegistry.streamSimple(model,{
-        systemPrompt,messages:[{role:"user",content:JSON.stringify(data),timestamp:Date.now()}]
-      },{signal,sessionId:turn.session,disableContinuation:true,maxTokens:model.reasoning?1536:512}).result();
-      if(signal.aborted||reply.stopReason!=="stop"||!optedIn(feature,ctx,turn)||!ctx.model||modelSpec(ctx.model)!==modelSpec(model))return;
-      return reply.content.map(b=>b.type==="text"?b.text:"").join("").trim();
+      const semantic=feature==="semantic";
+      const deadline=AbortSignal.timeout(25000);
+      const current=()=>!deadline.aborted&&optedIn(feature,ctx,turn)&&ctx.model&&modelSpec(ctx.model)===modelSpec(model);
+      // One bounded recovery for an incomplete normalization. Never ask a judge
+      // twice or turn an explicit semantic abstention into a positive answer.
+      for(let attempt=0;attempt<(semantic?2:1)&&current();attempt++){
+        const signal=semantic&&!attempt?AbortSignal.any([deadline,AbortSignal.timeout(15000)]):deadline;
+        const reply=await ctx.modelRegistry.streamSimple(model,{
+          systemPrompt,messages:[{role:"user",content:JSON.stringify(data),timestamp:Date.now()}]
+        },{
+          signal,sessionId:turn.session,disableContinuation:true,
+          maxTokens:model.reasoning?(attempt?2048:1536):512,
+          ...(model.provider==="opencode-go"?{temperature:0,...(model.reasoning?{reasoning:"low" as const}:{})}:{}),
+        }).result();
+        if(!current())return;
+        if(signal.aborted||reply.stopReason==="length")continue;
+        if(reply.stopReason!=="stop")return;
+        const raw=reply.content.map(b=>b.type==="text"?b.text:"").join("").trim();
+        if(!semantic)return raw;
+        const topic=decodeIntent(raw);
+        if(topic!==undefined)return topic??undefined;
+      }
     }catch{return;}
   }
   const currentSkills=(ctx:ExtensionContext)=>{
@@ -301,9 +317,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         const turn=activeTurn;
         let topic:string|undefined;
         if(turn&&optedIn("semantic",ctx,turn)){
-          const raw=await interpret("semantic",ctx,turn,intentPrompt,{question:prompt});
+          topic=await interpret("semantic",ctx,turn,intentPrompt,{question:prompt});
           if(turn!==activeTurn||!optedIn("semantic",ctx,turn))return;
-          topic=raw&&parseIntent(raw);
           if(topic&&ctx.model)turn.intent=JSON.stringify([modelSpec(ctx.model),topic]);
         }
         const {facts:matches,linked}=store().lookup(scopeFor(ctx.cwd),prompt,turn?.intent);
@@ -427,7 +442,10 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             safe(ctx,"Project feedback suggestions: "+rest[1]);return;
           }
           if(arg==="reset"){inputTurn=activeTurn=undefined;s.clearRecall(scope);safe(ctx,"Cleared this project's recall examples.");return;}
-          if(!arg||arg==="status"){safe(ctx,JSON.stringify(s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0})));return;}
+          if(!arg||arg==="status"){
+            const calibration=s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0});
+            safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope)}));return;
+          }
           safe(ctx,"Use memory status, memory reset, memory semantic on|off, memory judge on|off or memory suggest on|off.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){inputTurn=activeTurn=undefined;if(cmd==="on")s.set("observe:"+scope,true);s.set("mode",cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Automatic writes are not enabled in this foundation; review remains mandatory.":"Mode: "+mode());return;}

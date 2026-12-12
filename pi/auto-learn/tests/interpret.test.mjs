@@ -15,6 +15,7 @@ function setup(t, respond) {
   const host = fixtureHost(dir, {model, interpret:async (prompt, text, options) => {
     calls.push({prompt, data:JSON.parse(text), session:options.sessionId});
     const result = await respond(prompt);
+    if (typeof result==="object") return result;
     return {stopReason:"stop", content:[{type:"text",text:result}]};
   }});
   const project = host.context("one"), store = host.openStore();
@@ -84,6 +85,64 @@ test("only interactive, opted-in questions reach the selected model; both prompt
   assert.equal((await project.prepareAsync(query))["auto-learn-facts"],undefined);
   assert.equal(calls.length,7);
   assert.equal(store.recallExamples(scope).length,3);
+});
+
+test("a missing digest is repairable, but a repeated example never adds or redirects a vote", t => {
+  const {store,scope,id} = setup(t, () => intent);
+  const a = "Who maintains Atlas today?", other = "unrelated";
+  store.teachRecall(scope,id,a);
+  store.teachRecall(scope,id,"Who is responsible for Atlas?",intent);
+  store.teachRecall(scope,id,"Atlas falls under which group?",intent);
+  const probe = "Which department currently owns the Atlas project?";
+  assert.deepEqual(store.recall(scope,probe,intent),[]);
+  assert.deepEqual(store.intentCoverage(scope),{tagged:2,missing:1});
+  store.teachRecall(scope,id,a,intent);
+  store.teachRecall(scope,id,a,other);
+  assert.equal(store.recallExamples(scope).length,3);
+  assert.deepEqual(store.intentCoverage(scope),{tagged:3,missing:0});
+  assert.equal(store.lookup(scope,probe,intent).linked,true);
+  assert.deepEqual(store.recall(scope,probe,other),[]);
+});
+
+test("incomplete intent extraction retries once, explicit abstention never does", async t => {
+  const replies = [
+    {stopReason:"length",content:[{type:"text",text:intent}]},
+    '\x60\x60\x60json\n{"subject":"Atlas","intent":"Owner"}\n\x60\x60\x60',
+    "null","\x60\x60\x60json\nnull\n\x60\x60\x60","invalid","invalid",
+  ];
+  const {project,store,scope,id,calls} = setup(t,()=>replies.shift());
+  await project.command("on");
+  await project.command("memory semantic on");
+  const key = JSON.stringify(["fixture/reader",parseIntent(intent)]);
+  for (const q of ["Who maintains Atlas today?", "Who manages Atlas?", "Atlas falls under which group?"]) {
+    store.teachRecall(scope,id,q,key);
+  }
+  async function ask() {
+    const query = "Which department currently owns the Atlas project?";
+    project.input(query);
+    return (await project.prepareAsync(query))["auto-learn-facts"];
+  }
+  assert.match(await ask(),/Redwood/);
+  assert.equal(calls.length,2);
+  assert.equal(await ask(),undefined);
+  assert.equal(calls.length,3);
+  assert.equal(await ask(),undefined);
+  assert.equal(calls.length,4);
+  assert.equal(await ask(),undefined);
+  assert.equal(calls.length,6);
+});
+
+test("the semantic route distinguishes subject and property without help from full-text search", t => {
+  const {store,scope,id} = setup(t, () => intent);
+  const key = (subject,property) => parseIntent(JSON.stringify({subject,intent:property}));
+  for (const q of ["Who maintains Beacon?", "Which team owns Beacon?", "Who looks after the Beacon project?"]) {
+    store.teachRecall(scope,id,q,key("beacon","owner"));
+  }
+  const query = "Bij welke afdeling ligt de verantwoordelijkheid voor Beacon?";
+  assert.deepEqual(store.recall(scope,query),[]);
+  assert.equal(store.lookup(scope,query,key("Beacon","Owner")).linked,true);
+  assert.deepEqual(store.recall(scope,query,key("beacon","deadline")),[]);
+  assert.deepEqual(store.recall(scope,query,key("atlas","owner")),[]);
 });
 
 test("judge is opt-in, requires literal evidence and exact approval, and never opens a dialog", async t => {

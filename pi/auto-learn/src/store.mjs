@@ -250,14 +250,16 @@ export class Store {
     }
     const encoded=JSON.stringify(example);
     const old=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,encoded);
-    if(old){
-      if(old.label===label||old.label==="disputed")return;
-      label="disputed";
-    }
-    this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,'correction') ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label);
+    if(old?.label==="disputed")return;
+    if(old&&old.label!==label)label="disputed";
+    // A repeat of the same verified label may repair a missing digest, but must
+    // neither replace an earlier interpretation nor add another vote.
+    const repeated=old?.label===label;
+    if(!repeated)this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,'correction') ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label);
     if(intent){
       this.db.prepare("INSERT OR IGNORE INTO recall_intents VALUES(?,?,?)").run(scope,encoded,this.intentDigest(scope,intent));
     }
+    if(repeated)return;
     this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
     const calibration=calibrate(this.recallExamples(scope));
     this.set("recall-order-model:"+scope,calibration);
@@ -274,6 +276,12 @@ export class Store {
   activeFact(scope,id){
     const row=this.db.prepare("SELECT content FROM facts WHERE id=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?)").get(id,scope,Date.now());
     return typeof row?.content==="string"?{content:row.content}:undefined;
+  }
+  intentCoverage(scope){
+    // Digests are one-way and model-bound. Count coverage across the project,
+    // not readiness for any particular query or the currently selected model.
+    const counts=this.db.prepare("SELECT count(i.digest) AS tagged,count(*)-count(i.digest) AS missing FROM recall_examples e LEFT JOIN recall_intents i USING(scope,signature) WHERE e.scope=? AND e.label NOT IN ('none','disputed')").get(scope);
+    return {tagged:Number(counts?.tagged),missing:Number(counts?.missing)};
   }
   intentDigest(scope,intent){
     return createHmac("sha256",this.get("recall-key",null)).update("intent:v1\0").update(scope).update("\0").update(intent).digest("hex");
