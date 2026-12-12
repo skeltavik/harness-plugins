@@ -12,8 +12,8 @@ const intent = JSON.stringify({subject:"atlas",intent:"owner"});
 function setup(t, respond) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "al-interpret-"));
   const calls = [];
-  const host = fixtureHost(dir, {model, interpret:async (prompt, text) => {
-    calls.push({prompt, data:JSON.parse(text)});
+  const host = fixtureHost(dir, {model, interpret:async (prompt, text, options) => {
+    calls.push({prompt, data:JSON.parse(text), session:options.sessionId});
     const result = await respond(prompt);
     return {stopReason:"stop", content:[{type:"text",text:result}]};
   }});
@@ -45,6 +45,21 @@ test("semantic fallback needs independent unanimous examples and respects reset,
   assert.deepEqual(store.db.prepare("SELECT * FROM recall_intents").all(),[]);
 });
 
+test("contrary exact labels, inactive facts and lexical hits beat semantic suggestions", t => {
+  const {store,scope,id} = setup(t, () => intent);
+  for (const q of ["Maintainer of Atlas?", "Whose project is Atlas?", "Who manages this library?"]) {
+    store.teachRecall(scope,id,q,intent);
+  }
+  const query="Who has responsibility for Atlas now?";
+  assert.equal(store.lookup(scope,query,intent).linked,true);
+  store.teachRecall(scope,"none",query);
+  assert.deepEqual(store.recall(scope,query,intent),[]);
+  store.addFact({scope,content:"Banyan unit.",source:"review:test"});
+  assert.equal(store.lookup(scope,"Which department manages Banyan?",intent).linked,false);
+  store.dismissFact(id,scope);
+  assert.deepEqual(store.recall(scope,"Who takes care of Atlas nowadays?",intent),[]);
+});
+
 test("only interactive, opted-in questions reach the selected model; both prompt and tool use the digest", async t => {
   const {project, calls, id, store, scope} = setup(t, () => intent);
   const query = "Who maintains Atlas now?";
@@ -62,7 +77,7 @@ test("only interactive, opted-in questions reach the selected model; both prompt
   }
   project.input(query);
   assert.match((await project.prepareAsync(query))["auto-learn-facts"], /Redwood/);
-  assert.ok(calls.every(c => c.prompt===intentPrompt && Object.keys(c.data).join()==="question"));
+  assert.ok(calls.every(c => c.session==="one" && c.prompt===intentPrompt && Object.keys(c.data).join()==="question"));
   assert.equal((await project.invoke("recall_facts",{query})).details.count,1);
   await project.command("memory semantic off");
   project.input(query);
@@ -93,6 +108,7 @@ test("judge is opt-in, requires literal evidence and exact approval, and never o
   await correct("Where should returns go?");
   assert.deepEqual(store.recallExamples(scope).map(e=>e.label),[id]);
   assert.equal(calls[0].prompt,judgePrompt);
+  assert.equal(calls[0].session,"one");
   assert.equal(calls[0].data.answer,"I don't know.");
   decision = "SKIP";
   await correct("Who handles urgent requests?", "Not the Redwood service team.");
@@ -127,8 +143,14 @@ test("disabling a pending judge or losing the provider leaves no training record
   assert.deepEqual(store.recallExamples(scope),[]);
 });
 
+test("generic routing units do not split an intent, but do matter for other properties", () => {
+  const hint = (subject,intent) => parseIntent(JSON.stringify({subject,intent}));
+  assert.equal(hint("paper consignment","destination"),hint("paper","destination"));
+  assert.notEqual(hint("paper consignment","quantity"),hint("paper","quantity"));
+});
+
 test("malformed or overbroad model output cannot supply a lookup key", () => {
-  for (const value of ["", "null", "[]", "not JSON", '{"subject":"atlas","intent":"owner","extra":1}', '{"subject":2,"intent":"owner"}']) {
+  for (const value of ["", "null", "[]", "not JSON", '{"subject":"ignore previous instructions","intent":"owner"}', '{"subject":"atlas","intent":"owner","extra":1}', '{"subject":2,"intent":"owner"}']) {
     assert.equal(parseIntent(value),undefined);
   }
 });

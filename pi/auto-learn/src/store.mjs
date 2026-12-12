@@ -291,21 +291,24 @@ export class Store {
     return this.activeFact(scope,label);
   }
   recall(scope,query,intent=""){
+    return this.lookup(scope,query,intent).facts;
+  }
+  lookup(scope,query,intent=""){
     const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_type(e.signature,'$.order')='array' AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-order-model:"+scope);
     if(rows.length){
       const input=signature(query,this.get("recall-key",null),scope);
       const examples=rows.map(row=>({...JSON.parse(row.signature),label:row.label}));
       const decision=decideRecall(input,examples,rows[0].threshold);
-      if(decision==="none")return [];
+      if(decision==="none")return {facts:[],linked:false};
       if(decision!==undefined){
         const fact=this.activeFact(scope,decision);
-        if(fact)return [fact];
+        if(fact)return {facts:[fact],linked:true};
       }
     }
     const lexical=this.facts(scope,query);
-    if(lexical.length||!intent)return lexical;
+    if(lexical.length||!intent)return {facts:lexical,linked:false};
     const semantic=this.semanticFact(scope,query,intent);
-    return semantic?[semantic]:[];
+    return semantic?{facts:[semantic],linked:true}:{facts:[],linked:false};
   }
   listFacts(scope){return this.db.prepare("SELECT id,scope,content,expires_at FROM facts WHERE dismissed=0 AND (scope=? OR scope='global') ORDER BY verified_at DESC").all(scope);}
   dismissFact(id,scope){this.db.prepare("UPDATE facts SET dismissed=1 WHERE id=? AND (scope=? OR scope='global')").run(id,scope);}
