@@ -3,8 +3,6 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createServer } from "node:http";
-import { once } from "node:events";
 import { fixtureHost } from "../eval/fixture-host.mjs";
 import { guardianSelection, searchReviewed } from "../src/helpers.ts";
 import { defaults } from "../src/thresholds.mjs";
@@ -199,19 +197,19 @@ test("local similarity proposes candidates; only a unique high-confidence decisi
   const query="Wie beheert de webwinkel?",content="Online storefront owner: Blue group.";
   const requests=[],judgments=[];
   let malformed=false,ambiguous=false,revoke=false;
-  const server=createServer(async(req,res)=>{
-    let body="";
-    for await(const chunk of req)body+=chunk;
-    const {input,model}=JSON.parse(body);
-    requests.push({url:req.url,input,model});
+  // CI isolates the process in a network namespace with loopback down.
+  // Exercise the HTTP boundary without opening a listening socket.
+  const url="http://127.0.0.1:8765/v1";
+  let offline=false;
+  t.mock.method(globalThis,"fetch",async(resource,options)=>{
+    if(offline)throw new TypeError("fetch failed");
+    const request=new Request(resource,options);
+    const {input,model}=await request.json();
+    requests.push({url:request.url,method:request.method,type:request.headers.get("content-type"),input,model});
     const data=input.map((_,index)=>({index,embedding:[1,0]})).reverse();
     if(malformed)data[1].embedding=[0,0];
-    res.setHeader("Content-Type","application/json");
-    res.end(JSON.stringify({data}));
+    return Response.json({data});
   });
-  server.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  t.after(()=>{if(server.listening)server.close();});
   const {a,b,store,approve,endpoint}=setup(t,{
     getProviderAuth:async()=>undefined,
     classify:async(_model,{state,questions})=>{
@@ -223,7 +221,6 @@ test("local similarity proposes candidates; only a unique high-confidence decisi
       return {stopReason:"stop",answers};
     },
   });
-  const url="http://127.0.0.1:"+server.address().port+"/v1";
   endpoint(url);
   const add=(scope,content)=>store.addFact({scope,content,source:"review:test"});
   const id=add(a.scope,content);
@@ -239,7 +236,9 @@ test("local similarity proposes candidates; only a unique high-confidence decisi
   await ask("Who is the storefront owner?");
   assert.equal(requests.length,0);
   assert.match(await ask(),/Blue group/);
-  assert.equal(requests[0].url,"/v1/embeddings");
+  assert.equal(requests[0].url,url+"/embeddings");
+  assert.equal(requests[0].method,"POST");
+  assert.equal(requests[0].type,"application/json");
   assert.equal(requests[0].model,"harrier");
   assert.equal(requests[0].input.length,3);
   assert.ok(!requests[0].input.includes("Foreign observation."));
@@ -265,8 +264,7 @@ test("local similarity proposes candidates; only a unique high-confidence decisi
   assert.equal(await ask(),undefined);
   assert.equal(judgments.length,3);
   assert.ok(store.activeFact(a.scope,id));
-  server.close();
-  await once(server,"close");
+  offline=true;
   await a.command("memory guardian on");
   assert.equal(await ask(),undefined);
   assert.match(await ask("Who is the storefront owner?"),/Blue group/);
