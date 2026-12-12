@@ -4,6 +4,7 @@ import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { intentPrompt, judgePrompt, decodeIntents } from "./interpret.mjs";
 import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers, type Thresholds } from "./helpers.ts";
+import { comparisonPrompt, matchedLabel } from "./compare.mjs";
 import { changeThreshold } from "./thresholds.mjs";
 import { Store, validExpiry } from "./store.mjs";
 import { hash, makePlan, skillName } from "./patch.mjs";
@@ -48,8 +49,9 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   let initError=false, controller:AbortController|undefined;
   let tools:string[]=[],count=0,sessionId="",lastStart=0;
   let busy=false;
-  type Draft = {content:string;question:string;intent?:string[]};
-  type Turn = {scope:string;session:string;text:string;helpers:Helpers;limits:Thresholds;match?:Candidate;intent?:string[];question?:string;questionIntent?:string[];answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
+  type Draft = {content:string;question:string;intent?:string[];grant?:string};
+  type Batch = NonNullable<ReturnType<Store["comparisonBatch"]>>;
+  type Turn = {scope:string;session:string;text:string;helpers:Helpers;limits:Thresholds;grant?:string;questionGrant?:string;comparison?:{batch:Batch;label?:string};match?:Candidate;intent?:string[];question?:string;questionIntent?:string[];answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
   let inputTurn:Turn|undefined, activeTurn:Turn|undefined;
   let turnSkills:{session:string;cwd:string;index:SkillIndex}|undefined;
   const {state,root}=config(agentDir);
@@ -57,13 +59,19 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   const mode=():Mode=>store().get("mode","off");
   const modelSelection=(ctx:ExtensionContext,kind:"model"|"classifier")=>store().get(kind+":"+scopeFor(ctx.cwd),"") as string;
   const helpers=(scope:string):Helpers=>store().get("helpers:"+scope,noHelpers);
-  type Feature = "semantic" | "judge";
+  type Feature = "semantic" | "judge" | "compare";
+  const destination=(model:ChatModel)=>JSON.stringify([modelSpec(model),model.api,hash(model.baseUrl??"")]);
+  function grantFor(ctx:ExtensionContext,scope:string):string|undefined{
+    const grant=store().comparison(scope);
+    return ctx.model&&grant.model===destination(ctx.model)?grant.id:undefined;
+  }
   const observing=(ctx:ExtensionContext,turn:Turn)=>turn===inputTurn&&!disabled()&&mode()==="propose"&&
     turn.scope===scopeFor(ctx.cwd)&&turn.session===ctx.sessionManager.getSessionId()&&store().get("observe:"+turn.scope,true);
   const helpersCurrent=(ctx:ExtensionContext,turn:Turn)=>observing(ctx,turn)&&
     JSON.stringify(turn.helpers)===JSON.stringify(helpers(turn.scope))&&
     JSON.stringify(turn.limits)===JSON.stringify(store().thresholds(turn.scope));
   const optedIn=(feature:Feature,ctx:ExtensionContext,turn:Turn)=>{
+    if(feature==="compare")return !!turn.grant&&turn.grant===grantFor(ctx,turn.scope)&&helpersCurrent(ctx,turn);
     if(feature==="judge"&&turn.helpers.decision)return helpersCurrent(ctx,turn);
     return observing(ctx,turn)&&!!ctx.model&&store().get(feature+":"+turn.scope,"")===modelSpec(ctx.model);
   };
@@ -216,7 +224,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     try{
       const text=event.text.trim(),scope=scopeFor(ctx.cwd),session=ctx.sessionManager.getSessionId();
       if(mode()==="off"||!store().get("observe:"+scope,true)||!text||text.startsWith("/")||text.length>2000||deterministic(text).status!=="clean")return;
-      inputTurn={scope,session,text,helpers:helpers(scope),limits:store().thresholds(scope)};
+      inputTurn={scope,session,text,helpers:helpers(scope),limits:store().thresholds(scope),
+        grant:mode()==="propose"?grantFor(ctx,scope):undefined};
       if(previous?.scope!==scope||previous.session!==session)return;
       const branch=ctx.sessionManager.getBranch();
       const lastMessage=branch.findLast(entry=>entry.type==="message");
@@ -225,6 +234,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
       const question=lastQuestion?.type==="message"?lastQuestion.message:undefined;
       if(question?.role!=="user"||textOf(question.content).trim()!==previous.text||answer?.role!=="assistant"||answer.stopReason!=="stop")return;
       inputTurn.question=previous.text;
+      if(previous.grant===inputTurn.grant)inputTurn.questionGrant=previous.grant;
       if(optedIn("judge",ctx,inputTurn)){
         const prior=textOf(answer.content).trim();
         if(prior.length<=1200)inputTurn.answer=prior;
@@ -254,11 +264,27 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     if(turn.helpers.decision)return judgeCorrection(ctx,turn.helpers.decision,state,()=>helpersCurrent(ctx,turn),turn.limits);
     return await interpret("judge",ctx,turn,judgePrompt,state)==="LINK";
   }
+  async function compare(ctx:ExtensionContext,turn:Turn,batch:Batch){
+    const data:Record<string,string>={current:turn.text};
+    batch.examples.forEach((row,i)=>{data["q"+(i+1)]=String(row.question);});
+    const raw=await interpret("compare",ctx,turn,comparisonPrompt,data);
+    if(turn!==activeTurn||!optedIn("compare",ctx,turn))return;
+    const label=matchedLabel(raw,batch.examples,batch.support);
+    turn.comparison={batch,label};
+  }
   function lookup(ctx:ExtensionContext,query:string,turn?:Turn){
     const s=store(),scope=scopeFor(ctx.cwd);
     const intent=turn&&optedIn("semantic",ctx,turn)?turn.intent:undefined;
     const result=s.lookup(scope,query,intent);
-    if(!turn?.match||result.facts.length||result.abstained||!helpersCurrent(ctx,turn))return result;
+    if(!turn||result.facts.length||result.abstained||!helpersCurrent(ctx,turn))return result;
+    if(turn.comparison){
+      const {batch,label}=turn.comparison;
+      if(!label||!optedIn("compare",ctx,turn)||(batch.exact&&batch.exact!==label)||
+        JSON.stringify(s.comparisonBatch(scope,turn.grant,query))!==JSON.stringify(batch))return result;
+      const fact=s.activeFact(scope,label);
+      return fact?{facts:[fact],linked:true}:result;
+    }
+    if(!turn.match)return result;
     const match=turn.match;
     if(s.searchCandidates(scope,query).some(f=>f.id===match.id&&f.content===match.content)){
       return {facts:[match],linked:false,abstained:false};
@@ -284,7 +310,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         "Auto-Learn: link this question to a reviewed fact?\nQuestion: "+question+"\nFact: "+candidate.content,
         ["Skip","Link fact"],{timeout:30000})==="Link fact";
     if(!approved||!current())return;
-    if(s.linkSuggestion(scope,question,text,candidate,turn.questionIntent)){
+    if(s.linkSuggestion(scope,question,text,candidate,turn.questionIntent,{},optedIn("compare",ctx,turn)?turn.questionGrant:undefined)){
       safe(ctx,"Linked the original question to the reviewed fact.");
     }else safe(ctx,"Feedback changed during review. No link saved.","warning");
   }
@@ -332,7 +358,16 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         const prompt="prompt" in event&&typeof event.prompt==="string"?event.prompt:"";
         const turn=activeTurn;
         let topic:string|undefined;
-        if(turn&&optedIn("semantic",ctx,turn)){
+        if(turn&&optedIn("compare",ctx,turn)){
+          const local=store().lookup(turn.scope,prompt);
+          if(!local.facts.length&&!local.abstained){
+            const batch=store().comparisonBatch(turn.scope,turn.grant,prompt);
+            if(batch){
+              await compare(ctx,turn,batch);
+              if(turn!==activeTurn||!optedIn("compare",ctx,turn))return;
+            }
+          }
+        }else if(turn&&optedIn("semantic",ctx,turn)){
           const keys=await interpret("semantic",ctx,turn,intentPrompt,{question:prompt});
           if(turn!==activeTurn||!optedIn("semantic",ctx,turn))return;
           if(Array.isArray(keys)&&ctx.model){
@@ -342,7 +377,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           }
         }
         let result=lookup(ctx,prompt,turn);
-        if(turn?.helpers.embedding&&turn.helpers.decision&&!result.facts.length&&!result.abstained&&helpersCurrent(ctx,turn)){
+        if(turn?.helpers.embedding&&!turn.comparison&&turn.helpers.decision&&!result.facts.length&&!result.abstained&&helpersCurrent(ctx,turn)){
           const current=()=>turn===activeTurn&&helpersCurrent(ctx,turn);
           const s=store(),candidates=s.searchCandidates(turn.scope,prompt);
           const valid=()=>current()&&candidates.every(f=>s.activeFact(turn.scope,f.id)?.content===f.content);
@@ -377,6 +412,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
       try{
         if(!turn?.question||!current()||turn.used||turn.scope!==scope||turn.session!==ctx.sessionManager.getSessionId())throw Error("No eligible user feedback turn");
         const s=store(),value=params.value?.trim()??"";
+        const grant=()=>optedIn("compare",ctx,turn)?turn.questionGrant:undefined;
         let result:string;
         switch(params.action){
           case "find":{
@@ -391,20 +427,20 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
               if(!candidate||candidate.id!==value)throw Error("Select the uniquely matched reviewed fact.");
               turn.used=true;
               if(!await agrees(ctx,turn,candidate.content)||!current()||!optedIn("judge",ctx,turn)||
-                !s.linkSuggestion(scope,turn.question,turn.text,candidate,turn.questionIntent,explicit)){
+                !s.linkSuggestion(scope,turn.question,turn.text,candidate,turn.questionIntent,explicit,grant())){
                 throw Error("No verified feedback link. Leave memory unchanged.");
               }
               result="Judged feedback processed. Conflicting labels are disputed, not overwritten.";break;
             }
             // Without the opt-in judge, preserve the original session-model behavior.
           case "abstain":
-            s.teachRecall(scope,params.action==="abstain"?"none":value,turn.question,turn.questionIntent);
+            s.teachRecall(scope,params.action==="abstain"?"none":value,turn.question,turn.questionIntent,grant());
             turn.used=true;result="Feedback processed for the original question.";break;
           case "propose":{
             if(!value||value.length>600||value.split("\n").length>3)throw Error("Invalid fact");
             turn.used=true;
             if((await check(ctx,value,signal)).status!=="clean"||!current())throw Error("Fact screening unavailable or blocked");
-            turn.draft={content:value,question:turn.question,intent:turn.questionIntent};
+            turn.draft={content:value,question:turn.question,intent:turn.questionIntent,grant:grant()};
             result="Ask the user to confirm this exact fact in your reply: "+value;break;
           }
           case "confirm":{
@@ -412,7 +448,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             if(!draft)throw Error("No fact displayed for confirmation");
             turn.used=true;
             if((await check(ctx,draft.content,signal)).status!=="clean"||!current())throw Error("Fact screening unavailable or blocked");
-            s.addFact({scope,content:draft.content,source:"review:conversation"},null,draft.question,draft.intent);
+            s.addFact({scope,content:draft.content,source:"review:conversation"},null,draft.question,draft.intent,optedIn("compare",ctx,turn)?draft.grant:undefined);
             result="Confirmed project fact saved. Eligible questions contribute a recall example.";break;
           }
           case "workflow":
@@ -458,6 +494,25 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(disabled())throw Error("Auto-Learn disabled for this session");
         const s=store(),scope=scopeFor(ctx.cwd),[cmd,...rest]=args.trim().split(/\s+/),arg=rest.join(" ");
         if(cmd==="memory"){
+          if(arg==="compare off"){
+            inputTurn=activeTurn=undefined;
+            s.setComparison(scope,"");
+            safe(ctx,"Question comparison disabled. Deleted saved question text for this project.");return;
+          }
+          if(arg==="compare on"){
+            if(!ctx.model||ctx.mode!=="tui"||!ctx.hasUI)throw Error("Select a model and approve in the terminal");
+            const model=destination(ctx.model),old=s.comparison(scope).id;
+            const approved=await ctx.ui.select(
+              "Save up to 24 future labeled questions as plaintext in this project's local database? "+
+              "On lookup misses, send them with the current message to "+modelSpec(ctx.model)+
+              " for comparison. May incur charges. Re-enabling clears saved questions.",
+              ["Cancel","Allow comparison"],{timeout:30000});
+            if(approved!=="Allow comparison"||disabled()||scopeFor(ctx.cwd)!==scope||!ctx.model||
+              destination(ctx.model)!==model||s.comparison(scope).id!==old)return;
+            inputTurn=activeTurn=undefined;
+            s.setComparison(scope,model);
+            safe(ctx,"Question comparison enabled for "+modelSpec(ctx.model));return;
+          }
           if(rest[0]==="thresholds"){
             if(rest.length>1){
               try{
@@ -500,9 +555,10 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           if(arg==="reset"){inputTurn=activeTurn=undefined;s.clearRecall(scope);safe(ctx,"Cleared this project's recall examples.");return;}
           if(!arg||arg==="status"){
             const calibration=s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0});
-            safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope)}));return;
+            safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope),
+              comparison:!s.comparison(scope).id?"off":grantFor(ctx,scope)?"selected":"different model"}));return;
           }
-          safe(ctx,"Use memory status|reset|thresholds, memory guardian on|off|status, memory decision|embedding provider/model|off [remote], or memory semantic|judge|suggest on|off.","warning");return;
+          safe(ctx,"Use memory status|reset|thresholds, memory guardian on|off|status, memory decision|embedding provider/model|off [remote], or memory semantic|compare|judge|suggest on|off.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){inputTurn=activeTurn=undefined;if(cmd==="on")s.set("observe:"+scope,true);s.set("mode",cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Automatic writes are not enabled in this foundation; review remains mandatory.":"Mode: "+mode());return;}
         if(cmd==="model"||cmd==="classifier"){if(arg!=="off"&&!/^[^/\s]+\/\S+$/.test(arg))throw Error("Use provider/model or off");s.set(cmd+":"+scope,arg==="off"?"":arg);controller?.abort();safe(ctx,cmd+" selection saved for this project. Explicitly selected providers may receive screened learning content.");return;}

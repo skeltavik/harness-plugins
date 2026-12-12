@@ -6,15 +6,20 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {ModelRegistry, ModelRuntime} from "@earendil-works/pi-coding-agent";
 import {fixtureHost} from "./fixture-host.mjs";
-import {decodeIntent, intentPrompt} from "../src/interpret.mjs";
+import {decodeIntent, intentPrompt, judgePrompt} from "../src/interpret.mjs";
+import {comparisonPrompt} from "../src/compare.mjs";
 
 delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
 const spec=process.argv[2];
 assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/model");
 const sample=process.argv[3]??"1";
-assert.ok(["1","2"].includes(sample),"Choose sample 1 or 2");
-const file=sample==="1"?"./generalization.json":"./generalization-2.json";
+assert.ok(["1","2","3"].includes(sample),"Choose sample 1, 2 or 3");
+const mode=process.argv[4]??"digest";
+assert.ok(["digest","compare","chain"].includes(mode));
+const chain=mode==="chain",compare=mode!=="digest";
+assert.ok(!chain||sample==="3","Chain requires full literal corrections in sample 3");
+const file=sample==="1"?"./generalization.json":"./generalization-"+sample+".json";
 const cases=JSON.parse(readFileSync(new URL(file,import.meta.url),"utf8"));
 const registry=new ModelRegistry(await ModelRuntime.create());
 const model=registry.getAvailable().find(m=>m.provider+"/"+m.id===spec);
@@ -23,13 +28,23 @@ assert.ok(model,"Unavailable model");
 async function evaluate({domain,fact,train,paraphrases,contrasts}){
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-domains-"));
   const groups=new Map(), attempts=[];
-  const host=fixtureHost(dir,{model,interpret:async(systemPrompt,content,options)=>{
-    assert.equal(systemPrompt,intentPrompt);
+  const judgments=[];
+  const host=fixtureHost(dir,{model,select:async()=> "Allow comparison",interpret:async(systemPrompt,content,options)=>{
+    assert.ok(systemPrompt===(compare?comparisonPrompt:intentPrompt)||(chain&&systemPrompt===judgePrompt));
     try {
       const reply=await registry.streamSimple(model,{
         systemPrompt,messages:[{role:"user",content,timestamp:Date.now()}],
       },options).result();
       const raw=reply.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim();
+      if(systemPrompt===judgePrompt){
+        judgments.push(reply.stopReason==="stop"&&["LINK","SKIP"].includes(raw)?raw:"error");
+        return reply;
+      }
+      if(compare){
+        attempts.push(reply.stopReason!=="stop"?reply.stopReason:
+          /^\[\s*(true|false)\s*,\s*(true|false)\s*,\s*(true|false)\s*\]$/.test(raw)?raw:"invalid");
+        return reply;
+      }
       const topic=reply.stopReason==="stop" && decodeIntent(raw);
       if(topic&&!groups.has(topic))groups.set(topic,groups.size+1);
       attempts.push(topic?"group-"+groups.get(topic):
@@ -41,21 +56,33 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     }
   }});
   const project=host.context(crypto.randomUUID()),store=host.openStore(),scope=project.scope;
-  const result={domain,training:[],probes:[]};
+  const result={domain,training:[],probes:[],judgments};
+  async function answer(query,context){
+    const reply=await registry.streamSimple(model,{
+      systemPrompt:"Answer briefly with the exact value from reviewed memory, or ? if unknown. "+context,
+      messages:[{role:"user",content:query,timestamp:Date.now()}]
+    },{sessionId:crypto.randomUUID(),disableContinuation:true,maxTokens:1536,signal:AbortSignal.timeout(25000),
+      ...(model.reasoning?{reasoning:"low"}:{temperature:0})}).result();
+    if(reply.stopReason!=="stop")return "error";
+    const text=reply.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim();
+    return text.replace(/\.$/,"")===fact.replace(/\.$/,"")?"target":text==="?"?"unknown":"other";
+  }
   async function ask(query){
     project.start();
     project.input(query);
-    const start=attempts.length;
+    const start=attempts.length,at=Date.now();
     const prompt=await project.prepareAsync(query);
     const tool=await project.invoke("recall_facts",{query});
     assert.ok(!tool.isError);
     const hit=JSON.parse(tool.content[0].text).includes(fact);
     assert.equal(hit,!!prompt["auto-learn-facts"]?.includes(fact));
-    return {normalization:attempts.slice(start),hit};
+    return {normalization:attempts.slice(start),hit,ms:Date.now()-at,
+      ...(chain&&!train.includes(query)?{answer:await answer(query,prompt["auto-learn-facts"]??"")}:{})};
   }
   try{
     await project.command("on");
-    await project.command("memory semantic on");
+    await project.command(compare?"memory compare on":"memory semantic on");
+    if(chain)await project.command("memory judge on");
     const id=store.addFact({scope,content:fact,source:"review:fixture"});
     for(const query of train){
       const answer=await ask(query);
@@ -64,12 +91,17 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
       const correction="Correction: "+fact;
       project.input(correction);
       await project.prepareAsync(correction);
-      const linked=await project.invoke("learn_from_feedback",{action:"associate",value:id});
-      assert.ok(!linked.isError,"Scripted training label failed");
+      if(chain){
+        project.answered(correction,"Thank you.");await project.settle();
+      }else{
+        const linked=await project.invoke("learn_from_feedback",{action:"associate",value:id});
+        assert.ok(!linked.isError,"Scripted training label failed");
+      }
       project.stop();
     }
-    assert.equal(store.recallExamples(scope).length,3);
-    result.coverage=store.intentCoverage(scope);
+    result.linked=store.recallExamples(scope).filter(e=>e.label===id).length;
+    if(!chain)assert.equal(result.linked,3);
+    result.coverage=compare?{saved:Number(store.db.prepare("SELECT count(*) n FROM recall_questions").get().n)}:store.intentCoverage(scope);
     for(const [kind,questions] of [["paraphrase",paraphrases],["contrast",contrasts]]){
       for(const query of questions){
         const baseline=store.recall(scope,query).some(f=>f.content===fact);
@@ -88,7 +120,9 @@ for(const data of cases){
   domains.push(result);
 }
 const probes=domains.flatMap(d=>d.probes);
-console.log(JSON.stringify({spec,sample,domains,
+console.log(JSON.stringify({spec,sample,mode,domains,
+  links:domains.reduce((n,d)=>n+d.linked,0),
+  correctAnswers:chain?probes.filter(p=>p.answer===(p.kind==="paraphrase"?"target":"unknown")).length:undefined,
   baseline:probes.filter(p=>p.baseline).length,
   semanticHits:probes.filter(p=>p.kind==="paraphrase"&&!p.baseline&&p.hit).length,
   falseHits:probes.filter(p=>p.kind==="contrast"&&p.hit).length,

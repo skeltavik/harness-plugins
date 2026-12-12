@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync,lstatSync,fstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
+import { eligibleQuestion } from "./compare.mjs";
 import { defaults, validateThresholds } from "./thresholds.mjs";
 import { createHmac, randomUUID, randomBytes } from "node:crypto";
 import { calibrate, decideRecall, feedbackMatch, signature } from "./recall.mjs";
@@ -40,6 +41,7 @@ export class Store {
       "CREATE TABLE IF NOT EXISTS recall_examples(scope TEXT NOT NULL,signature TEXT NOT NULL,label TEXT NOT NULL,origin TEXT NOT NULL,PRIMARY KEY(scope,signature));"+
       "CREATE TABLE IF NOT EXISTS recall_intents(scope TEXT NOT NULL,signature TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,signature),FOREIGN KEY(scope,signature) REFERENCES recall_examples(scope,signature) ON DELETE CASCADE);"+
       "CREATE TABLE IF NOT EXISTS recall_aliases(scope TEXT NOT NULL,signature TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,signature,digest),FOREIGN KEY(scope,signature) REFERENCES recall_intents(scope,signature) ON DELETE CASCADE);"+
+      "CREATE TABLE IF NOT EXISTS recall_questions(scope TEXT NOT NULL,signature TEXT NOT NULL,grant_id TEXT NOT NULL,question TEXT NOT NULL,PRIMARY KEY(scope,signature),FOREIGN KEY(scope,signature) REFERENCES recall_examples(scope,signature) ON DELETE CASCADE);"+
       "CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,created INTEGER NOT NULL,phase TEXT NOT NULL,payload TEXT NOT NULL,commit_sha TEXT,proposal_id TEXT UNIQUE);");
     this.history=path.join(this.stateDir,"history.git");
     this.tx(()=>{const prev=this.get("managed-root",null);if(prev&&prev!==this.root)throw Error("Managed root changed; explicit migration required");this.set("managed-root",this.root);this.initGit();});
@@ -185,18 +187,18 @@ export class Store {
     return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
   }
   /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] @param {string | string[]} [intent] */
-  addFact({scope,content,expires_at=null,source},proposalId=null,question=null,intent=undefined){
+  addFact({scope,content,expires_at=null,source},proposalId=null,question=null,intent=undefined,grant=""){
     if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||!validExpiry(expires_at))throw Error("Invalid fact");
     return this.tx(()=>{
       if(proposalId&&this.db.prepare("SELECT status FROM proposals WHERE id=?").get(proposalId)?.status!=="pending")throw Error("Proposal no longer pending");
       if(question!==null){
         const existing=this.db.prepare("SELECT id FROM facts WHERE scope=? AND content=? AND expires_at IS NULL AND dismissed=0 ORDER BY rowid DESC LIMIT 1").get(scope,content);
-        if(typeof existing?.id==="string"){this.fitFeedback(scope,existing.id,question,false,intent);return existing.id;}
+        if(typeof existing?.id==="string"){this.fitFeedback(scope,existing.id,question,false,intent,grant);return existing.id;}
       }
       const id=randomUUID();
       this.db.prepare("INSERT INTO facts VALUES(?,?,?,?,?,?,0)").run(id,scope,content,Date.now(),expires_at,source);
       this.db.prepare("INSERT INTO facts_fts VALUES(?,?)").run(id,content);
-      if(question!==null)this.fitFeedback(scope,id,question,false,intent);
+      if(question!==null)this.fitFeedback(scope,id,question,false,intent,grant);
       if(proposalId)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(proposalId);
       return id;
     });
@@ -236,21 +238,21 @@ export class Store {
     return feedbackMatch(text,this.feedbackCandidates(scope,text));
   }
   /** @param {string | string[]} [intent] */
-  linkSuggestion(scope,question,text,candidate,intent="",options={}){
+  linkSuggestion(scope,question,text,candidate,intent="",options={},grant=""){
     return this.tx(()=>{
       const fresh=this.suggestFeedback(scope,question,text,options);
       if(!fresh||fresh.id!==candidate.id||fresh.content!==candidate.content)return false;
-      this.fitFeedback(scope,fresh.id,question,true,intent);
+      this.fitFeedback(scope,fresh.id,question,true,intent,grant);
       return true;
     });
   }
   /** @param {string | string[]} [intent] */
-  teachRecall(scope,label,query,intent=""){
-    return this.tx(()=>this.fitFeedback(scope,label,query,true,intent));
+  teachRecall(scope,label,query,intent="",grant=""){
+    return this.tx(()=>this.fitFeedback(scope,label,query,true,intent,grant));
   }
   // Called inside the same transaction as the label or the newly reviewed fact.
   /** @param {string | string[]} [intent] */
-  fitFeedback(scope,label,query,requireExample=true,intent=""){
+  fitFeedback(scope,label,query,requireExample=true,intent="",grant=""){
     if(deterministic(query).status!=="clean")throw Error("Unsuitable example");
     if(label!=="none"&&!this.activeFact(scope,label))throw Error("Select an active reviewed fact");
     let key=this.get("recall-key",null);
@@ -276,6 +278,10 @@ export class Store {
         for(const digest of aliases)add.run(scope,encoded,digest);
       }
     }
+    if(grant&&this.comparison(scope).id===grant&&eligibleQuestion(query)){
+      this.db.prepare("INSERT OR IGNORE INTO recall_questions VALUES(?,?,?,?)").run(scope,encoded,grant,query);
+      this.db.prepare("DELETE FROM recall_questions WHERE rowid IN (SELECT rowid FROM recall_questions WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 24)").run(scope);
+    }
     if(repeated)return;
     this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
     const calibration=calibrate(this.recallExamples(scope));
@@ -293,6 +299,32 @@ export class Store {
   activeFact(scope,id){
     const row=this.db.prepare("SELECT content FROM facts WHERE id=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?)").get(id,scope,Date.now());
     return typeof row?.content==="string"?{content:row.content}:undefined;
+  }
+  comparison(scope){
+    return this.get("compare:"+scope,{model:"",id:""});
+  }
+  setComparison(scope,model){
+    this.tx(()=>{
+      this.db.prepare("DELETE FROM recall_questions WHERE scope=?").run(scope);
+      this.set("compare:"+scope,{model,id:model?randomUUID():""});
+    });
+  }
+  comparisonBatch(scope,grant,query){
+    if(!grant||grant!==this.comparison(scope).id||!eligibleQuestion(query))return;
+    const key=this.get("recall-key",null);
+    const input=key&&signature(query,key,scope);
+    if(!input)return;
+    const exact=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(input));
+    if(exact&&(exact.label==="none"||exact.label==="disputed"))return;
+    const examples=this.db.prepare(`
+      SELECT q.question,e.label FROM recall_questions q JOIN recall_examples e USING(scope,signature)
+      WHERE q.scope=? AND q.grant_id=? ORDER BY q.rowid DESC LIMIT 24
+    `).all(scope,grant).filter(row=>eligibleQuestion(row.question)&&
+      (row.label==="none"||row.label==="disputed"||this.activeFact(scope,row.label)));
+    const support=this.thresholds(scope).support;
+    if(!examples.some(e=>e.label!=="none"&&e.label!=="disputed"&&
+      examples.filter(r=>r.label===e.label).length>=support))return;
+    return {examples,support,exact:exact?.label};
   }
   thresholds(scope){
     return validateThresholds(this.get("thresholds:"+scope,defaults));

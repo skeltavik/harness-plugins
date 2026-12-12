@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,realpathSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fixtureHost} from "../eval/fixture-host.mjs";
+import {comparisonPrompt,matchedLabel} from "../src/compare.mjs";
+import {judgePrompt} from "../src/interpret.mjs";
+
+delete process.env.AUTOLEARN_HOME;
+delete process.env.AUTOLEARN_SKILLS_DIR;
+const questions=["Who curates the gallery?","Name the gallery curator.","Wie is de conservator van de galerie?"];
+const query="Which person is in charge of curating this gallery?";
+const fact="Dana Mira Lin";
+const reply=text=>({stopReason:"stop",content:[{type:"text",text}]});
+
+async function setup(t,allow=true){
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-compare-"));
+  const model={provider:"test",id:"one",baseUrl:"https://first.invalid"};
+  const calls=[];
+  const opts={respond:()=>reply("[true,true,true]")};
+  const host=fixtureHost(dir,{model,select:async()=>allow?"Allow comparison":"Cancel",
+    interpret:async(prompt,input)=>{
+      if(prompt===judgePrompt)return reply("LINK");
+      calls.push({prompt,data:JSON.parse(input)});
+      return opts.respond();
+    }});
+  const project=host.context("first"),store=host.openStore(),scope=project.scope;
+  t.after(()=>{project.stop();store.close();rmSync(dir,{recursive:true,force:true});});
+  await project.command("on");
+  await project.command("memory compare on");
+  const id=store.addFact({scope,content:fact,source:"review:test"});
+  const count=()=>Number(store.db.prepare("SELECT count(*) n FROM recall_questions").get().n);
+  async function ask(q=query){
+    project.start();project.input(q);
+    return (await project.prepareAsync(q))["auto-learn-facts"];
+  }
+  async function train(q,automatic=false){
+    await ask(q);
+    project.answered(q,"I don't know.");
+    const correction="No, it is "+fact+".";
+    project.input(correction);await project.prepareAsync(correction);
+    if(automatic){
+      project.answered(correction,"Thanks.");await project.settle();
+    }else{
+      const result=await project.invoke("learn_from_feedback",{action:"associate",value:id});
+      assert.ok(!result.isError);
+    }
+    project.stop();
+  }
+  return {project,store,scope,id,calls,model,opts,ask,train,count};
+}
+
+test("cancel stores no plaintext and never sends comparison requests",async t=>{
+  const f=await setup(t,false);
+  for(const q of questions)await f.train(q);
+  assert.equal(f.count(),0);
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,0);
+});
+
+test("judged corrections, prompt and tool share one comparison with no answers or labels",async t=>{
+  const f=await setup(t);
+  await f.project.command("memory judge on");
+  for(const q of questions)await f.train(q,true);
+  assert.equal(f.count(),3);
+  assert.equal(f.calls.length,0);
+  assert.match(await f.ask(),/Dana Mira Lin/);
+  const tool=await f.project.invoke("recall_facts",{query});
+  assert.deepEqual(JSON.parse(tool.content[0].text),[fact]);
+  assert.deepEqual(f.calls,[{prompt:comparisonPrompt,data:{current:query,q1:questions[2],q2:questions[1],q3:questions[0]}}]);
+  f.store.dismissFact(f.id,f.scope);
+  assert.deepEqual(JSON.parse((await f.project.invoke("recall_facts",{query})).content[0].text),[]);
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,1);
+});
+
+test("consent is project, endpoint and model bound; revocation forgets plaintext",async t=>{
+  const f=await setup(t);
+  for(const q of questions)await f.train(q);
+  const grant=f.store.comparison(f.scope).id;
+  assert.ok(grant);
+  assert.equal(f.store.comparisonBatch("elsewhere",grant,query),undefined);
+  f.model.id="two";await f.ask();
+  f.model.id="one";f.model.baseUrl="https://other.invalid";await f.ask();
+  assert.equal(f.calls.length,0);
+  f.model.baseUrl="https://first.invalid";
+  f.opts.respond=async()=>{await f.project.command("memory compare off");return reply("[true,true,true]");};
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.count(),0);
+  assert.equal(f.store.recallExamples(f.scope).length,3);
+  await f.project.command("memory compare on");
+  f.store.teachRecall(f.scope,f.id,questions[0],"",grant);
+  assert.equal(f.count(),0);
+});
+
+test("repeat votes, threshold changes, disagreements and reset fail closed",async t=>{
+  const f=await setup(t);
+  for(const q of [questions[0],...questions])await f.train(q);
+  assert.equal(f.count(),3);
+  await f.project.command("memory thresholds support 4");
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,0);
+  await f.project.command("memory thresholds reset");
+  f.opts.respond=()=>{f.store.teachRecall(f.scope,"none",questions[1]);return reply("[true,true,true]");};
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,1);
+  await f.project.command("memory reset");
+  assert.equal(f.count(),0);
+});
+
+test("plaintext window is bounded, single line and scoped to the current grant",async t=>{
+  const f=await setup(t);
+  const grant=f.store.comparison(f.scope).id;
+  const teach=text=>f.store.teachRecall(f.scope,f.id,text,"",grant);
+  teach("A question\nwith two lines");
+  teach("Too long "+"y".repeat(400));
+  assert.equal(f.count(),0);
+  for(let i=0;i<25;i++)teach("Who is curator number "+i);
+  assert.equal(f.count(),24);
+  const batch=f.store.comparisonBatch(f.scope,grant,query);
+  assert.equal(batch.examples.at(-1).question,"Who is curator number 1");
+  f.store.teachRecall(f.scope,"none",query);
+  assert.equal(f.store.comparisonBatch(f.scope,grant,query),undefined);
+});
+
+test("one strict boolean per example; abstentions, mixed labels and incomplete replies never win",()=>{
+  const examples=Array.from({length:3},()=>({label:"a"}));
+  for(const raw of [null,"[]","[1,1,1]","[true,true]","[true,true,false]","[true,true,true,true]","[true,true,true] extra"])
+    assert.equal(matchedLabel(raw,examples,3),undefined);
+  for(const label of ["b","none","disputed"]){
+    const rows=[...examples,{label}];
+    assert.equal(matchedLabel("[true,true,true,true]",rows,3),undefined);
+    assert.equal(matchedLabel("[true,true,true,false]",rows,3),"a");
+  }
+});
