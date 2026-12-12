@@ -146,3 +146,13 @@ The command prints every report before its final assertions. `--show-misses`
 prints short synthetic mismatch excerpts; omit it for categorical output.
 The offline tests check baseline isolation and the plugin's behavior, **not**
 the above live scores. The live gate is deliberately separate from CI.
+
+## One additional fixed-suite run
+
+Before one authorized additional pass, shorten the fallback guidance to
+remove competing suggestions and distinguish idiomatic readings from
+word-by-word translation. Keep every comparison independent. Reuse exactly
+the six previous suites (3–8), two models, flags and strict gates above;
+no additional inference pass or new sample within this authorization.
+They are **all development data** for this iteration, not an unseen test.
+A perfect pass, if observed, would establish the fixed-suite score only.

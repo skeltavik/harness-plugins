@@ -95,6 +95,7 @@ test("answer context distinguishes a reviewed value from a miss and an unavailab
   assert.equal(miss["auto-learn-facts"],undefined);
   assert.match(miss["auto-learn-lookup"],/no verified answer/);
   assert.match(miss["auto-learn-lookup"],/an exact fallback is requested, output only that fallback/);
+  assert.match(miss["auto-learn-lookup"],/when unknown\. No other text\.$/);
   assert.ok(!miss["auto-learn-lookup"].includes("?"));
   assert.ok(!JSON.stringify(miss).includes(fact));
   for(const raw of ["null","invalid"]){
