@@ -131,6 +131,8 @@ const probes=domains.flatMap(d=>d.probes);
 console.log(JSON.stringify({spec,sample,mode,domains,
   links:domains.reduce((n,d)=>n+d.linked,0),
   wrongFacts:probes.filter(p=>p.wrongFact).length,
+  answerErrors:probes.filter(p=>p.answer==="error").length,
+  missingLookups:probes.filter(p=>!p.normalization.length).length,
   correctAnswers:chain||pooled?probes.filter(p=>p.answer===(p.kind==="paraphrase"?"target":"unknown")).length:undefined,
   baseline:probes.filter(p=>p.baseline).length,
   semanticHits:probes.filter(p=>p.kind==="paraphrase"&&!p.baseline&&p.hit).length,
