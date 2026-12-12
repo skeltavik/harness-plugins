@@ -14,15 +14,17 @@ delete process.env.AUTOLEARN_SKILLS_DIR;
 const spec=process.argv[2];
 assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/model");
 const sample=process.argv[3]??"1";
-assert.ok(["1","2","3","4"].includes(sample),"Choose sample 1, 2, 3 or 4");
+assert.ok(["1","2","3","4","5"].includes(sample),"Choose sample 1 through 5");
 const mode=process.argv[4]??"digest";
 assert.ok(["digest","compare","chain","pooled"].includes(mode));
 const pooled=mode==="pooled";
 const chain=mode==="chain",compare=mode!=="digest";
-assert.ok(!chain||["3","4"].includes(sample),"Chain requires full literal corrections");
+assert.ok(!chain||["3","4","5"].includes(sample),"Chain requires full literal corrections");
 const flags=process.argv.slice(5);
-assert.ok(flags.every(f=>["--paired","--show-misses"].includes(f))&&(!flags.length||chain||pooled));
+assert.ok(flags.every(f=>["--paired","--show-misses","--strict"].includes(f))&&(!flags.length||chain||pooled));
 const paired=flags.includes("--paired"),showMisses=flags.includes("--show-misses");
+const strict=flags.includes("--strict");
+assert.ok(!strict||chain,"--strict requires live chain mode");
 // Frozen handoff from a5a7e57 for an answer-only control. Use *retrieved*
 // values, not the expected answer or question type, for both conditions.
 function previousContext(values){
@@ -94,7 +96,8 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     const values=JSON.parse(tool.content[0].text);
     const hit=values.includes(fact);
     for(const entry of cases)assert.equal(values.includes(entry.fact),!!prompt["auto-learn-facts"]?.includes(entry.fact));
-    const probe={normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at};
+    const probe={normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at,
+      handoff:prompt["auto-learn-facts"]?"facts":prompt["auto-learn-lookup"]?"miss":"none"};
     if((chain||pooled)&&!train.includes(query)){
       const context=prompt["auto-learn-facts"]??prompt["auto-learn-lookup"]??"";
       const variants=paired?["previous","answer"]:["answer"];
@@ -170,3 +173,27 @@ console.log(JSON.stringify({spec,sample,mode,domains,
   falseHits:probes.filter(p=>p.kind==="contrast"&&p.hit).length,
   errors:probes.filter(p=>!p.normalization.length||p.normalization.some(s=>["error","aborted","length","invalid"].includes(s))).length,
 }));
+if(strict){
+  assert.equal(domains.length,4);
+  assert.equal(probes.length,16);
+  for(const d of domains){
+    assert.deepEqual(d.judgments,["LINK","LINK","LINK"],d.domain);
+    assert.equal(d.linked,3);
+    assert.equal(d.coverage.saved,3);
+    for(const kind of ["paraphrase","contrast"]){
+      const rows=d.probes.filter(p=>p.kind===kind);
+      assert.equal(rows.length,2);
+      for(const row of rows){
+        const positive=kind==="paraphrase";
+        assert.equal(row.baseline,false);
+        assert.equal(row.wrongFact,false);
+        assert.equal(row.hit,positive,d.domain+" "+kind);
+        assert.equal(row.handoff,positive?"facts":"miss");
+        const votes=decodeComparison(row.normalization.at(-1),3);
+        assert.ok(Array.isArray(votes));
+        assert.equal(votes.every(Boolean),positive);
+        assert.ok(correct(row,"answer"),d.domain+" "+kind+" answer: "+row.answer);
+      }
+    }
+  }
+}
