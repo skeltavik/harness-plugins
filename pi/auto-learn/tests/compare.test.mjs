@@ -125,6 +125,18 @@ test("plaintext window is bounded, single line and scoped to the current grant",
   assert.equal(f.store.comparisonBatch(f.scope,grant,query),undefined);
 });
 
+test("reset in a second session invalidates pending writes and incomplete requests",async t=>{
+  const f=await setup(t);
+  for(const q of questions)await f.train(q);
+  const old=f.store.comparison(f.scope).id;
+  f.opts.respond=()=>{f.store.clearRecall(f.scope);return reply("[true,");};
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,1);
+  assert.notEqual(f.store.comparison(f.scope).id,old);
+  f.store.teachRecall(f.scope,f.id,questions[0],"",old);
+  assert.equal(f.count(),0);
+});
+
 test("one recovery for malformed output, no retry after a decision or null",async t=>{
   const f=await setup(t);
   for(const q of questions)await f.train(q);

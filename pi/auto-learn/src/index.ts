@@ -75,13 +75,13 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     if(feature==="judge"&&turn.helpers.decision)return helpersCurrent(ctx,turn);
     return observing(ctx,turn)&&!!ctx.model&&store().get(feature+":"+turn.scope,"")===modelSpec(ctx.model);
   };
-  async function interpret(feature:Feature,ctx:ExtensionContext,turn:Turn,systemPrompt:string,data:Record<string,string>){
+  async function interpret(feature:Feature,ctx:ExtensionContext,turn:Turn,systemPrompt:string,data:Record<string,string>,valid=()=>true){
     try{
       const model=ctx.model;
       if(!model||!optedIn(feature,ctx,turn)||Object.values(data).some(t=>deterministic(t).status!=="clean"))return;
       const lookup=feature!=="judge";
       const deadline=AbortSignal.timeout(25000);
-      const current=()=>!deadline.aborted&&optedIn(feature,ctx,turn)&&ctx.model&&modelSpec(ctx.model)===modelSpec(model);
+      const current=()=>!deadline.aborted&&optedIn(feature,ctx,turn)&&ctx.model&&modelSpec(ctx.model)===modelSpec(model)&&valid();
       // One bounded recovery for malformed lookup output. Never retry a
       // complete vote, explicit abstention, or correction judgment.
       for(let attempt=0;attempt<(lookup?2:1)&&current();attempt++){
@@ -271,7 +271,10 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   async function compare(ctx:ExtensionContext,turn:Turn,batch:Batch){
     const data:Record<string,string>={current:turn.text};
     batch.examples.forEach((row,i)=>{data["q"+(i+1)]=String(row.question);});
-    const raw=await interpret("compare",ctx,turn,comparisonPrompt,data);
+    // Another Pi process may revoke a label or clear the window before a retry.
+    const valid=()=>turn===activeTurn&&
+      JSON.stringify(store().comparisonBatch(turn.scope,turn.grant,turn.text))===JSON.stringify(batch);
+    const raw=await interpret("compare",ctx,turn,comparisonPrompt,data,valid);
     if(turn!==activeTurn||!optedIn("compare",ctx,turn))return;
     const label=matchedLabel(raw,batch.examples,batch.support);
     turn.comparison={batch,label};

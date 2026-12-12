@@ -28,6 +28,54 @@ In the terminal, enable `/autolearn memory suggest on` for the current project (
 
 This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Unsolicited suggestions skip already labeled questions. Explicit judged corrections can still dispute an earlier association, invalidating its vote rather than overwriting it.
 
+### Compare earlier questions directly (optional, stores text)
+
+For paraphrases across languages, run these in the Pi terminal in the project
+where the reviewed facts belong:
+
+```text
+/autolearn on
+/autolearn memory compare on
+/autolearn memory judge on
+/autolearn memory status
+```
+
+**Read the comparison consent prompt first.** Comparison is off by default.
+Unlike digest-only semantic lookup, it stores the last 24 eligible **labeled
+questions as plaintext** in the local SQLite database. Only future feedback
+after approval is eligible. No transcript is backfilled. Use this only if
+these questions may be retained and sent together to the selected session
+provider. The optional judge is separate; omit it for manual or session-tool
+links. No embedding service, Guardian installation or writer is needed for
+comparison. This does not auto-approve new facts or skills.
+
+- In proposal mode, on a local miss, the selected model can receive the
+  current message and earlier questions from this project, including unrelated
+  topics. The comparison request contains no answers, fact IDs or labels.
+  The normal session can still receive a matched fact. Comparison is bound to
+  the project, model, API and configured base URL. Eligible questions must be
+  single-line, screened, at most 400 characters and fit the signature bounds.
+- One comparison request (one possible retry for malformed output within
+  25 seconds) asks which questions require the same answer. This may cost
+  money and delay an interactive turn. At least three distinct matches must
+  agree. A matching abstention, dispute or competing label vetoes the result.
+  The project support threshold applies; above 24 no comparison is possible.
+  A model can still misclassify a question or ignore a supplied answer.
+- While selected, comparison replaces digest normalization. Existing local
+  results and calibrated abstentions take precedence. An attempted comparison
+  does not fall through to embedding search. When there is not yet a comparison
+  batch, separately approved embedding search remains available.
+- `/autolearn memory compare off` revokes consent and deletes saved question
+  rows for this project, leaving ordinary signatures in place. Re-enabling
+  comparison clears earlier text as well. `/autolearn memory reset` clears
+  all training examples, including comparison text; it does not revoke model
+  settings. Turning Auto-Learn off suspends processing without deleting data.
+  Deleting rows is not secure erasure of SQLite journals, backups, provider
+  records or Pi history.
+
+See the [comparison evaluation](research/comparison.md) for what was tested
+and the differences between successful retrieval and a correct final answer.
+
 ### Reuse Pi Guardian models
 
 In a terminal, run `/autolearn memory guardian on`. Review the model names and the embedding endpoint, then choose **Approve for project**. Run `/autolearn on` for proposal mode if needed. Guardian itself can stay disabled. Auto-Learn copies selectors only, not Guardian's rules, decisions, or history. It never writes to Guardian. The opt-in is scoped to the current directory and does not change the proposal writer or the screening classifier for new facts and skills.
@@ -58,7 +106,7 @@ This does not change model permissions, proposal screening, or calibration of th
 
 With proposal mode enabled (`/autolearn on`), opt in separately for the current project and active session model:
 
-- `/autolearn memory semantic on` makes an extra request for each eligible interactive turn. An incomplete or malformed normalization may be retried once within the same 25-second budget. The judge never retries, and an explicit `null` decision ends the lookup. The model normalizes just the user text into a subject and requested property, or abstains. It can supply up to four equivalent pairs. When a question is subsequently labeled, only keyed digests of the pairs and model are attached to its training example. A pair must match in full. Overlapping aliases never multiply a question’s vote; conflicts across any matching aliases veto retrieval. No raw intent text or question is added to the store. By default a lookup needs three distinct matching examples with one unanimous active fact, no contrary exact label, and no existing retrieval result or calibrated abstention. The original prompt and exact same-query `recall_facts` calls share the result. There is no transcript backfill. If a verified correction for the same exact question is repeated, it can fill in a missing digest without adding a vote or changing an existing digest.
+- `/autolearn memory semantic on` makes an extra request for each eligible interactive turn. An incomplete or malformed normalization may be retried once within the same 25-second budget. The judge never retries, and an explicit `null` decision ends the lookup. The model normalizes just the user text into a subject and requested property, or abstains. It can supply up to four equivalent pairs. When a question is subsequently labeled, only keyed digests of the pairs and model are attached to its training example. A pair must match in full. Overlapping aliases never multiply a question’s vote; conflicts across any matching aliases veto retrieval. Digest-only recall does not store raw intent text or questions. By default a lookup needs three distinct matching examples with one unanimous active fact, no contrary exact label, and no existing retrieval result or calibrated abstention. The original prompt and exact same-query `recall_facts` calls share the result. There is no transcript backfill. If a verified correction for the same exact question is repeated, it can fill in a missing digest without adding a vote or changing an existing digest.
 - `/autolearn memory judge on` uses a separate request to the same model for a full literal match as described above. It receives the previous question, short assistant answer, follow-up, and matching reviewed fact. Only an explicit positive decision can link that fact without a dialog. This takes precedence over suggestions and also checks session-model association attempts. It never approves new facts or skills. A failed or ambiguous judgment skips the link.
 
 Both are off by default. Replace `on` with `off` to disable each feature. Check the bound models with `/autolearn status`. Switching models does not transfer consent. Requests use the existing session provider, not the writer; no tools, skill files, or full conversation are attached. They may cost money and add latency (25-second timeout per request). The model can still misinterpret intent or lose qualifiers. Use `/autolearn memory reset` to clear the project's examples and their digests.

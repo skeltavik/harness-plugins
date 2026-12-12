@@ -294,6 +294,8 @@ export class Store {
   }
   clearRecall(scope){this.tx(()=>{
     this.db.prepare("DELETE FROM recall_examples WHERE scope=?").run(scope);
+    const grant=this.comparison(scope);
+    if(grant.id)this.set("compare:"+scope,{model:grant.model,id:randomUUID()});
     this.db.prepare("DELETE FROM kv WHERE key IN (?,?,?)").run("recall-order-model:"+scope,"recall-model:"+scope,"observe:"+scope);
   });}
   activeFact(scope,id){
