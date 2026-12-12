@@ -3,15 +3,16 @@ import {mkdtempSync, realpathSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
-import cases from "../eval/generalization.json" with {type:"json"};
+import first from "../eval/generalization.json" with {type:"json"};
+import second from "../eval/generalization-2.json" with {type:"json"};
 import {fixtureHost} from "../eval/fixture-host.mjs";
 
 delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
 
 // Integrity checks only. The live evaluator, not this test, measures the model.
-for(const data of cases){
-  test(data.domain+": distinct labels and no test answers from lexical or order matching",t=>{
+for(const [i,data] of [...first,...second].entries()){
+  test("sample "+(i<first.length?1:2)+" "+data.domain+": distinct labels and no test answers from lexical or order matching",t=>{
     const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-domains-"));
     const host=fixtureHost(dir),store=host.openStore();
     t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});

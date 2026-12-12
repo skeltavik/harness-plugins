@@ -6,7 +6,8 @@ import test from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { fixtureHost } from "../eval/fixture-host.mjs";
-import { guardianSelection } from "../src/helpers.ts";
+import { guardianSelection, searchReviewed } from "../src/helpers.ts";
+import { defaults } from "../src/thresholds.mjs";
 
 function setup(t,registry={}){
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-guardian-"));
@@ -127,6 +128,37 @@ test("thresholds are scoped, validated, reversible, and never grant model access
   await a.command("memory thresholds reset");
   assert.deepEqual(store.thresholds(a.scope),defaults);
   assert.equal(store.lookup(a.scope,probe,"stable").linked,true);
+});
+
+test("retrieval cutoffs independently control screening, selection and ambiguity",async t=>{
+  const candidates=[{id:"a",content:"One answer."},{id:"b",content:"Another answer."}];
+  const selection={decision:"mock/verification",embedding:"vector/test",endpoint:"http://localhost:9001/v1/embeddings"};
+  t.mock.method(globalThis,"fetch",async()=>Response.json({data:[
+    {embedding:[1,0]},{embedding:[3,4]},{embedding:[3,4]},
+  ]}));
+  let calls=0;
+  const ctx={
+    sessionManager:{getSessionId:()=>"test"},
+    modelRegistry:{
+      getProvider:()=>({baseUrl:"http://localhost:9001/v1"}),
+      getProviderAuth:async()=>undefined,
+      getAvailableOfType:async()=>[{provider:"mock",id:"verification"}],
+      classify:async()=>{
+        calls++;
+        return {stopReason:"stop",answers:{
+          candidate0:{type:"bool",probability:0.87},
+          candidate1:{type:"bool",probability:0.38},
+        }};
+      },
+    },
+  };
+  const lookup=limits=>searchReviewed(ctx,selection,"What is the answer?",candidates,()=>true,{...defaults,...limits});
+  assert.equal(await lookup({similarity:0.7}),undefined);
+  assert.equal(calls,0);
+  assert.equal(await lookup({}),undefined);
+  assert.deepEqual(await lookup({answer:0.85}),candidates[0]);
+  assert.equal(await lookup({answer:0.85,alternative:0.35}),undefined);
+  assert.equal(calls,3);
 });
 
 test("approved decision model judges corrections without a chat judge and cannot approve new facts",async t=>{
