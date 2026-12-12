@@ -2,7 +2,7 @@ import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext, type Exte
 import { Type } from "typebox";
 import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
-import { intentPrompt, judgePrompt, decodeIntent } from "./interpret.mjs";
+import { intentPrompt, judgePrompt, decodeIntents } from "./interpret.mjs";
 import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers, type Thresholds } from "./helpers.ts";
 import { changeThreshold } from "./thresholds.mjs";
 import { Store, validExpiry } from "./store.mjs";
@@ -48,8 +48,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   let initError=false, controller:AbortController|undefined;
   let tools:string[]=[],count=0,sessionId="",lastStart=0;
   let busy=false;
-  type Draft = {content:string;question:string;intent?:string};
-  type Turn = {scope:string;session:string;text:string;helpers:Helpers;limits:Thresholds;match?:Candidate;intent?:string;question?:string;questionIntent?:string;answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
+  type Draft = {content:string;question:string;intent?:string[]};
+  type Turn = {scope:string;session:string;text:string;helpers:Helpers;limits:Thresholds;match?:Candidate;intent?:string[];question?:string;questionIntent?:string[];answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
   let inputTurn:Turn|undefined, activeTurn:Turn|undefined;
   let turnSkills:{session:string;cwd:string;index:SkillIndex}|undefined;
   const {state,root}=config(agentDir);
@@ -90,7 +90,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(reply.stopReason!=="stop")return;
         const raw=reply.content.map(b=>b.type==="text"?b.text:"").join("").trim();
         if(!semantic)return raw;
-        const topic=decodeIntent(raw);
+        const topic=decodeIntents(raw);
         if(topic!==undefined)return topic??undefined;
       }
     }catch{return;}
@@ -333,9 +333,13 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         const turn=activeTurn;
         let topic:string|undefined;
         if(turn&&optedIn("semantic",ctx,turn)){
-          topic=await interpret("semantic",ctx,turn,intentPrompt,{question:prompt});
+          const keys=await interpret("semantic",ctx,turn,intentPrompt,{question:prompt});
           if(turn!==activeTurn||!optedIn("semantic",ctx,turn))return;
-          if(topic&&ctx.model)turn.intent=JSON.stringify([modelSpec(ctx.model),topic]);
+          if(Array.isArray(keys)&&ctx.model){
+            topic=keys[0];
+            const spec=modelSpec(ctx.model);
+            turn.intent=keys.map(key=>JSON.stringify([spec,key]));
+          }
         }
         let result=lookup(ctx,prompt,turn);
         if(turn?.helpers.embedding&&turn.helpers.decision&&!result.facts.length&&!result.abstained&&helpersCurrent(ctx,turn)){

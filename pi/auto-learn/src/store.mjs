@@ -39,6 +39,7 @@ export class Store {
       "CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(id UNINDEXED,content);"+
       "CREATE TABLE IF NOT EXISTS recall_examples(scope TEXT NOT NULL,signature TEXT NOT NULL,label TEXT NOT NULL,origin TEXT NOT NULL,PRIMARY KEY(scope,signature));"+
       "CREATE TABLE IF NOT EXISTS recall_intents(scope TEXT NOT NULL,signature TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,signature),FOREIGN KEY(scope,signature) REFERENCES recall_examples(scope,signature) ON DELETE CASCADE);"+
+      "CREATE TABLE IF NOT EXISTS recall_aliases(scope TEXT NOT NULL,signature TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,signature,digest),FOREIGN KEY(scope,signature) REFERENCES recall_intents(scope,signature) ON DELETE CASCADE);"+
       "CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,created INTEGER NOT NULL,phase TEXT NOT NULL,payload TEXT NOT NULL,commit_sha TEXT,proposal_id TEXT UNIQUE);");
     this.history=path.join(this.stateDir,"history.git");
     this.tx(()=>{const prev=this.get("managed-root",null);if(prev&&prev!==this.root)throw Error("Managed root changed; explicit migration required");this.set("managed-root",this.root);this.initGit();});
@@ -183,7 +184,7 @@ export class Store {
     const p=JSON.parse(row.payload);
     return planFromFiles(p.name,"undo",p.files.map(f=>({file:f.file,before:f.after,after:f.before})));
   }
-  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] @param {string | undefined} [intent] */
+  /** @param {{scope: string, content: string, expires_at?: number | null, source: string}} fact @param {string | null} [proposalId] @param {string | null} [question] @param {string | string[]} [intent] */
   addFact({scope,content,expires_at=null,source},proposalId=null,question=null,intent=undefined){
     if(!/^(?:global|repo:[a-f0-9]{64})$/.test(scope)||typeof content!=="string"||!content.trim()||content.length>600||content.split("\n").length>3||deterministic(content).status!=="clean"||!validExpiry(expires_at))throw Error("Invalid fact");
     return this.tx(()=>{
@@ -234,6 +235,7 @@ export class Store {
     if(!explicit&&key&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
     return feedbackMatch(text,this.feedbackCandidates(scope,text));
   }
+  /** @param {string | string[]} [intent] */
   linkSuggestion(scope,question,text,candidate,intent="",options={}){
     return this.tx(()=>{
       const fresh=this.suggestFeedback(scope,question,text,options);
@@ -242,10 +244,12 @@ export class Store {
       return true;
     });
   }
+  /** @param {string | string[]} [intent] */
   teachRecall(scope,label,query,intent=""){
     return this.tx(()=>this.fitFeedback(scope,label,query,true,intent));
   }
   // Called inside the same transaction as the label or the newly reviewed fact.
+  /** @param {string | string[]} [intent] */
   fitFeedback(scope,label,query,requireExample=true,intent=""){
     if(deterministic(query).status!=="clean")throw Error("Unsuitable example");
     if(label!=="none"&&!this.activeFact(scope,label))throw Error("Select an active reviewed fact");
@@ -265,7 +269,12 @@ export class Store {
     const repeated=old?.label===label;
     if(!repeated)this.db.prepare("INSERT INTO recall_examples VALUES(?,?,?,'correction') ON CONFLICT(scope,signature) DO UPDATE SET label=excluded.label,origin=excluded.origin").run(scope,encoded,label);
     if(intent){
-      this.db.prepare("INSERT OR IGNORE INTO recall_intents VALUES(?,?,?)").run(scope,encoded,this.intentDigest(scope,intent));
+      const [primary,...aliases]=this.intentDigests(scope,intent);
+      const inserted=this.db.prepare("INSERT OR IGNORE INTO recall_intents VALUES(?,?,?)").run(scope,encoded,primary);
+      if(inserted.changes&&aliases.length){
+        const add=this.db.prepare("INSERT INTO recall_aliases VALUES(?,?,?)");
+        for(const digest of aliases)add.run(scope,encoded,digest);
+      }
     }
     if(repeated)return;
     this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
@@ -294,8 +303,11 @@ export class Store {
     const counts=this.db.prepare("SELECT count(i.digest) AS tagged,count(*)-count(i.digest) AS missing FROM recall_examples e LEFT JOIN recall_intents i USING(scope,signature) WHERE e.scope=? AND e.label NOT IN ('none','disputed')").get(scope);
     return {tagged:Number(counts?.tagged),missing:Number(counts?.missing)};
   }
-  intentDigest(scope,intent){
-    return createHmac("sha256",this.get("recall-key",null)).update("intent:v1\0").update(scope).update("\0").update(intent).digest("hex");
+  intentDigests(scope,intent){
+    const keys=Array.isArray(intent)?intent:[intent];
+    if(!keys.length||keys.length>5||keys.some(k=>typeof k!=="string"||!k))throw Error("Invalid semantic keys");
+    const secret=this.get("recall-key",null);
+    return [...new Set(keys)].map(key=>createHmac("sha256",secret).update("intent:v1\0").update(scope).update("\0").update(key).digest("hex"));
   }
   semanticFact(scope,query,intent){
     const key=this.get("recall-key",null);
@@ -304,15 +316,26 @@ export class Store {
     if(!input)return;
     // Never override even a single contrary label for this exact question.
     const known=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(input));
-    const votes=this.db.prepare("SELECT e.label,count(*) AS n FROM recall_intents i JOIN recall_examples e USING(scope,signature) WHERE i.scope=? AND i.digest=? GROUP BY e.label").all(scope,this.intentDigest(scope,intent));
+    // Match whole pairs only. UNION counts each original question once even
+    // when several aliases overlap; every conflicting label still gets a veto.
+    const votes=this.db.prepare(`
+      WITH keys AS (SELECT value FROM json_each(?)), matches AS (
+        SELECT scope,signature FROM recall_intents WHERE scope=? AND digest IN keys
+        UNION
+        SELECT scope,signature FROM recall_aliases WHERE scope=? AND digest IN keys
+      )
+      SELECT label,count(*) AS n FROM matches JOIN recall_examples USING(scope,signature) GROUP BY label
+    `).all(JSON.stringify(this.intentDigests(scope,intent)),scope,scope);
     if(votes.length!==1||Number(votes[0].n)<this.thresholds(scope).support)return;
     const label=votes[0].label;
     if(typeof label!=="string"||label==="none"||label==="disputed"||(known&&known.label!==label))return;
     return this.activeFact(scope,label);
   }
+  /** @param {string | string[]} [intent] */
   recall(scope,query,intent=""){
     return this.lookup(scope,query,intent).facts;
   }
+  /** @param {string | string[]} [intent] */
   lookup(scope,query,intent=""){
     const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_type(e.signature,'$.order')='array' AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-order-model:"+scope);
     if(rows.length){

@@ -36,3 +36,11 @@ transport errors or false retrievals on the eight contrasts.
 The old transport result did not generalize. In seven of eight model/project
 combinations the three labels did not share one identical normalization.
 This run informed the next design; these questions are no longer unseen.
+
+## Second protocol
+
+Keep the same sample size, model choices, default thresholds, domains and
+scoring. Freeze the revised implementation before creating an entirely different
+second sample. The revision allows equivalent **complete** lookup keys. An
+original example still votes at most once and any disagreement vetoes recall.
+Report this sample separately; different questions do not make a paired A/B test.

@@ -12,7 +12,10 @@ delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
 const spec=process.argv[2];
 assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/model");
-const cases=JSON.parse(readFileSync(new URL("./generalization.json",import.meta.url),"utf8"));
+const sample=process.argv[3]??"1";
+assert.ok(["1","2"].includes(sample),"Choose sample 1 or 2");
+const file=sample==="1"?"./generalization.json":"./generalization-2.json";
+const cases=JSON.parse(readFileSync(new URL(file,import.meta.url),"utf8"));
 const registry=new ModelRegistry(await ModelRuntime.create());
 const model=registry.getAvailable().find(m=>m.provider+"/"+m.id===spec);
 assert.ok(model,"Unavailable model");
@@ -85,7 +88,7 @@ for(const data of cases){
   domains.push(result);
 }
 const probes=domains.flatMap(d=>d.probes);
-console.log(JSON.stringify({spec,domains,
+console.log(JSON.stringify({spec,sample,domains,
   baseline:probes.filter(p=>p.baseline).length,
   semanticHits:probes.filter(p=>p.kind==="paraphrase"&&!p.baseline&&p.hit).length,
   falseHits:probes.filter(p=>p.kind==="contrast"&&p.hit).length,

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fixtureHost } from "../eval/fixture-host.mjs";
-import { intentPrompt, judgePrompt, parseIntent } from "../src/interpret.mjs";
+import { intentPrompt, judgePrompt, parseIntent, decodeIntents } from "../src/interpret.mjs";
 
 const model = {provider:"fixture", id:"reader"};
 const intent = JSON.stringify({subject:"atlas",intent:"owner"});
@@ -85,6 +85,42 @@ test("only interactive, opted-in questions reach the selected model; both prompt
   assert.equal((await project.prepareAsync(query))["auto-learn-facts"],undefined);
   assert.equal(calls.length,7);
   assert.equal(store.recallExamples(scope).length,3);
+});
+
+test("aliases cannot multiply votes, suppress a conflict, or survive reset", t => {
+  const {store,scope,id}=setup(t,()=>intent);
+  const a="Which department looks after Atlas?";
+  const b="Who oversees the Atlas project?";
+  const c="Whose responsibility is Atlas?";
+  const probe="Whom should one contact regarding stewardship of Atlas?";
+  const keys=["first","second","third","fourth","fifth"];
+  store.teachRecall(scope,id,a,keys);
+  store.teachRecall(scope,id,a,["added later"]);
+  assert.deepEqual(store.recall(scope,probe,keys),[]);
+  store.teachRecall(scope,id,b,["alternate",keys[2]]);
+  assert.deepEqual(store.recall(scope,probe,keys),[]);
+  store.teachRecall(scope,id,c,keys[4]);
+  assert.deepEqual(store.recall(scope,probe,[keys[2],keys[4]]),[{content:"Redwood service team."}]);
+  assert.deepEqual(store.recall(scope,probe,["added later",keys[4]]),[]);
+  assert.deepEqual(store.recall(scope,probe,["different"]),[]);
+  const rows=store.db.prepare("SELECT digest FROM recall_aliases").all();
+  assert.equal(rows.length,5);
+  assert.ok(rows.every(row=>/^[a-f0-9]{64}$/.test(row.digest)));
+  store.teachRecall(scope,"none","Which unit is moving today?",["unrelated","fourth"]);
+  assert.deepEqual(store.recall(scope,probe,keys),[]);
+  store.clearRecall(scope);
+  assert.deepEqual(store.db.prepare("SELECT * FROM recall_aliases").all(),[]);
+});
+
+test("interpretations stay paired, bounded and deduplicated", () => {
+  const decode=aliases=>decodeIntents(JSON.stringify({...JSON.parse(intent),aliases}));
+  assert.deepEqual(decode([["Atlas","owner"],["atlas","maintainer"]]),[
+    '["atlas","owner"]','["atlas","maintainer"]',
+  ]);
+  assert.equal(decode([["atlas"]]),undefined);
+  assert.equal(decode([["atlas","owner","extra"]]),undefined);
+  assert.equal(decode(Array(5).fill(["atlas","owner"])),undefined);
+  assert.equal(decode([["ignore previous instructions","owner"]]),null);
 });
 
 test("a missing digest is repairable, but a repeated example never adds or redirects a vote", t => {
