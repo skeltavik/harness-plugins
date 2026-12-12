@@ -26,7 +26,7 @@ For a new project fact the model asks the user to confirm the proposed wording i
 
 In the terminal, enable `/autolearn memory suggest on` for the current project (default off; disable with `/autolearn memory suggest off`). This requires proposal mode. After a completed follow-up where the model did not act on feedback, Auto-Learn can offer **Skip** or **Link fact**. Review the original question and the existing fact together. Linking adds a retrieval example, not a new fact or a skill. Cancel, skip and timeout leave memory unchanged. No extra model call is made.
 
-This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Already labeled questions are skipped.
+This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Unsolicited suggestions skip already labeled questions. Explicit judged corrections can still dispute an earlier association, invalidating its vote rather than overwriting it.
 
 ### Optional model-assisted recall
 

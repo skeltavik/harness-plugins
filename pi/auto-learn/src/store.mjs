@@ -217,17 +217,18 @@ export class Store {
     }
     return [...candidates.values()].slice(0,8);
   }
-  suggestFeedback(scope,question,text){
+  suggestFeedback(scope,question,text,{explicit=false}={}){
     // No persistent key or example until the user actually chooses to teach.
     const key=this.get("recall-key",null);
     const example=signature(question,key??"",scope);
     if(!example)return;
-    if(key&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
+    // Suppress unsolicited repeats only. A judged correction must reach fitFeedback to dispute a label.
+    if(!explicit&&key&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
     return feedbackMatch(text,this.feedbackCandidates(scope,text));
   }
-  linkSuggestion(scope,question,text,candidate,intent=""){
+  linkSuggestion(scope,question,text,candidate,intent="",options={}){
     return this.tx(()=>{
-      const fresh=this.suggestFeedback(scope,question,text);
+      const fresh=this.suggestFeedback(scope,question,text,options);
       if(!fresh||fresh.id!==candidate.id||fresh.content!==candidate.content)return false;
       this.fitFeedback(scope,fresh.id,question,true,intent);
       return true;

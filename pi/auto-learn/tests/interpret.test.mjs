@@ -124,6 +124,36 @@ test("judge is opt-in, requires literal evidence and exact approval, and never o
   assert.equal(store.listFacts(scope).length,1);
 });
 
+test("an explicit judged correction disputes a previous link; unsolicited matching stays silent", async t => {
+  const {project,store,scope,id,calls} = setup(t, () => "LINK");
+  const second = store.addFact({scope,content:"Maple help desk.",source:"review:test"});
+  await project.command("on");
+  await project.command("memory judge on");
+  const question = "Who handles Monday exports?";
+  const reply = "Actually, the Maple help desk.";
+  for (const day of ["Monday","Tuesday","Wednesday"]) {
+    store.teachRecall(scope,id,question.replace("Monday",day),intent);
+  }
+  const probe = "Where should export requests go?";
+  assert.equal(store.lookup(scope,probe,intent).linked,true);
+  async function follow() {
+    project.input(question); project.answered(question,"Redwood service team.");
+    project.input(reply); await project.prepareAsync(reply);
+  }
+  await follow();
+  project.answered(reply,"Understood"); await project.settle();
+  assert.equal(calls.length,0);
+  await follow();
+  const associate = value => project.invoke("learn_from_feedback",{action:"associate",value});
+  assert.ok((await associate(id)).isError);
+  assert.ok(!(await associate(second)).isError);
+  assert.equal(calls.length,1);
+  assert.equal(store.recallExamples(scope).filter(e=>e.label==="disputed").length,1);
+  assert.deepEqual(store.recall(scope,probe,intent),[]);
+  assert.equal(store.get("recall-order-model:"+scope,null).threshold,null);
+  assert.ok((await associate(second)).isError);
+});
+
 test("disabling a pending judge or losing the provider leaves no training record", async t => {
   let fail = true;
   const {project,store,scope} = setup(t, async () => {

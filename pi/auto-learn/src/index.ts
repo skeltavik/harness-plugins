@@ -342,13 +342,15 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           case "associate":
             if(s.get("judge:"+scope,"")){
               if(!optedIn("judge",ctx,turn))throw Error("Configured feedback judge is not active");
+              const explicit={explicit:true};
+              const candidate=s.suggestFeedback(scope,turn.question,turn.text,explicit);
+              if(!candidate||candidate.id!==value)throw Error("Select the uniquely matched reviewed fact.");
               turn.used=true;
-              const candidate=s.suggestFeedback(scope,turn.question,turn.text);
-              if(!candidate||candidate.id!==value||!await agrees(ctx,turn,candidate.content)||!current()||
-                !optedIn("judge",ctx,turn)||!s.linkSuggestion(scope,turn.question,turn.text,candidate,turn.questionIntent)){
+              if(!await agrees(ctx,turn,candidate.content)||!current()||!optedIn("judge",ctx,turn)||
+                !s.linkSuggestion(scope,turn.question,turn.text,candidate,turn.questionIntent,explicit)){
                 throw Error("No verified feedback link. Leave memory unchanged.");
               }
-              result="Linked reviewed fact to the original question.";break;
+              result="Judged feedback processed. Conflicting labels are disputed, not overwritten.";break;
             }
             // Without the opt-in judge, preserve the original session-model behavior.
           case "abstain":
