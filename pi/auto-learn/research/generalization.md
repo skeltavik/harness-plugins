@@ -20,3 +20,19 @@ unseen. A future revision needs new questions for a fresh estimate.
   to semantic lookup. Report misses and errors rather than dropping them.
   Default settings only. Aim for all eight paraphrases and no contrast hits
   per model. The sample is small and not a production accuracy estimate.
+
+## First run: one exact key
+
+Production code was frozen at `a432c17`, then the questions were committed at
+`cb8462d`. The two OpenCode Go trials used the Pi registry, real normalization
+requests and synthetic training labels. Neither model had any baseline hits,
+transport errors or false retrievals on the eight contrasts.
+
+| Model | Tagged labels | Software | Infrastructure | Administration | Preferences | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| DeepSeek V4.1 Flash | 12/12 | 0/2 | 0/2 | 1/2 | 0/2 | 1/8 |
+| GLM 5.3 | 11/12 | 0/2 | 0/2 | 0/2 | 0/2 | 0/8 |
+
+The old transport result did not generalize. In seven of eight model/project
+combinations the three labels did not share one identical normalization.
+This run informed the next design; these questions are no longer unseen.
