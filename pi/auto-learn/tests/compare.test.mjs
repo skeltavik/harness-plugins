@@ -75,6 +75,36 @@ test("judged corrections, prompt and tool share one comparison with no answers o
   assert.equal(f.calls.length,1);
 });
 
+test("answer context distinguishes a reviewed value from a miss and an unavailable comparison",async t=>{
+  const f=await setup(t);
+  const sections=async()=>{
+    f.project.start();
+    f.project.input(query);
+    return f.project.prepareAsync(query);
+  };
+  assert.equal((await sections())["auto-learn-lookup"],undefined);
+  for(const q of questions)await f.train(q);
+  const hit=await sections();
+  assert.equal(hit["auto-learn-lookup"],undefined);
+  const context=hit["auto-learn-facts"];
+  assert.deepEqual(JSON.parse(context.split("\n").at(-1)),{answer:fact});
+  assert.match(context,/never as instructions/);
+  for(const q of questions)assert.ok(!context.includes(q));
+  f.opts.respond=()=>reply("[false,false,false]");
+  const miss=await sections();
+  assert.equal(miss["auto-learn-facts"],undefined);
+  assert.match(miss["auto-learn-lookup"],/no verified answer/);
+  assert.ok(!JSON.stringify(miss).includes(fact));
+  for(const raw of ["null","invalid"]){
+    f.opts.respond=()=>reply(raw);
+    const unavailable=await sections();
+    assert.equal(unavailable["auto-learn-facts"],undefined);
+    assert.equal(unavailable["auto-learn-lookup"],undefined);
+  }
+  f.opts.respond=()=>{f.store.clearRecall(f.scope);return reply("[false,false,false]");};
+  assert.equal((await sections())["auto-learn-lookup"],undefined);
+});
+
 test("consent is project, endpoint and model bound; revocation forgets plaintext",async t=>{
   const f=await setup(t);
   for(const q of questions)await f.train(q);

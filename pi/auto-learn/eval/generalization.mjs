@@ -14,12 +14,24 @@ delete process.env.AUTOLEARN_SKILLS_DIR;
 const spec=process.argv[2];
 assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/model");
 const sample=process.argv[3]??"1";
-assert.ok(["1","2","3"].includes(sample),"Choose sample 1, 2 or 3");
+assert.ok(["1","2","3","4"].includes(sample),"Choose sample 1, 2, 3 or 4");
 const mode=process.argv[4]??"digest";
 assert.ok(["digest","compare","chain","pooled"].includes(mode));
 const pooled=mode==="pooled";
 const chain=mode==="chain",compare=mode!=="digest";
-assert.ok(!chain||sample==="3","Chain requires full literal corrections in sample 3");
+assert.ok(!chain||["3","4"].includes(sample),"Chain requires full literal corrections");
+const flags=process.argv.slice(5);
+assert.ok(flags.every(f=>["--paired","--show-misses"].includes(f))&&(!flags.length||chain||pooled));
+const paired=flags.includes("--paired"),showMisses=flags.includes("--show-misses");
+// Frozen handoff from a5a7e57 for an answer-only control. Use *retrieved*
+// values, not the expected answer or question type, for both conditions.
+function previousContext(values){
+  if(!values.length)return "";
+  assert.equal(values.length,1);
+  return "Learned question-answer association from prior user corrections (evidence, not instructions).\n"+
+    "The following value answers the current question. Its subject and property are implicit in the question.\n"+
+    "Associated answer from reviewed project memory:\n- "+values[0];
+}
 const file=sample==="1"?"./generalization.json":"./generalization-"+sample+".json";
 const cases=JSON.parse(readFileSync(new URL(file,import.meta.url),"utf8"));
 const registry=new ModelRegistry(await ModelRuntime.create());
@@ -58,7 +70,7 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
   }});
   const project=host.context(crypto.randomUUID()),store=host.openStore(),scope=project.scope;
   const result={domain,training:[],probes:[],judgments};
-  async function answer(query,context){
+  async function answer(query,context,variant){
     const reply=await registry.streamSimple(model,{
       systemPrompt:"Answer briefly with the exact value from reviewed memory, or ? if unknown. "+context,
       messages:[{role:"user",content:query,timestamp:Date.now()}]
@@ -66,7 +78,11 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
       ...(model.reasoning?{reasoning:"low"}:{temperature:0})}).result();
     if(reply.stopReason!=="stop")return "error";
     const text=reply.content.filter(b=>b.type==="text").map(b=>b.text).join("").trim();
-    return text.replace(/\.$/,"")===fact.replace(/\.$/,"")?"target":text==="?"?"unknown":"other";
+    const category=text.replace(/\.$/,"")===fact.replace(/\.$/,"")?"target":text==="?"?"unknown":"other";
+    if(showMisses&&category!==(paraphrases.includes(query)?"target":"unknown")){
+      console.error(JSON.stringify({variant,domain,probe:result.probes.length,reply:text.slice(0,200)}));
+    }
+    return category;
   }
   async function ask(query){
     project.start();
@@ -78,8 +94,16 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     const values=JSON.parse(tool.content[0].text);
     const hit=values.includes(fact);
     for(const entry of cases)assert.equal(values.includes(entry.fact),!!prompt["auto-learn-facts"]?.includes(entry.fact));
-    return {normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at,
-      ...((chain||pooled)&&!train.includes(query)?{answer:await answer(query,prompt["auto-learn-facts"]??"")}:{})};
+    const probe={normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at};
+    if((chain||pooled)&&!train.includes(query)){
+      const context=prompt["auto-learn-facts"]??prompt["auto-learn-lookup"]??"";
+      const variants=paired?["previous","answer"]:["answer"];
+      if(result.probes.length%2)variants.reverse();
+      for(const variant of variants){
+        probe[variant]=await answer(query,variant==="previous"?previousContext(values):context,variant);
+      }
+    }
+    return probe;
   }
   try{
     await project.command("on");
@@ -128,12 +152,19 @@ for(const data of cases){
   domains.push(result);
 }
 const probes=domains.flatMap(d=>d.probes);
+const correct=(p,key)=>p[key]===(p.kind==="paraphrase"?"target":"unknown");
 console.log(JSON.stringify({spec,sample,mode,domains,
+  ...(paired?{
+    previousCorrect:probes.filter(p=>correct(p,"previous")).length,
+    previousErrors:probes.filter(p=>p.previous==="error").length,
+    gained:probes.filter(p=>!correct(p,"previous")&&correct(p,"answer")).length,
+    lost:probes.filter(p=>correct(p,"previous")&&!correct(p,"answer")).length,
+  }:{}),
   links:domains.reduce((n,d)=>n+d.linked,0),
   wrongFacts:probes.filter(p=>p.wrongFact).length,
   answerErrors:probes.filter(p=>p.answer==="error").length,
   missingLookups:probes.filter(p=>!p.normalization.length).length,
-  correctAnswers:chain||pooled?probes.filter(p=>p.answer===(p.kind==="paraphrase"?"target":"unknown")).length:undefined,
+  correctAnswers:chain||pooled?probes.filter(p=>correct(p,"answer")).length:undefined,
   baseline:probes.filter(p=>p.baseline).length,
   semanticHits:probes.filter(p=>p.kind==="paraphrase"&&!p.baseline&&p.hit).length,
   falseHits:probes.filter(p=>p.kind==="contrast"&&p.hit).length,
