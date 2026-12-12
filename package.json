@@ -2,7 +2,9 @@
   "name": "harness-plugins",
   "private": true,
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "scripts": {
     "plugins": "node pi/compat/repo.mjs list",
     "check:inventory": "node pi/compat/repo.mjs verify",
@@ -15,6 +17,11 @@
     "@earendil-works/pi-tui": "*"
   },
   "pi": {
-    "extensions": ["./pi/nerd-footer/src/index.ts", "./pi/pi-guardian/src/index.ts", "./pi/next-prompt/src/index.ts"]
+    "extensions": [
+      "./pi/nerd-footer/src/index.ts",
+      "./pi/pi-guardian/src/index.ts",
+      "./pi/next-prompt/src/index.ts",
+      "./pi/auto-learn/src/index.ts"
+    ]
   }
 }

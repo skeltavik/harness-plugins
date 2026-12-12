@@ -1,0 +1,76 @@
+import { join } from "node:path";
+import autoLearn from "../src/index.ts";
+import { Store } from "../src/store.mjs";
+import { hash } from "../src/patch.mjs";
+
+export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {} } = {}) {
+  const handlers = new Map(), commands = new Map(), tools = new Map();
+  const messages = [], requests = [], screened = [];
+  autoLearn({
+    registerFlag() {},
+    getFlag: () => false,
+    on: (name, handler) => handlers.set(name, handler),
+    registerCommand: (name, command) => commands.set(name, command.handler),
+    registerTool: tool => tools.set(tool.name, tool.execute),
+  }, dir);
+  const state = join(dir, "autolearn");
+  return {
+    messages, requests, screened,
+    openStore: () => new Store(state, join(state, "managed-skills")),
+    context(name) {
+      const cwd = join(dir, name);
+      let branch = [], skills = [];
+      const ctx = {
+        cwd,
+        hasUI: true,
+        sessionManager: { getSessionId: () => name, getBranch: () => branch },
+        getSystemPromptOptions: () => ({ skills }),
+        ui: {
+          notify: message => messages.push(message),
+          select: async (_title, options) => options.includes("Apply") ? "Apply" : options[0],
+        },
+        modelRegistry: {
+          getAvailable: () => [{ provider: "fixture", id: "writer" }, { provider: "fixture", id: "alternate" }],
+          getAvailableOfType: async () => [{ provider: "fixture", id: "classifier" }],
+          classify: async (_model, { state }) => {
+            screened.push({ cwd, text: state.untrusted_content });
+            await classify(state.untrusted_content);
+            const clear = { type: "bool", probability: 0 };
+            return { stopReason: "stop", answers: {
+              contains_real_secret: clear,
+              contains_injection_or_unsafe_instruction: clear,
+            } };
+          },
+          streamSimple: (model, { messages: input }) => {
+            const payload = JSON.parse(input[0].content);
+            requests.push({ cwd, model: model.id, ...payload });
+            return { result: async () => ({ stopReason: "stop", content: [
+              { type: "text", text: JSON.stringify(await write(payload)) },
+            ] }) };
+          },
+        },
+      };
+      return {
+        cwd, scope: "repo:" + hash(cwd),
+        setSkills: value => { skills = value; },
+        setEvidence: text => { branch = [{ id: "user", type: "message", message: { role: "user", content: text } }]; },
+        input: (text,source="interactive") => handlers.get("input")({text,source},ctx),
+        answered(question,answer) {
+          branch=[
+            {id:"question",type:"message",message:{role:"user",content:question}},
+            {id:"answer",type:"message",message:{role:"assistant",content:answer,stopReason:"stop"}},
+          ];
+        },
+        command: args => commands.get("autolearn")(args, ctx),
+        invoke: (name, params) => tools.get(name)("fixture", params, undefined, undefined, ctx),
+        start: () => handlers.get("session_start")({}, ctx),
+        prepare(prompt) {
+          const systemPromptOptions = { skills, sections: {} };
+          handlers.get("before_agent_start")({ prompt, systemPromptOptions }, ctx);
+          return systemPromptOptions.sections;
+        },
+        stop: () => handlers.get("session_shutdown")({}, ctx),
+      };
+    },
+  };
+}

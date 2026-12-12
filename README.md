@@ -11,13 +11,14 @@ Review tool calls in context, see model and quota information in your terminal, 
 | Review tool calls against what you actually asked the agent to do | [Pi Guardian](pi/pi-guardian/README.md) | Pi |
 | See the active model, Git status, context usage, and more in a theme-aware footer | [Nerd Footer](pi/nerd-footer/README.md) | Pi |
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) | Pi |
+| Build a local, reviewed knowledge library | [Auto-Learn (draft)](pi/auto-learn/README.md) | Pi |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) | Pi |
 | See remaining Codex quota in the status line | [Codex Usage Bar](omp/codex-usage-bar/) | OMP |
 | Use native Codex compaction in a dedicated preset | [Native Codex](dsh/native-codex-plugin/README.md) | DSH |
 
 ## Pi
 
-**Install the catalog** to get Guardian, Nerd Footer, and Next Prompt. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
+**Install the catalog** to get Guardian, Nerd Footer, Next Prompt, and Auto-Learn (off by default). Use `pi config` to choose which extensions load. Codex Web Search installs separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins
@@ -79,6 +80,6 @@ Disable an old package or local copy before enabling its replacement to prevent 
 
 ### Pi compatibility checks
 
-CI tests all four Pi extensions on Linux against the latest stable Pi from the official npm registry. This runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Guardian also gets a macOS smoke test on PRs, pushes and manual runs. The Linux tests run offline after dependency installation. The host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
+CI tests all five Pi extensions on Linux against the latest stable Pi from the official npm registry. This runs on Pi-related pushes and PRs, daily from the default branch, and on manual dispatch. Guardian also gets a macOS smoke test on PRs, pushes and manual runs. The Linux tests run offline after dependency installation. The host smoke tests use the real `pi install` CLI and a clean profile outside the checkout to verify the SDK version and loaded extensions.
 
 The stable lane updates only its disposable checkout; it does not commit dependency or lockfile changes. If you add a plugin, include it in the [shared package inventory](pi/compat/repo-inventory.mjs).

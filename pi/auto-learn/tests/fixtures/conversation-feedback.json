@@ -1,0 +1,98 @@
+[
+  {
+    "language": "nl",
+    "topic": "nachtelijke verwerking van facturen",
+    "fact": "Gebruik wachtrij zeven.",
+    "months": [
+      "maart",
+      "april",
+      "mei",
+      "juni"
+    ],
+    "feedback": "Dat klopt niet, die facturen horen in de zevende rij."
+  },
+  {
+    "language": "en",
+    "topic": "nightly processing of invoices",
+    "fact": "Use queue seven.",
+    "months": [
+      "march",
+      "april",
+      "may",
+      "june"
+    ],
+    "feedback": "Those invoices belong in the seventh queue."
+  },
+  {
+    "language": "es",
+    "topic": "procesamiento nocturno de facturas",
+    "fact": "Utiliza la cola siete.",
+    "months": [
+      "marzo",
+      "abril",
+      "mayo",
+      "junio"
+    ],
+    "feedback": "Esas facturas van a la séptima cola."
+  },
+  {
+    "language": "ar",
+    "topic": "معالجة الفواتير في الليل",
+    "fact": "استخدم قائمة الانتظار السابعة.",
+    "months": [
+      "مارس",
+      "أبريل",
+      "مايو",
+      "يونيو"
+    ],
+    "feedback": "الفواتير مكانها في الطابور السابع."
+  },
+  {
+    "language": "hi",
+    "topic": "रात में बिलों की प्रक्रिया",
+    "fact": "सातवीं कतार का उपयोग करें।",
+    "months": [
+      "मार्च",
+      "अप्रैल",
+      "मई",
+      "जून"
+    ],
+    "feedback": "उन बिलों को सातवीं कतार में जाना चाहिए।"
+  },
+  {
+    "language": "ja",
+    "topic": "夜間の請求書処理",
+    "fact": "七番のキューを使う。",
+    "months": [
+      "三月",
+      "四月",
+      "五月",
+      "六月"
+    ],
+    "feedback": "その請求書は七番目のキューに入れてください。"
+  },
+  {
+    "language": "zh",
+    "topic": "夜间发票处理流程",
+    "fact": "使用第七个队列。",
+    "months": [
+      "三月",
+      "四月",
+      "五月",
+      "六月"
+    ],
+    "feedback": "这些发票应该排在第七队。"
+  },
+  {
+    "language": "th",
+    "topic": "ประมวลผลใบแจ้งหนี้ตอนกลางคืน",
+    "fact": "ใช้คิวที่เจ็ด",
+    "months": [
+      "มีนาคม",
+      "เมษายน",
+      "พฤษภาคม",
+      "มิถุนายน"
+    ],
+    "feedback": "ใบแจ้งหนี้เหล่านั้นควรอยู่ในคิวที่เจ็ด"
+  }
+]
