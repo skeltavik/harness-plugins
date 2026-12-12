@@ -6,13 +6,14 @@ import test from "node:test";
 import first from "../eval/generalization.json" with {type:"json"};
 import second from "../eval/generalization-2.json" with {type:"json"};
 import third from "../eval/generalization-3.json" with {type:"json"};
+import fourth from "../eval/generalization-4.json" with {type:"json"};
 import {fixtureHost} from "../eval/fixture-host.mjs";
 
 delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
 
 // Integrity checks only. The live evaluator, not this test, measures the model.
-for(const [i,sample] of [first,second,third].entries())for(const data of sample){
+for(const [i,sample] of [first,second,third,fourth].entries())for(const data of sample){
   test("sample "+(i+1)+" "+data.domain+": distinct labels and no test answers from lexical or order matching",t=>{
     const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-domains-"));
     const host=fixtureHost(dir),store=host.openStore();
