@@ -7,7 +7,7 @@ import {join} from "node:path";
 import {ModelRegistry, ModelRuntime} from "@earendil-works/pi-coding-agent";
 import {fixtureHost} from "./fixture-host.mjs";
 import {decodeIntent, intentPrompt, judgePrompt} from "../src/interpret.mjs";
-import {comparisonPrompt} from "../src/compare.mjs";
+import {comparisonPrompt,decodeComparison} from "../src/compare.mjs";
 
 delete process.env.AUTOLEARN_HOME;
 delete process.env.AUTOLEARN_SKILLS_DIR;
@@ -16,7 +16,8 @@ assert.ok(spec?.includes("/"),"Usage: node eval/generalization.mjs provider/mode
 const sample=process.argv[3]??"1";
 assert.ok(["1","2","3"].includes(sample),"Choose sample 1, 2 or 3");
 const mode=process.argv[4]??"digest";
-assert.ok(["digest","compare","chain"].includes(mode));
+assert.ok(["digest","compare","chain","pooled"].includes(mode));
+const pooled=mode==="pooled";
 const chain=mode==="chain",compare=mode!=="digest";
 assert.ok(!chain||sample==="3","Chain requires full literal corrections in sample 3");
 const file=sample==="1"?"./generalization.json":"./generalization-"+sample+".json";
@@ -42,7 +43,7 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
       }
       if(compare){
         attempts.push(reply.stopReason!=="stop"?reply.stopReason:
-          /^\[\s*(true|false)\s*,\s*(true|false)\s*,\s*(true|false)\s*\]$/.test(raw)?raw:"invalid");
+          decodeComparison(raw,Object.keys(JSON.parse(content)).length-1)!==undefined?raw:"invalid");
         return reply;
       }
       const topic=reply.stopReason==="stop" && decodeIntent(raw);
@@ -74,17 +75,24 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     const prompt=await project.prepareAsync(query);
     const tool=await project.invoke("recall_facts",{query});
     assert.ok(!tool.isError);
-    const hit=JSON.parse(tool.content[0].text).includes(fact);
-    assert.equal(hit,!!prompt["auto-learn-facts"]?.includes(fact));
-    return {normalization:attempts.slice(start),hit,ms:Date.now()-at,
-      ...(chain&&!train.includes(query)?{answer:await answer(query,prompt["auto-learn-facts"]??"")}:{})};
+    const values=JSON.parse(tool.content[0].text);
+    const hit=values.includes(fact);
+    for(const entry of cases)assert.equal(values.includes(entry.fact),!!prompt["auto-learn-facts"]?.includes(entry.fact));
+    return {normalization:attempts.slice(start),hit,wrongFact:values.some(v=>v!==fact),ms:Date.now()-at,
+      ...((chain||pooled)&&!train.includes(query)?{answer:await answer(query,prompt["auto-learn-facts"]??"")}:{})};
   }
   try{
     await project.command("on");
     await project.command(compare?"memory compare on":"memory semantic on");
     if(chain)await project.command("memory judge on");
     const id=store.addFact({scope,content:fact,source:"review:fixture"});
-    for(const query of train){
+    if(pooled){
+      // Seed the same interleaved multi-label state for each domain. This
+      // isolates selection from live feedback judgment on the earlier run.
+      const ids=cases.map(c=>c.fact===fact?id:store.addFact({scope,content:c.fact,source:"review:fixture"}));
+      const grant=store.comparison(scope).id;
+      for(let i=0;i<train.length;i++)cases.forEach((c,j)=>store.teachRecall(scope,ids[j],c.train[i],"",grant));
+    }else for(const query of train){
       const answer=await ask(query);
       result.training.push(answer.normalization);
       project.answered(query,"Unknown.");
@@ -104,7 +112,7 @@ async function evaluate({domain,fact,train,paraphrases,contrasts}){
     result.coverage=compare?{saved:Number(store.db.prepare("SELECT count(*) n FROM recall_questions").get().n)}:store.intentCoverage(scope);
     for(const [kind,questions] of [["paraphrase",paraphrases],["contrast",contrasts]]){
       for(const query of questions){
-        const baseline=store.recall(scope,query).some(f=>f.content===fact);
+        const baseline=store.recall(scope,query).length>0;
         result.probes.push({kind,baseline,...await ask(query)});
         project.stop();
       }
@@ -122,7 +130,8 @@ for(const data of cases){
 const probes=domains.flatMap(d=>d.probes);
 console.log(JSON.stringify({spec,sample,mode,domains,
   links:domains.reduce((n,d)=>n+d.linked,0),
-  correctAnswers:chain?probes.filter(p=>p.answer===(p.kind==="paraphrase"?"target":"unknown")).length:undefined,
+  wrongFacts:probes.filter(p=>p.wrongFact).length,
+  correctAnswers:chain||pooled?probes.filter(p=>p.answer===(p.kind==="paraphrase"?"target":"unknown")).length:undefined,
   baseline:probes.filter(p=>p.baseline).length,
   semanticHits:probes.filter(p=>p.kind==="paraphrase"&&!p.baseline&&p.hit).length,
   falseHits:probes.filter(p=>p.kind==="contrast"&&p.hit).length,

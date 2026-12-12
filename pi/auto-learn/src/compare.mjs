@@ -11,12 +11,22 @@ export function eligibleQuestion(text) {
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text) && deterministic(text).status==="clean";
 }
 
-export function matchedLabel(raw,examples,support) {
+// Accept a single JSON code block but never extract a vote from prose.
+export function decodeComparison(raw,count) {
   if(typeof raw!=="string"||raw.length>512)return;
-  let decisions;
-  try { decisions=JSON.parse(raw); } catch { return; }
-  if(!Array.isArray(decisions)||decisions.length!==examples.length||
-    decisions.some(value=>typeof value!=="boolean"))return;
+  const text=raw.trim();
+  const fenced=/^```(?:json)?[ \t]*\r?\n([^`]+)\r?\n```$/i.exec(text);
+  try{
+    const decisions=JSON.parse(fenced?.[1]??text);
+    if(decisions===null)return null;
+    if(Array.isArray(decisions)&&decisions.length===count&&
+      decisions.every(value=>typeof value==="boolean"))return decisions;
+  }catch{ /* not a complete decision */ }
+}
+
+export function matchedLabel(raw,examples,support) {
+  const decisions=decodeComparison(raw,examples.length);
+  if(!decisions)return;
   const matches=examples.filter((_,i)=>decisions[i]);
   if(matches.length<support)return;
   const label=matches[0].label;

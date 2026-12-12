@@ -125,6 +125,37 @@ test("plaintext window is bounded, single line and scoped to the current grant",
   assert.equal(f.store.comparisonBatch(f.scope,grant,query),undefined);
 });
 
+test("one recovery for malformed output, no retry after a decision or null",async t=>{
+  const f=await setup(t);
+  for(const q of questions)await f.train(q);
+  const responses=["[true,", "```json\n[true,true,true]\n```","null","[true,false,true]","bad","bad"];
+  f.opts.respond=()=>reply(responses.shift());
+  assert.match(await f.ask(),/Dana Mira Lin/);
+  assert.equal(f.calls.length,2);
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,3);
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,4);
+  assert.equal(await f.ask(),undefined);
+  assert.equal(f.calls.length,6);
+});
+
+test("interleaved answers share a project; even one conflicting match vetoes retrieval",async t=>{
+  const f=await setup(t);
+  const other=f.store.addFact({scope:f.scope,content:"Uma Justine Lo",source:"review:test"});
+  const grant=f.store.comparison(f.scope).id;
+  for(const q of questions){
+    f.store.teachRecall(f.scope,f.id,q,"",grant);
+    f.store.teachRecall(f.scope,other,q.replace(/gallery|galerie/,"museum"),"",grant);
+  }
+  f.opts.respond=()=>reply("[false,true,false,true,false,true]");
+  assert.match(await f.ask(),/Dana Mira Lin/);
+  f.opts.respond=()=>reply("[true,true,false,true,false,true]");
+  assert.equal(await f.ask(),undefined);
+  f.opts.respond=()=>reply("[true,false,true,false,true,false]");
+  assert.match(await f.ask("Which person curates this museum now?"),/Uma Justine Lo/);
+});
+
 test("one strict boolean per example; abstentions, mixed labels and incomplete replies never win",()=>{
   const examples=Array.from({length:3},()=>({label:"a"}));
   for(const raw of [null,"[]","[1,1,1]","[true,true]","[true,true,false]","[true,true,true,true]","[true,true,true] extra"])

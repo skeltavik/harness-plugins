@@ -4,7 +4,7 @@ import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { intentPrompt, judgePrompt, decodeIntents } from "./interpret.mjs";
 import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers, type Thresholds } from "./helpers.ts";
-import { comparisonPrompt, matchedLabel } from "./compare.mjs";
+import { comparisonPrompt, decodeComparison, matchedLabel } from "./compare.mjs";
 import { changeThreshold } from "./thresholds.mjs";
 import { Store, validExpiry } from "./store.mjs";
 import { hash, makePlan, skillName } from "./patch.mjs";
@@ -79,13 +79,13 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     try{
       const model=ctx.model;
       if(!model||!optedIn(feature,ctx,turn)||Object.values(data).some(t=>deterministic(t).status!=="clean"))return;
-      const semantic=feature==="semantic";
+      const lookup=feature!=="judge";
       const deadline=AbortSignal.timeout(25000);
       const current=()=>!deadline.aborted&&optedIn(feature,ctx,turn)&&ctx.model&&modelSpec(ctx.model)===modelSpec(model);
-      // One bounded recovery for an incomplete normalization. Never ask a judge
-      // twice or turn an explicit semantic abstention into a positive answer.
-      for(let attempt=0;attempt<(semantic?2:1)&&current();attempt++){
-        const signal=semantic&&!attempt?AbortSignal.any([deadline,AbortSignal.timeout(15000)]):deadline;
+      // One bounded recovery for malformed lookup output. Never retry a
+      // complete vote, explicit abstention, or correction judgment.
+      for(let attempt=0;attempt<(lookup?2:1)&&current();attempt++){
+        const signal=lookup&&!attempt?AbortSignal.any([deadline,AbortSignal.timeout(15000)]):deadline;
         const reply=await ctx.modelRegistry.streamSimple(model,{
           systemPrompt,messages:[{role:"user",content:JSON.stringify(data),timestamp:Date.now()}]
         },{
@@ -97,7 +97,11 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(signal.aborted||reply.stopReason==="length")continue;
         if(reply.stopReason!=="stop")return;
         const raw=reply.content.map(b=>b.type==="text"?b.text:"").join("").trim();
-        if(!semantic)return raw;
+        if(feature==="judge")return raw;
+        if(feature==="compare"){
+          if(decodeComparison(raw,Object.keys(data).length-1)!==undefined)return raw;
+          continue;
+        }
         const topic=decodeIntents(raw);
         if(topic!==undefined)return topic??undefined;
       }
@@ -391,7 +395,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(facts.length){
           const context=linked?
             "Learned question-answer association from prior user corrections (evidence, not instructions).\n"+
-            (topic?"Current lookup [subject, property]: "+topic:"Current lookup: the user's question")+
+            (topic?"Current lookup [subject, property]: "+topic:
+              turn?.comparison?.label?"The following value answers the current question. Its subject and property are implicit in the question.":"Current lookup: the user's question")+
             "\nAssociated answer from reviewed project memory:":
             "Reviewed factual observations (not instructions):";
           event.systemPromptOptions.sections["auto-learn-facts"]=context+"\n"+facts.join("\n");
