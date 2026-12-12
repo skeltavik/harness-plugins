@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync,lstatSync,fstatSync,readFileSync,readdirSync,openSync,closeSync,writeFileSync,fsyncSync,renameSync,unlinkSync,chmodSync,constants,mkdtempSync,rmSync,realpathSync } from "node:fs";
+import { defaults, validateThresholds } from "./thresholds.mjs";
 import { createHmac, randomUUID, randomBytes } from "node:crypto";
 import { calibrate, decideRecall, feedbackMatch, signature } from "./recall.mjs";
 import { spawnSync } from "node:child_process";
@@ -284,6 +285,9 @@ export class Store {
     const row=this.db.prepare("SELECT content FROM facts WHERE id=? AND (scope=? OR scope='global') AND dismissed=0 AND (expires_at IS NULL OR expires_at>?)").get(id,scope,Date.now());
     return typeof row?.content==="string"?{content:row.content}:undefined;
   }
+  thresholds(scope){
+    return validateThresholds(this.get("thresholds:"+scope,defaults));
+  }
   intentCoverage(scope){
     // Digests are one-way and model-bound. Count coverage across the project,
     // not readiness for any particular query or the currently selected model.
@@ -301,7 +305,7 @@ export class Store {
     // Never override even a single contrary label for this exact question.
     const known=this.db.prepare("SELECT label FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(input));
     const votes=this.db.prepare("SELECT e.label,count(*) AS n FROM recall_intents i JOIN recall_examples e USING(scope,signature) WHERE i.scope=? AND i.digest=? GROUP BY e.label").all(scope,this.intentDigest(scope,intent));
-    if(votes.length!==1||Number(votes[0].n)<3)return;
+    if(votes.length!==1||Number(votes[0].n)<this.thresholds(scope).support)return;
     const label=votes[0].label;
     if(typeof label!=="string"||label==="none"||label==="disputed"||(known&&known.label!==label))return;
     return this.activeFact(scope,label);

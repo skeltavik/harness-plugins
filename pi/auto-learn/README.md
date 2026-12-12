@@ -1,6 +1,6 @@
 # Auto-Learn (foundation / draft)
 
-A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional and restricted to a loopback provider.
+A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional, local by default, and require separate consent for remote HTTPS.
 
 ## Install / opt in
 
@@ -34,16 +34,31 @@ In a terminal, run `/autolearn memory guardian on`. Review the model names and t
 
 - `/autolearn memory guardian status` shows the approved pair; `/autolearn memory guardian off` removes both. Run the import again to pick up later changes.
 - `/autolearn memory decision provider/model` selects a Pi classifier independently. It takes precedence over the chat judge for links to reviewed facts. It may receive the question, short prior answer, correction and matching fact. A score of at least 0.90 is required. Failure does not fall through to a different judge.
-- `/autolearn memory embedding provider/model` selects a loopback OpenAI-compatible embedding endpoint. Use `off` instead of either selector to remove that selection. Independently enabled chat features retain their own settings.
-- Import requires an explicit Guardian classifier, not `auto`. The embedding selector is used only when Guardian's similarity backend is `embeddings`. An automatic embedding selector uses the explicit Pi host embedding model. Network providers other than loopback are not supported for embeddings.
+- `/autolearn memory embedding provider/model` selects a Pi-registered provider with an OpenAI-compatible embedding endpoint. The URL comes from its configured base URL, never a built-in port or model name. Use `off` instead of either selector to remove that selection. Independently enabled chat features retain their own settings.
+- Import requires an explicit Guardian classifier, not `auto`. The embedding selector is used only when Guardian's similarity backend is `embeddings`. An automatic embedding selector uses the explicit Pi host embedding model. For a legacy unqualified model name, the configured embedding provider must be registered with Pi.
+- Loopback HTTP(S) is allowed after terminal approval. For a remote endpoint use `/autolearn memory embedding provider/model remote` or `/autolearn memory guardian on remote` and review the exact HTTPS URL in the terminal. **This sends questions and reviewed facts to that provider.** Redirects, plain remote HTTP, and changes of endpoint without new approval are rejected.
 
-With **both** helpers approved, a miss on an eligible interactive prompt can trigger direct fact search. The local service embeds the question and up to eight recent reviewed facts. At most three candidates with cosine similarity ≥0.45 go to the decision provider. Only one direct answer scoring ≥0.90 with every alternative below 0.50 is used. This is a read-only search, not evidence for a new association. It cannot replace calibrated abstentions, override known labels, or create a memory. Vectors are discarded after the request. An offline endpoint leaves existing lookup paths available. Provider calls may incur charges; enabling local embeddings does **not** make the decision provider local.
+With **both** helpers approved, a miss on an eligible interactive prompt can trigger direct fact search. The approved embedding service embeds the question and up to eight recent reviewed facts. By default, at most three candidates with cosine similarity ≥0.45 go to the decision provider. Only one direct answer scoring ≥0.90 with every alternative below 0.50 is used. This is a read-only search, not evidence for a new association. It cannot replace calibrated abstentions, override known labels, or create a memory. Vectors are discarded after the request. An offline endpoint leaves existing lookup paths available. Provider calls may incur charges; enabling local embeddings does **not** make the decision provider local.
+
+### Project thresholds
+
+Inspect with `/autolearn memory thresholds`, edit one value with e.g. `/autolearn memory thresholds answer 0.95`, and restore defaults with `/autolearn memory thresholds reset`. Lowering a cutoff may increase false matches or send more candidates to the classifier. These are conservative starting values, not calibrated probabilities across providers.
+
+| Name | Default | Meaning |
+|---|---:|---|
+| similarity | 0.45 | Minimum cosine score to shortlist, 0 to 1 |
+| answer | 0.90 | Minimum direct-answer score, above 0.5 up to 1 |
+| alternative | 0.50 | Reject a second candidate at or above this score, above 0 and below answer |
+| correction | 0.90 | Minimum classifier score to link a reviewed fact, above 0.5 up to 1 |
+| support | 3 | Distinct unanimous examples for semantic recall, integer 3 to 256 |
+
+This does not change model permissions, proposal screening, or calibration of the independent word-order lookup.
 
 ### Optional model-assisted recall
 
 With proposal mode enabled (`/autolearn on`), opt in separately for the current project and active session model:
 
-- `/autolearn memory semantic on` makes an extra request for each eligible interactive turn. An incomplete or malformed normalization may be retried once within the same 25-second budget. The judge never retries, and an explicit `null` decision ends the lookup. The model normalizes just the user text into an English subject and requested property, or abstains. When a question is subsequently labeled, a keyed digest of the pair and model is attached to its training example. No raw intent text or question is added to the store. A lookup needs three distinct matching examples with one unanimous active fact, no contrary exact label, and no existing retrieval result or calibrated abstention. The original prompt and exact same-query `recall_facts` calls share the result. There is no transcript backfill. If a verified correction for the same exact question is repeated, it can fill in a missing digest without adding a vote or changing an existing digest.
+- `/autolearn memory semantic on` makes an extra request for each eligible interactive turn. An incomplete or malformed normalization may be retried once within the same 25-second budget. The judge never retries, and an explicit `null` decision ends the lookup. The model normalizes just the user text into an English subject and requested property, or abstains. When a question is subsequently labeled, a keyed digest of the pair and model is attached to its training example. No raw intent text or question is added to the store. By default a lookup needs three distinct matching examples with one unanimous active fact, no contrary exact label, and no existing retrieval result or calibrated abstention. The original prompt and exact same-query `recall_facts` calls share the result. There is no transcript backfill. If a verified correction for the same exact question is repeated, it can fill in a missing digest without adding a vote or changing an existing digest.
 - `/autolearn memory judge on` uses a separate request to the same model for a full literal match as described above. It receives the previous question, short assistant answer, follow-up, and matching reviewed fact. Only an explicit positive decision can link that fact without a dialog. This takes precedence over suggestions and also checks session-model association attempts. It never approves new facts or skills. A failed or ambiguous judgment skips the link.
 
 Both are off by default. Replace `on` with `off` to disable each feature. Check the bound models with `/autolearn status`. Switching models does not transfer consent. Requests use the existing session provider, not the writer; no tools, skill files, or full conversation are attached. They may cost money and add latency (25-second timeout per request). The model can still misinterpret intent or lose qualifiers. Use `/autolearn memory reset` to clear the project's examples and their digests.

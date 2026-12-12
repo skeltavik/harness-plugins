@@ -232,10 +232,11 @@ test("disabling a pending judge or losing the provider leaves no training record
   assert.deepEqual(store.recallExamples(scope),[]);
 });
 
-test("generic routing units do not split an intent, but do matter for other properties", () => {
+test("normalization preserves distinctions instead of stripping domain-specific nouns", () => {
   const hint = (subject,intent) => parseIntent(JSON.stringify({subject,intent}));
-  assert.equal(hint("paper consignment","destination"),hint("paper","destination"));
-  assert.notEqual(hint("paper consignment","quantity"),hint("paper","quantity"));
+  assert.notEqual(hint("paper consignment","destination"),hint("paper","destination"));
+  assert.equal(hint("  CAFÉ  東京 ","Owner"),JSON.stringify(["café 東京","owner"]));
+  assert.notEqual(hint("C++","version"),hint("C","version"));
 });
 
 test("malformed or overbroad model output cannot supply a lookup key", () => {

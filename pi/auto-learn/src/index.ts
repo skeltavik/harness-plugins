@@ -3,7 +3,8 @@ import { Type } from "typebox";
 import { join, resolve, relative, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { intentPrompt, judgePrompt, decodeIntent } from "./interpret.mjs";
-import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers } from "./helpers.ts";
+import { configureHelpers, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers, type Thresholds } from "./helpers.ts";
+import { changeThreshold } from "./thresholds.mjs";
 import { Store, validExpiry } from "./store.mjs";
 import { hash, makePlan, skillName } from "./patch.mjs";
 import { deterministic, gate, decision, planText, provenance } from "./security.mjs";
@@ -48,7 +49,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   let tools:string[]=[],count=0,sessionId="",lastStart=0;
   let busy=false;
   type Draft = {content:string;question:string;intent?:string};
-  type Turn = {scope:string;session:string;text:string;helpers:Helpers;match?:Candidate;intent?:string;question?:string;questionIntent?:string;answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
+  type Turn = {scope:string;session:string;text:string;helpers:Helpers;limits:Thresholds;match?:Candidate;intent?:string;question?:string;questionIntent?:string;answer?:string;questionEntry?:string;draft?:Draft;confirmation?:Draft;used?:boolean;workflow?:boolean};
   let inputTurn:Turn|undefined, activeTurn:Turn|undefined;
   let turnSkills:{session:string;cwd:string;index:SkillIndex}|undefined;
   const {state,root}=config(agentDir);
@@ -60,7 +61,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   const observing=(ctx:ExtensionContext,turn:Turn)=>turn===inputTurn&&!disabled()&&mode()==="propose"&&
     turn.scope===scopeFor(ctx.cwd)&&turn.session===ctx.sessionManager.getSessionId()&&store().get("observe:"+turn.scope,true);
   const helpersCurrent=(ctx:ExtensionContext,turn:Turn)=>observing(ctx,turn)&&
-    JSON.stringify(turn.helpers)===JSON.stringify(helpers(turn.scope));
+    JSON.stringify(turn.helpers)===JSON.stringify(helpers(turn.scope))&&
+    JSON.stringify(turn.limits)===JSON.stringify(store().thresholds(turn.scope));
   const optedIn=(feature:Feature,ctx:ExtensionContext,turn:Turn)=>{
     if(feature==="judge"&&turn.helpers.decision)return helpersCurrent(ctx,turn);
     return observing(ctx,turn)&&!!ctx.model&&store().get(feature+":"+turn.scope,"")===modelSpec(ctx.model);
@@ -81,7 +83,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         },{
           signal,sessionId:turn.session,disableContinuation:true,
           maxTokens:model.reasoning?(attempt?2048:1536):512,
-          ...(model.provider==="opencode-go"?{temperature:0,...(model.reasoning?{reasoning:"low" as const}:{})}:{}),
+          ...(model.reasoning?(model.thinkingLevelMap?.low===null?{}:{reasoning:"low" as const}):{temperature:0}),
         }).result();
         if(!current())return;
         if(signal.aborted||reply.stopReason==="length")continue;
@@ -214,7 +216,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
     try{
       const text=event.text.trim(),scope=scopeFor(ctx.cwd),session=ctx.sessionManager.getSessionId();
       if(mode()==="off"||!store().get("observe:"+scope,true)||!text||text.startsWith("/")||text.length>2000||deterministic(text).status!=="clean")return;
-      inputTurn={scope,session,text,helpers:helpers(scope)};
+      inputTurn={scope,session,text,helpers:helpers(scope),limits:store().thresholds(scope)};
       if(previous?.scope!==scope||previous.session!==session)return;
       const branch=ctx.sessionManager.getBranch();
       const lastMessage=branch.findLast(entry=>entry.type==="message");
@@ -249,7 +251,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
   async function agrees(ctx:ExtensionContext,turn:Turn,fact:string){
     if(!turn.question||!turn.answer||turn.confirmation)return false;
     const state={question:turn.question,answer:turn.answer,followUp:turn.text,fact};
-    if(turn.helpers.decision)return judgeCorrection(ctx,turn.helpers.decision,state,()=>helpersCurrent(ctx,turn));
+    if(turn.helpers.decision)return judgeCorrection(ctx,turn.helpers.decision,state,()=>helpersCurrent(ctx,turn),turn.limits);
     return await interpret("judge",ctx,turn,judgePrompt,state)==="LINK";
   }
   function lookup(ctx:ExtensionContext,query:string,turn?:Turn){
@@ -340,7 +342,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
           const current=()=>turn===activeTurn&&helpersCurrent(ctx,turn);
           const s=store(),candidates=s.searchCandidates(turn.scope,prompt);
           const valid=()=>current()&&candidates.every(f=>s.activeFact(turn.scope,f.id)?.content===f.content);
-          turn.match=await searchReviewed(ctx,turn.helpers,prompt,candidates,valid);
+          turn.match=await searchReviewed(ctx,turn.helpers,prompt,candidates,valid,turn.limits);
           if(!current())return;
           result=lookup(ctx,prompt,turn);
         }
@@ -452,13 +454,25 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
         if(disabled())throw Error("Auto-Learn disabled for this session");
         const s=store(),scope=scopeFor(ctx.cwd),[cmd,...rest]=args.trim().split(/\s+/),arg=rest.join(" ");
         if(cmd==="memory"){
+          if(rest[0]==="thresholds"){
+            if(rest.length>1){
+              try{
+                const next=changeThreshold(s.thresholds(scope),rest.slice(1));
+                s.set("thresholds:"+scope,next);
+                inputTurn=activeTurn=undefined;
+              }catch{
+                safe(ctx,"Unchanged. Use memory thresholds similarity|answer|alternative|correction|support <value> or reset.","warning");return;
+              }
+            }
+            safe(ctx,"Project recall thresholds: "+JSON.stringify(s.thresholds(scope)));return;
+          }
           if(["guardian","decision","embedding"].includes(rest[0])){
             const old=helpers(scope);
             if(arg==="guardian status"){safe(ctx,helperStatus(old));return;}
             let next:Helpers|undefined;
             try{next=await configureHelpers(ctx,agentDir,old,rest);}
             catch{
-              safe(ctx,"Model selection unchanged. Use the terminal, an explicit Pi classifier and a local embedding provider. Check auto-mode.json for Guardian imports.","warning");
+              safe(ctx,"Model selection unchanged. Use a Pi classifier and a registered embedding provider. Remote HTTPS embeddings require the remote flag and terminal approval.","warning");
               return;
             }
             if(!next)return;
@@ -484,7 +498,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir()){
             const calibration=s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0});
             safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope)}));return;
           }
-          safe(ctx,"Use memory status|reset, memory guardian on|off|status, memory decision|embedding provider/model|off, or memory semantic|judge|suggest on|off.","warning");return;
+          safe(ctx,"Use memory status|reset|thresholds, memory guardian on|off|status, memory decision|embedding provider/model|off [remote], or memory semantic|judge|suggest on|off.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){inputTurn=activeTurn=undefined;if(cmd==="on")s.set("observe:"+scope,true);s.set("mode",cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Automatic writes are not enabled in this foundation; review remains mandatory.":"Mode: "+mode());return;}
         if(cmd==="model"||cmd==="classifier"){if(arg!=="off"&&!/^[^/\s]+\/\S+$/.test(arg))throw Error("Use provider/model or off");s.set(cmd+":"+scope,arg==="off"?"":arg);controller?.abort();safe(ctx,cmd+" selection saved for this project. Explicitly selected providers may receive screened learning content.");return;}

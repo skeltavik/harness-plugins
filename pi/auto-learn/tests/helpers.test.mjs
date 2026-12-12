@@ -52,7 +52,7 @@ test("Guardian import is consented, project scoped, pinned and independent of Gu
   assert.deepEqual(store.get(key,null),{decision:"",embedding:"",endpoint:""});
 });
 
-test("no guessed model or remote endpoint; resolve the explicit host embedding selector",async t=>{
+test("no implicit remote endpoint; resolve the explicit host embedding selector",async t=>{
   const {a,store,dir,file,config,approve,endpoint}=setup(t);
   approve();
   writeFileSync(file,JSON.stringify({...config,embeddingModel:"auto"}));
@@ -63,6 +63,70 @@ test("no guessed model or remote endpoint; resolve the explicit host embedding s
   assert.equal(store.get("helpers:"+a.scope,null),null);
   writeFileSync(file,JSON.stringify({...config,classifier:"auto"}));
   assert.throws(()=>guardianSelection(dir));
+});
+
+test("remote embedding requires HTTPS, a separate flag and approval pinned to the displayed endpoint",async t=>{
+  const {a,store,endpoint,approve,approvals}=setup(t,{getProviderAuth:async()=>undefined});
+  const requests=[];
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    requests.push({url,redirect:opts.redirect});
+    return new Response(null,{status:503});
+  });
+  const key="helpers:"+a.scope;
+  const query="Which group maintains the editor?";
+  store.addFact({scope:a.scope,content:"Redwood service team.",source:"review:test"});
+  const lookup=async()=>{a.input(query);await a.prepareAsync(query);};
+  await a.command("on");
+  endpoint("http://embeddings.invalid/v1");
+  await a.command("memory guardian on remote");
+  assert.equal(approvals.length,0);
+  endpoint("https://embeddings.invalid/v1");
+  await a.command("memory guardian on");
+  assert.equal(approvals.length,0);
+  await a.command("memory guardian on remote");
+  assert.match(approvals[0],/REMOTE.*https:\/\/embeddings.invalid\/v1\/embeddings/);
+  assert.equal(store.get(key,null),null);
+  approve();
+  await a.command("memory guardian on remote");
+  assert.equal(store.get(key,null).remote,true);
+  await lookup();
+  assert.deepEqual(requests,[{url:"https://embeddings.invalid/v1/embeddings",redirect:"error"}]);
+  endpoint("https://different.invalid/v1");
+  await lookup();
+  assert.equal(requests.length,1);
+  await a.command("memory embedding custom/new-model remote");
+  assert.equal(store.get(key,null).embedding,"custom/new-model");
+  await a.command("memory embedding off");
+  assert.equal(store.get(key,null).remote,undefined);
+});
+
+test("thresholds are scoped, validated, reversible, and never grant model access",async t=>{
+  const {a,b,store,host}=setup(t);
+  const defaults=store.thresholds(a.scope);
+  await a.command("memory thresholds support 4");
+  await a.command("memory thresholds answer 0.95");
+  await a.command("memory thresholds correction 0.92");
+  await a.command("memory thresholds similarity .6");
+  await a.command("memory thresholds alternative .3");
+  const expected={support:4,answer:0.95,correction:0.92,similarity:0.6,alternative:0.3};
+  for(const invalid of ["support 2","support 4.5","support 257","answer .5","alternative .95",
+    "alternative 0","correction NaN","correction 1.01","similarity -1","similarity 1 extra","__proto__ 1"]){
+    await a.command("memory thresholds "+invalid);
+    assert.deepEqual(store.thresholds(a.scope),expected);
+  }
+  assert.deepEqual(store.thresholds(b.scope),defaults);
+  assert.equal(store.get("helpers:"+a.scope,null),null);
+  const id=store.addFact({scope:a.scope,content:"Redwood service team.",source:"review:test"});
+  for(const q of ["Who maintains Atlas?", "Where does Atlas belong?", "Who is responsible for Atlas?"])
+    store.teachRecall(a.scope,id,q,"stable");
+  const probe="Which group has responsibility for Atlas now?";
+  assert.deepEqual(store.recall(a.scope,probe),[]);
+  assert.deepEqual(store.recall(a.scope,probe,"stable"),[]);
+  await a.command("memory thresholds");
+  assert.match(host.messages.at(-1),/"support":4/);
+  await a.command("memory thresholds reset");
+  assert.deepEqual(store.thresholds(a.scope),defaults);
+  assert.equal(store.lookup(a.scope,probe,"stable").linked,true);
 });
 
 test("approved decision model judges corrections without a chat judge and cannot approve new facts",async t=>{
@@ -89,10 +153,13 @@ test("approved decision model judges corrections without a chat judge and cannot
   score=0.7;
   await correct("Who should approve invoices?","Actually, the nightly service team.");
   await correct("Who handles urgent requests?","Actually, the legal department.");
+  await a.command("memory thresholds correction 0.65");
+  await correct("Who prepares quarterly reports?","Actually, the nightly service team.");
+  assert.equal(store.recallExamples(a.scope).length,2);
   await a.command("memory decision off");
   await correct("Who repairs printers?","Actually, the nightly service team.");
-  assert.equal(calls.length,2);
-  assert.equal(store.recallExamples(a.scope).length,1);
+  assert.equal(calls.length,3);
+  assert.equal(store.recallExamples(a.scope).length,2);
   assert.equal(store.listFacts(a.scope).length,1);
 });
 
