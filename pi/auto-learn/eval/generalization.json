@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "JuniperFmt.",
+    "train": [
+      "Which formatter does Kestrel use?",
+      "What is the formatter for Kestrel?",
+      "Which formatter is configured in Kestrel?"
+    ],
+    "paraphrases": [
+      "I'm editing Kestrel. What tool should I use to format the code?",
+      "Welke formatter gebruiken we voor Kestrel?"
+    ],
+    "contrasts": [
+      "Which formatter does Starling use?",
+      "Which linter does Kestrel use?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Every 17 minutes.",
+    "train": [
+      "How often is Larch backed up?",
+      "What is the backup frequency for Larch?",
+      "How frequently do backups of Larch run?"
+    ],
+    "paraphrases": [
+      "How much time passes between successive backups of Larch?",
+      "Hoe vaak maken we een back-up van Larch?"
+    ],
+    "contrasts": [
+      "How often is Alder backed up?",
+      "How long are backups of Larch retained?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Orchid Committee.",
+    "train": [
+      "Wie keurt reiskosten goed?",
+      "Wie geeft goedkeuring voor reiskosten?",
+      "Wie is de goedkeurder van reiskosten?"
+    ],
+    "paraphrases": [
+      "Van wie heb ik akkoord nodig voor mijn reiskosten?",
+      "Who approves travel expenses?"
+    ],
+    "contrasts": [
+      "Wie keurt opleidingskosten goed?",
+      "Wie betaalt reiskosten terug?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Finnish.",
+    "train": [
+      "Welke taal verkiest Noor?",
+      "Wat is de voorkeurstaal van Noor?",
+      "Wat is Noors favoriete taal?"
+    ],
+    "paraphrases": [
+      "In welke taal wil Noor het liefst communiceren?",
+      "What language does Noor prefer?"
+    ],
+    "contrasts": [
+      "Welke taal verkiest Sam?",
+      "Welke tijdzone verkiest Noor?"
+    ]
+  }
+]
