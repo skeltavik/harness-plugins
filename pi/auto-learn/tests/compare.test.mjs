@@ -4,7 +4,7 @@ import {mkdtempSync,realpathSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fixtureHost} from "../eval/fixture-host.mjs";
-import {comparisonPrompt,matchedLabel} from "../src/compare.mjs";
+import {comparisonPrompt,currentFields,matchedLabel} from "../src/compare.mjs";
 import {judgePrompt} from "../src/interpret.mjs";
 
 delete process.env.AUTOLEARN_HOME;
@@ -122,6 +122,35 @@ test("extracts may ground the value, never introduce other text or supply votes"
   assert.equal(await f.ask(),undefined);
   response={...fields,matches:[true,true,true],answer:"different value"};
   assert.equal(await f.ask(),undefined);
+});
+
+test("internal apostrophes retain the spelling of the current question, not the model",async t=>{
+  const f=await setup(t);
+  for(const q of questions)await f.train(q);
+  const fields={subject:"O’Neill’s",property:"children's gallery"};
+  const question="Who curates O’Neill’s children's gallery?";
+  const response={subject:"O'Neill's",property:"children’s gallery",matches:[true,true,true]};
+  f.opts.respond=()=>reply(JSON.stringify(response));
+  assert.deepEqual(currentFields(JSON.stringify({...response,...fields}),3,question),fields);
+  const answer=JSON.parse((await f.ask(question)).split("\n").at(-1));
+  assert.deepEqual(answer,{...fields,answer:fact});
+  assert.equal(f.calls.length,1);
+  response.matches=[true,false,true];
+  assert.equal(await f.ask(question),undefined);
+  assert.equal(f.calls.length,2);
+});
+
+test("fragment recovery refuses invented, quoted, oversized and ambiguous spans",()=>{
+  const read=(subject,current)=>currentFields(JSON.stringify({
+    subject,property:"schedule",matches:[true,true,true],
+  }),3,current);
+  for(const subject of ["'quoted'","teams'","a''b","a ’b","a' b","a".repeat(64)+"'x"]){
+    assert.equal(read(subject,"What is the schedule for "+subject+"?"),undefined);
+  }
+  assert.equal(read("D'Arcy","What is the schedule for Darcy?"),undefined);
+  assert.equal(read("O'Neil","What is the schedule for O’Neil and O’Neil?"),undefined);
+  assert.equal(read("d'arcy","What is the schedule for D’Arcy?"),undefined);
+  assert.equal(read("O'Neil","What is the schedule for O‘Neil?"),undefined);
 });
 
 test("a full-length reviewed answer survives JSON quoting without list overhead",async t=>{

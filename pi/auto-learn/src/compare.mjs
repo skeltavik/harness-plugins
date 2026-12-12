@@ -34,14 +34,29 @@ export function decodeComparison(raw,count) {
   return record===null?null:record?.matches;
 }
 
+function questionSpan(hint,current) {
+  if(typeof hint!=="string"||!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._+#'’-]{0,63}$/u.test(hint))return;
+  // Permit apostrophes inside words only, never as quotation delimiters.
+  if(/(?<![\p{L}\p{M}\p{N}])['’]|['’](?![\p{L}\p{N}])/u.test(hint))return;
+  if(current.includes(hint))return hint;
+  if(!/['’]/u.test(hint))return;
+  // Both glyphs are one code unit. Locate a unique span, then copy from
+  // the original question; don't normalize case, accents or identifiers.
+  const text=current.replaceAll("’","'");
+  const key=hint.replaceAll("’","'");
+  const at=text.indexOf(key);
+  if(at<0||at!==text.lastIndexOf(key))return;
+  return current.slice(at,at+hint.length);
+}
+
 // Supply only short, screened extracts of the current question to the answer
 // model. No free-form model rationale or prior question text crosses over.
 export function currentFields(raw,count,current) {
   const record=parseComparison(raw,count);
   if(!record||typeof current!=="string")return;
-  const {subject,property}=record;
-  if(![subject,property].every(s=>typeof s==="string"&&
-    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._+#-]{0,63}$/u.test(s)&&current.includes(s)))return;
+  const subject=questionSpan(record.subject,current);
+  const property=questionSpan(record.property,current);
+  if(!subject||!property)return;
   if(deterministic(subject+" "+property).status!=="clean")return;
   return {subject,property};
 }

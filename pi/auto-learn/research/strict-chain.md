@@ -157,7 +157,7 @@ no additional inference pass or new sample within this authorization.
 They are **all development data** for this iteration, not an unseen test.
 A perfect pass, if observed, would establish the fixed-suite score only.
 
-## Additional pass results (current)
+## Additional pass results (last live measurement)
 
 Implementation `c298ec3`, same evaluator and cases as `1b45611`. Each
 model/sample pair ran once. **190/192 exact answers (98.96%), not 100%.**
@@ -179,3 +179,24 @@ model/sample pair ran once. **190/192 exact answers (98.96%), not 100%.**
 - Those two strict commands exited 1. The ten other commands passed. The
   original 64 questions scored 63/64. Do not combine GLM's previous result
   with the latest DeepSeek result, or infer general reliability from this set.
+
+## Offline follow-up: missing question fields
+
+The grounded, exact-fallback and additional passes include 270 positive
+retrievals across 34 model/sample logs. Subject and property were present
+for 15 of 43 retrieved questions containing a straight or curly apostrophe,
+versus 200 of 227 without one. These counts include repeated probes.
+They describe **context availability**, not answer accuracy or causation.
+The traces retain votes and presence flags, not the raw model-suggested
+spans. In particular we cannot reconstruct why GLM lacked those fields on
+the sample 7 miss or whether supplying them would change its answer.
+
+An offline regression reproduced a separate, deterministic problem: the
+validator rejected even a verbatim name with an internal apostrophe.
+It now accepts internal apostrophes and, when only the glyph differs,
+can copy a unique matching span from the current question. Tests check
+unchanged spelling, ambiguous matches and the three-vote floor. Replaying
+the 544 recorded final vote arrays through the label selector reproduced
+270 hits and 274 abstentions, including both two-vote misses. That verifies
+unchanged selection only. No live calls were made for this patch. The
+190/192 score above belongs to the previous implementation, not a new run.
