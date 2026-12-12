@@ -6,7 +6,7 @@
   "scripts": { "typecheck": "tsc --noEmit", "test": "bun test" },
   "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.6.1", "typebox": "*" },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@types/bun": "1.4.5",
     "typebox": "1.4.8",
     "typescript": "7.0.2"
