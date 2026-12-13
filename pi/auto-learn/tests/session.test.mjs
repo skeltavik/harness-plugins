@@ -9,7 +9,7 @@ import autoLearn from "../src/index.ts";
 import { hash } from "../src/patch.mjs";
 import { Store } from "../src/store.mjs";
 
-test("Pi dispatches feedback from a normal follow-up through the active session model", async () => {
+test("Pi dispatches feedback from a normal follow-up through the active session model", async t => {
   const dir = mkdtempSync(join(tmpdir(), "autolearn-session-"));
   const agentDir = join(dir, "agent"), cwd = join(dir, "project"), state = join(agentDir, "autolearn");
   mkdirSync(agentDir);
@@ -29,7 +29,11 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
   try {
     await loader.reload();
     ({ session } = await createAgentSession({cwd, agentDir, model, resourceLoader:loader, sessionManager:SessionManager.inMemory(cwd)}));
-    await session.bindExtensions({});
+    const dialogs=[];
+    await session.bindExtensions({mode:"tui",uiContext:{
+      notify(){},
+      select:async(title,options)=>{dialogs.push({title,options});return options.includes("Allow comparison")?"Allow comparison":"Link fact";},
+    }});
     await session.prompt("/autolearn on");
     const scope = "repo:"+hash(cwd);
     const id = store.addFact({scope,content:"Invoices use queue seven.",source:"review:fixture"});
@@ -38,7 +42,9 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
       {type:"toolCall",id:"feedback",name:"learn_from_feedback",arguments:{action:"associate",value:id}},
       {type:"text",text:"Understood."},
     ];
+    const requests=[];
     session.agent.streamFunction = (_model, context) => {
+      requests.push(context.messages.filter(message=>message.role==="system").map(m=>m.sections));
       const block = turns.shift();
       assert.ok(block,"unexpected model turn");
       if(block.type==="toolCall"){
@@ -64,6 +70,42 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     assert.equal(result?.isError,false,JSON.stringify(result?.content??session.agent.state.messages.at(-1)?.errorMessage??"Missing feedback result"));
     assert.deepEqual(store.recallExamples(scope).map(example=>example.label),[id]);
     assert.deepEqual(turns,[]);
+    assert.deepEqual(dialogs,[]);
+
+    // The session model abstains, then acknowledges the answer without using a tool.
+    await session.prompt("/autolearn memory suggest on");
+    const route=store.addFact({scope,content:"Dispatch via Elm Grove.",source:"review:fixture"});
+    turns.push({type:"text",text:"I don't know."},{type:"text",text:"Understood."});
+    await session.prompt("How should I send the parcels?");
+    await session.prompt("Actually, dispatch via Elm Grove.");
+    assert.equal(dialogs.length,1);
+    assert.deepEqual(dialogs[0].options,["Skip","Link fact"]);
+    assert.match(dialogs[0].title,/How should I send the parcels\?/);
+    assert.match(dialogs[0].title,/Dispatch via Elm Grove\./);
+    assert.deepEqual(store.recallExamples(scope).map(example=>example.label).sort(),[id,route].sort());
+    assert.deepEqual(turns,[]);
+
+    // Check Pi's real per-turn system section patches, not only the hook fixture.
+    await session.prompt("/autolearn memory suggest off");
+    await session.prompt("/autolearn memory compare on");
+    const grant=store.comparison(scope).id;
+    assert.ok(grant);
+    const author=store.addFact({scope,content:"Nova Vale",source:"review:fixture"});
+    for(const text of ["Who wrote the manual?","Name the manual author.","Who is the author of the handbook?"])
+      store.teachRecall(scope,author,text,"",grant);
+    const replies=["[true,true,true]","[false,false,false]"];
+    t.mock.method(session.modelRuntime,"streamSimple",()=>({
+      result:async()=>({stopReason:"stop",content:[{type:"text",text:replies.shift()}]}),
+    }));
+    turns.push({type:"text",text:"Nova Vale"},{type:"text",text:"Unknown."});
+    await session.prompt("Which person wrote our handbook?");
+    const hit=requests.at(-1).findLast(s=>s?.["auto-learn-facts"]);
+    assert.match(hit?.["auto-learn-facts"],/Nova Vale/);
+    await session.prompt("Which person translated our handbook?");
+    const miss=requests.at(-1).findLast(s=>s?.["auto-learn-lookup"]);
+    assert.match(miss?.["auto-learn-lookup"],/no verified answer/);
+    assert.ok(!miss["auto-learn-facts"]);
+    assert.deepEqual(replies,[]);
   } finally {
     session?.dispose();
     store.close();

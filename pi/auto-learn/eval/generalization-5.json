@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Quartz Garden Kit.",
+    "train": [
+      "Welke bibliotheek gebruikt Kompas om grafieken te maken?",
+      "Hoe heet de grafiekbibliotheek van Kompas?",
+      "Met welke bibliotheek tekent Kompas grafieken?"
+    ],
+    "paraphrases": [
+      "Wat is de naam van de bibliotheek waarmee Kompas grafieken genereert?",
+      "Which charting library does Kompas use?"
+    ],
+    "contrasts": [
+      "Welke bibliotheek gebruikt Zeil om grafieken te maken?",
+      "Welke bibliotheek gebruikt Kompas voor vertalingen?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "tangerine-snow-peak.",
+    "train": [
+      "What is the hostname of the Garnet database server?",
+      "Which hostname does the Garnet database server use?",
+      "Name the host of the Garnet database by its hostname."
+    ],
+    "paraphrases": [
+      "Can you tell me the host name of Garnet's database server?",
+      "Wat is de hostnaam van de databaseserver van Garnet?"
+    ],
+    "contrasts": [
+      "What is the hostname of the Onyx database server?",
+      "What is the IP address of the Garnet database server?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Elin Rose Walsh.",
+    "train": [
+      "Wie beheert het ledenregister van Zilver?",
+      "Wie is de beheerder van het ledenregister van Zilver?",
+      "Wie houdt voor Zilver het ledenregister bij?"
+    ],
+    "paraphrases": [
+      "Wie is verantwoordelijk voor het beheer van Zilvers ledenregister?",
+      "Who maintains the membership register for Zilver?"
+    ],
+    "contrasts": [
+      "Wie beheert het ledenregister van Goud?",
+      "Wie beheert de agenda van Zilver?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Marble Bay Gardens.",
+    "train": [
+      "Which park is Sasha's favorite?",
+      "What is Sasha's favourite park?",
+      "Which park does Sasha like best?"
+    ],
+    "paraphrases": [
+      "Of all the parks, which one does Sasha prefer?",
+      "Wat is het lievelingspark van Sasha?"
+    ],
+    "contrasts": [
+      "What is Mika's favourite park?",
+      "Which beach is Sasha's favorite?"
+    ]
+  }
+]

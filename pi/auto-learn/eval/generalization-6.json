@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Lunar Pine Studio.",
+    "train": [
+      "What editor does the Coda team use?",
+      "Which editor is used by the Coda team?",
+      "Name the editor the Coda team uses."
+    ],
+    "paraphrases": [
+      "What is the name of the editor in use by the team called Coda?",
+      "Welke editor gebruikt het Coda-team?"
+    ],
+    "contrasts": [
+      "Which editor does the Vega team use?",
+      "Which compiler does the Coda team use?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Spring Valley One.",
+    "train": [
+      "Wat is de naam van de wachtrij voor factuurexports?",
+      "Hoe heet de wachtrij voor het exporteren van facturen?",
+      "Welke wachtrij gebruiken we voor factuurexports?"
+    ],
+    "paraphrases": [
+      "Kun je de wachtrijnaam voor de export van facturen geven?",
+      "What is the name of the queue for invoice exports?"
+    ],
+    "contrasts": [
+      "Wat is de naam van de wachtrij voor factuurimports?",
+      "Wat is de capaciteit van de wachtrij voor factuurexports?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "River Town Hall.",
+    "train": [
+      "Where is our volunteer orientation held?",
+      "What venue do we use for volunteer orientation?",
+      "What is the location of our volunteer orientation?"
+    ],
+    "paraphrases": [
+      "At which venue does the orientation for our volunteers take place?",
+      "Waar vindt onze introductie voor vrijwilligers plaats?"
+    ],
+    "contrasts": [
+      "Where is our donor reception held?",
+      "Who organizes our volunteer orientation?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Blue Lantern Quartet.",
+    "train": [
+      "Wat is de favoriete band van Fien?",
+      "Welke band is de favoriet van Fien?",
+      "Wat is Fiens lievelingsband?"
+    ],
+    "paraphrases": [
+      "Welke band staat bij Fien bovenaan de lijst van favorieten?",
+      "Which band is Fien's favourite?"
+    ],
+    "contrasts": [
+      "Wat is de favoriete band van Joris?",
+      "Wat is het favoriete album van Fien?"
+    ]
+  }
+]

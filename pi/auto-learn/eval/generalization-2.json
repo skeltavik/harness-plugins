@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "evergreen.",
+    "train": [
+      "Wat is de standaardbranch van Nimbus?",
+      "Welke branch is de default voor Nimbus?",
+      "Welke standaardbranch gebruikt Nimbus?"
+    ],
+    "paraphrases": [
+      "Hoe heet de standaardtak in de Nimbus-repository?",
+      "What is the default branch of Nimbus?"
+    ],
+    "contrasts": [
+      "Wat is de standaardbranch van Orbit?",
+      "Welke releasebranch gebruikt Nimbus?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Reykjavík.",
+    "train": [
+      "In welke regio draait Fjord?",
+      "Wat is de hostingregio van Fjord?",
+      "In welke regio is Fjord gehost?"
+    ],
+    "paraphrases": [
+      "Kun je de regio noemen waar Fjord draait?",
+      "What region is Fjord hosted in?"
+    ],
+    "contrasts": [
+      "In welke regio draait Tundra?",
+      "Wat is de hostingprovider van Fjord?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "83 days.",
+    "train": [
+      "How long do we keep receipts?",
+      "What is the retention period for receipts?",
+      "How long must receipts be retained?"
+    ],
+    "paraphrases": [
+      "For what duration should I keep my receipts on file?",
+      "Wat is de bewaartermijn voor kassabonnen?"
+    ],
+    "contrasts": [
+      "How long do we keep contracts?",
+      "Where must receipts be retained?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Vermilion.",
+    "train": [
+      "What is Lila's favorite color?",
+      "Which color does Lila like most?",
+      "Which color is Lila's favorite?"
+    ],
+    "paraphrases": [
+      "What colour does Lila prefer above all others?",
+      "Wat is de lievelingskleur van Lila?"
+    ],
+    "contrasts": [
+      "What is Milo's favorite color?",
+      "What is Lila's favorite flower?"
+    ]
+  }
+]

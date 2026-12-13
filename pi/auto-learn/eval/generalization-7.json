@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Granite Moon Suite.",
+    "train": [
+      "Welke debugger gebruikt het team van Dalia?",
+      "Wat is de naam van de debugger van het Dalia-team?",
+      "Met welke debugger werkt het team van Dalia?"
+    ],
+    "paraphrases": [
+      "Hoe heet de debugger die bij het team van Dalia in gebruik is?",
+      "Which debugger does the Dalia team use?"
+    ],
+    "contrasts": [
+      "Welke debugger gebruikt het team van Iris?",
+      "Welke teksteditor gebruikt het team van Dalia?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Copper Rain North.",
+    "train": [
+      "Which data center hosts Lyric?",
+      "What is the name of the data center where Lyric runs?",
+      "Name the datacenter hosting Lyric."
+    ],
+    "paraphrases": [
+      "In which datacentre is Lyric hosted?",
+      "In welk datacenter draait Lyric?"
+    ],
+    "contrasts": [
+      "Which data center hosts Verse?",
+      "Which operating system runs on Lyric?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Victor Leon Wu.",
+    "train": [
+      "Wie keurt de reisaanvragen van Linde goed?",
+      "Wie is de goedkeurder van de reisaanvragen van Linde?",
+      "Wie geeft toestemming voor de reisaanvragen van Linde?"
+    ],
+    "paraphrases": [
+      "Wie is verantwoordelijk voor het goedkeuren van Lindes reisaanvragen?",
+      "Who approves Linde's travel requests?"
+    ],
+    "contrasts": [
+      "Wie keurt de reisaanvragen van Marit goed?",
+      "Wie registreert de reisaanvragen van Linde?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Warm Stone Grey.",
+    "train": [
+      "What is Omar's preferred paint shade?",
+      "Which shade of paint does Omar prefer?",
+      "What paint shade does Omar like best?"
+    ],
+    "paraphrases": [
+      "Which paint shade is Omar's favourite?",
+      "Welke verftint heeft Omars voorkeur?"
+    ],
+    "contrasts": [
+      "What is Theo's preferred paint shade?",
+      "What is Omar's preferred paint brand?"
+    ]
+  }
+]
