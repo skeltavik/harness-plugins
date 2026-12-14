@@ -80,7 +80,7 @@ async function runArm(data, learning) {
     } finally {session.dispose();}
   }
   try {
-    store.set("mode","propose");
+    store.set("mode:"+scope,"propose");
     store.set("observe:"+scope,learning);
     const [target] = data.facts.map(content=>store.addFact({scope,content,source:"review:study"}));
     for (const question of [...data.questions,...data.probes]) {

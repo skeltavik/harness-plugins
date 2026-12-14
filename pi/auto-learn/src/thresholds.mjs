@@ -1,5 +1,5 @@
 // These cutoffs affect optional recall helpers, never proposal screening or
-// permission to use a model. Keep the original three-example evidence floor.
+// permission to use a model. Support remains the floor for unconfirmed examples.
 export const defaults = Object.freeze({
   similarity: 0.45,
   answer: 0.90,

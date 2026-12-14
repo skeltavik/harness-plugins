@@ -4,7 +4,7 @@ A local-first learning extension for Pi. The knowledge core does not import any 
 
 ## Install / opt in
 
-Node 24+ and Git are required. Disable any existing v2 extension before enabling this package. Install the package with `pi install ./pi/auto-learn`, or enable it through the root catalog. It starts off. Use `/autolearn on` to enable proposal mode. In each project, explicitly select `/autolearn model provider/model` and `/autolearn classifier provider/model` (the latter must be a Pi classifier). Existing profile-wide provider selections require a fresh opt-in from each project. No provider is selected automatically.
+Node 24+ and Git are required. Disable any existing v2 extension before enabling this package. Install the package with `pi install ./pi/auto-learn`, or enable it through the root catalog. Each project starts off. Use `/autolearn on` to enable proposal mode in the current project. Mode changes, including `off`, affect only this directory. Older profile-wide modes carry over only for projects with an explicit positive observation setting. Use `--no-autolearn` to disable a whole session. In each project, explicitly select `/autolearn model provider/model` and `/autolearn classifier provider/model` (the latter must be a Pi classifier). Existing profile-wide provider selections require a fresh opt-in from each project. No provider is selected automatically.
 
 The project writer receives screened transcript excerpts. Managed skill attachments are off by default. Use `/autolearn writer-skills allow <name>` to share a skill's current files with the selected writer in the current project. Relevant approved files are also sent to that project's classifier for screening. Grants bind to the project directory, writer and file contents, including references. Changed files require a new grant. Use `/autolearn writer-skills list` to inspect the selected writer's grants, and `/autolearn writer-skills revoke <name>` to clear that skill's grants for every writer in this project. A grant covers attachments added by Auto-Learn. Screened transcript excerpts may include content already discussed in the session.
 
@@ -16,9 +16,20 @@ Skill edits and new facts require review. Review shows the real unified diff and
 
 Commands: `on`, `off`, `propose`, `passive`, `model`, `classifier`, `writer-skills`, `min`, `now`, `review`, `history`, `undo`, `list`, `delete`, `facts`, `health`. The legacy `auto` command selects propose, not unattended writes. Model-issued updates and deletions require a current skill grant. Use `recall_facts` to read scoped, reviewed, unexpired facts. Behavioral proposals cannot be applied automatically. Use `--no-autolearn` to disable the session.
 
+## Evidence-driven continual learning (opt in)
+
+[Live OpenCode Go study, 14 December 2026](research/go-trial-2026-12-14.md). Independent feedback review missed three natural corrections. Manually supplied training links yielded three exact answers in a separate diagnostic. The [paired repeat and post-trial changes](research/go-trial-repeat-2026-12-14.md) document three inconclusive conflict reviews and one wrong semantic match. In the [last live run](research/go-trial-final-2026-12-14.md) two links were approved but could not start comparison. The subsequent [adaptive evidence evaluation](research/adaptive.md) used offline model fixtures. Keep acquisition experimental. The optional live benchmark is pinned to Pi 1.10.0 and requires separate authorization. Offline tests use the package's frozen development dependencies.
+
+The following commands require no changes to existing projects. Feedback and skill replay are independent. See [protocol, examples, limits and offline results](research/continual.md).
+
+1. In proposal mode, use `/autolearn feedback provider/model` for a local classifier. A remote HTTPS classifier requires `/autolearn feedback provider/model remote`. Check the endpoint, disclosure and cost before approving. New grants allow one additional assessment of conflicting scores by the same classifier using the same three fields within a shared eight-second deadline. Older grants remain single-pass until explicitly renewed. Changing the selected API or endpoint invalidates the grant. For a registered classifier without a URL, a trusted Pi extension can pass a fourth argument to `autoLearn`, a map from exact `provider/model` to `{identity, remote}`. Change the non-secret identity whenever the transport or destination changes. Remote adapters require the same explicit flag and review. Use `feedback status` or `feedback off` under the same command. While active, this replaces session feedback actions and suggestions with a separate classification and a **Skip**-first review after the turn. No session tool call is required. Existing recall and separately authorized comparison features retain their own settings.
+2. Inspect confirmed outcomes with `/autolearn experience` or `/autolearn experience <skill>`. Clear this project's ledger with `/autolearn experience reset`. Disabling feedback stops new acquisition. It does not erase labels, reviewed facts or proposals.
+3. For an existing managed skill with one to six pending compatible updates, run `/autolearn climb <skill>` and paste a synthetic JSON suite in the editor. Confirming archives all listed proposals even if nothing wins. The reader runs offline. A winning diff still requires the configured project safety classifier and `/autolearn review`. Ordinary proposals outside this experiment keep the existing manual review path.
+4. Inspect the latest project run with `/autolearn climb status`. Use `/autolearn rollback <skill>` and review the inverse diff to revert a current promotion. Managed skills remain shared across projects.
+
 ## Learning which fact to retrieve
 
-With Auto-Learn enabled, correct the assistant in normal conversation. The session model interprets the follow-up in the user's language. For example, after a wrong routing answer, “Those invoices actually go to the overflow queue” can teach which reviewed fact belongs with the original question. If the user says project memory was irrelevant, the model can teach the lookup to return no fact. A change of subject supplies no feedback.
+With independent feedback off and Auto-Learn enabled, correct the assistant in normal conversation. The session model interprets the follow-up in the user's language. For example, after a wrong routing answer, “Those invoices actually go to the overflow queue” can teach which reviewed fact belongs with the original question. If the user says project memory was irrelevant, the model can teach the lookup to return no fact. A change of subject supplies no feedback.
 
 For a new project fact the model asks the user to confirm the proposed wording in chat. The project classifier screens that wording before it is shown and again before it is saved. The plugin binds confirmation to the immediately preceding answer displaying that fact. Saving the reviewed fact and fitting an eligible training example share a database transaction. Corrections about reusable procedures can trigger the configured proposal writer and retain the existing skill review process.
 
@@ -26,7 +37,13 @@ For a new project fact the model asks the user to confirm the proposed wording i
 
 In the terminal, enable `/autolearn memory suggest on` for the current project (default off; disable with `/autolearn memory suggest off`). This requires proposal mode. After a completed follow-up where the model did not act on feedback, Auto-Learn can offer **Skip** or **Link fact**. Review the original question and the existing fact together. Linking adds a retrieval example, not a new fact or a skill. Cancel, skip and timeout leave memory unchanged. No extra model call is made.
 
-This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Unsolicited suggestions skip already labeled questions. Explicit judged corrections can still dispute an earlier association, invalidating its vote rather than overwriting it.
+This is a literal match, not a judgment of intent. Among up to eight reviewed candidates, exactly one must have at least three distinct word tokens and appear in full, in order, within the follow-up. Some quoted text and questions are filtered, but a denial or unrelated statement could still match. Only link the fact if it answers the original question. Paraphrases can be missed. Suggestions normally skip labeled questions. With fresh adaptive comparison consent, a manual review can confirm a missing link record or flag a conflicting label. Explicit judged corrections can still dispute an earlier association, invalidating its vote rather than overwriting it.
+
+### Local suggestions for rephrased questions
+
+A manual link through the feedback or suggestion dialog also authorizes keyed word cues from that question and correction. The dialog shows the follow-up. Automatic judgments, declined dialogs and imported records do not supply these cues. On a later lookup with no stronger match, a repeated subject cue and a distinct cue from near the reviewed answer can surface that fact as a search result. This requires at least three different approved questions in the project. The usual support setting can increase the minimum. No language model, embedding request or saved question text is required. Use `/autolearn memory reset` to clear the project's examples and cues.
+
+Semantic matching cannot retroactively reconstruct missing subject/property pairs. Enabling it now reports the number of earlier examples without a pair. With no tagged examples yet, a valid semantic lookup can still show a local search suggestion. An explicit abstention does not trigger this fallback. See [the paired session study and remaining misses](research/transfer.md).
 
 ### Compare earlier questions directly (optional, stores text)
 
@@ -36,7 +53,7 @@ where the reviewed facts belong:
 ```text
 /autolearn on
 /autolearn memory compare on
-/autolearn memory judge on
+/autolearn memory suggest on
 /autolearn memory status
 ```
 
@@ -45,9 +62,26 @@ Unlike digest-only semantic lookup, it stores the last 24 eligible **labeled
 questions as plaintext** in the local SQLite database. Only future feedback
 after approval is eligible. No transcript is backfilled. Use this only if
 these questions may be retained and sent together to the selected session
-provider. The optional judge is separate; omit it for manual or session-tool
-links. No embedding service, Guardian installation or writer is needed for
-comparison. This does not auto-approve new facts or skills.
+provider. The independent feedback classifier can offer **Link reviewed fact**
+instead of the manual suggestion's **Link fact**. A configured automatic
+judge takes precedence over manual suggestions. Use `/autolearn memory judge off`
+and check `/autolearn memory decision off` if you want manual suggestions.
+No embedding service, Guardian installation or writer is needed for comparison.
+
+**One explicit link can suffice.** Approve comparison before asking the
+question. Correct the answer using an existing reviewed fact, then inspect
+the original question and the fact together. Confirm only a standing answer.
+On a later local miss, the selected model can compare a new standalone
+question with this one. This includes paraphrases in another language.
+The terminal reports when a confirmed link was decisive.
+`/autolearn memory status` shows `oneConfirmedLink` for the current model
+and `comparisonSupport` for ordinary evidence.
+
+Existing comparison grants and old links stay on their original rules.
+Renewing comparison clears saved question text. A new review is required
+to qualify a relationship. Fact approval alone, tool confirmations, automatic
+judgments, imports and previous word cues cannot substitute for link review.
+See [evidence and limitations](research/adaptive.md).
 
 - In proposal mode, on a local miss, the selected model can receive the
   current message and earlier questions from this project, including unrelated
@@ -56,10 +90,14 @@ comparison. This does not auto-approve new facts or skills.
   the project, model, API and configured base URL. Eligible questions must be
   single-line, screened, at most 400 characters and fit the signature bounds.
 - One comparison request (one possible retry for malformed output within
-  25 seconds) asks which questions require the same answer. This may cost
-  money and delay an interactive turn. At least three distinct matches must
-  agree. A matching abstention, dispute or competing label vetoes the result.
-  The project support threshold applies; above 24 no comparison is possible.
+  25 seconds) tests subject, requested property and scope separately.
+  Each matching example must also pass a check for unstated assumptions.
+  A combined yes/no vote alone is insufficient. This may cost
+  money and delay an interactive turn. A single-link decision also requires
+  separate verbatim subject and property spans from the current question.
+  A matching abstention, dispute or competing label vetoes the result.
+  Other examples need at least three consistent matches. Setting a fixed
+  support above 24 disables comparisons because the window holds 24 rows.
   A model can still misclassify a question or ignore a supplied answer.
 - While selected, comparison replaces digest normalization. Existing local
   results and calibrated abstentions take precedence. An attempted comparison
@@ -89,10 +127,10 @@ separately, including the final answer and any exact fallback requested.
 
 ### Reuse Pi Guardian models
 
-In a terminal, run `/autolearn memory guardian on`. Review the model names and the embedding endpoint, then choose **Approve for project**. Run `/autolearn on` for proposal mode if needed. Guardian itself can stay disabled. Auto-Learn copies selectors only, not Guardian's rules, decisions, or history. It never writes to Guardian. The opt-in is scoped to the current directory and does not change the proposal writer or the screening classifier for new facts and skills.
+In a terminal, run `/autolearn memory guardian on`. Review the model names and the embedding endpoint, then choose **Approve for project**. Run `/autolearn on` for proposal mode if needed. Guardian itself can stay disabled. If Guardian uses a custom embedding adapter, configure the Auto-Learn model and transport independently. A trusted host extension can pass a map of provider IDs to `autoLearn(pi, agentDir, adapters)`. Each adapter supplies a stable non-secret identity, a remote flag and an `embed(model, texts, signal)` method returning ordered vectors. Change the identity when the destination or implementation changes. Approval binds the identity and locality to this project. Auto-Learn copies selectors only, not Guardian's rules, decisions, or history. It never writes to Guardian. The opt-in is scoped to the current directory and does not change the proposal writer or the screening classifier for new facts and skills.
 
 - `/autolearn memory guardian status` shows the approved pair; `/autolearn memory guardian off` removes both. Run the import again to pick up later changes.
-- `/autolearn memory decision provider/model` selects a Pi classifier independently. It takes precedence over the chat judge for links to reviewed facts. It may receive the question, short prior answer, correction and matching fact. By default a score of at least 0.90 is required. Failure does not fall through to a different judge.
+- `/autolearn memory decision provider/model` selects a Pi classifier independently. Approval binds the model, API and destination. After a change or an upgrade from an unbound decision grant, repeat this command to authorize that destination. It takes precedence over the chat judge for links to reviewed facts. It may receive the question, short prior answer, correction and matching fact. By default a score of at least 0.90 is required. Failure does not fall through to a different judge.
 - `/autolearn memory embedding provider/model` selects a Pi-registered provider with an OpenAI-compatible embedding endpoint. The URL comes from its configured base URL, never a built-in port or model name. Use `off` instead of either selector to remove that selection. Independently enabled chat features retain their own settings.
 - Import requires an explicit Guardian classifier, not `auto`. The embedding selector is used only when Guardian's similarity backend is `embeddings`. An automatic embedding selector uses the explicit Pi host embedding model. For a legacy unqualified model name, the configured embedding provider must be registered with Pi.
 - Loopback HTTP(S) is allowed after terminal approval. For a remote endpoint use `/autolearn memory embedding provider/model remote` or `/autolearn memory guardian on remote` and review the exact HTTPS URL in the terminal. **This sends questions and reviewed facts to that provider.** Redirects, plain remote HTTP, and changes of endpoint without new approval are rejected.
@@ -109,9 +147,12 @@ Inspect with `/autolearn memory thresholds`, edit one value with e.g. `/autolear
 | answer | 0.90 | Minimum direct-answer score, above 0.5 up to 1 |
 | alternative | 0.50 | Reject a second candidate at or above this score, above 0 and below answer |
 | correction | 0.90 | Minimum classifier score to link a reviewed fact, above 0.5 up to 1 |
-| support | 3 | Distinct unanimous examples for semantic recall, integer 3 to 256 |
+| support | 3 | Fixed support when explicitly set, integer 3 to 256 |
 
-This does not change model permissions, proposal screening, or calibration of the independent word-order lookup.
+Explicitly setting `support`, even to 3, disables the single-confirmation route.
+Older threshold records are treated as fixed because the originally edited
+field is unknown. A thresholds reset restores **all** defaults. It does not
+grant model access. The independent word-order model still calibrates locally. At retrieval time a fixed support setting also constrains its positive votes.
 
 ### Optional model-assisted recall
 
@@ -126,9 +167,29 @@ After each label, Auto-Learn tests three similarity thresholds on held-out examp
 
 Earlier draft examples stored without word order require fresh examples for calibration. The local database retains up to 256 keyed question signatures per project and the corresponding fact IDs or abstention labels. Pi handles conversation history as usual. A previously disabled project keeps its feedback opt-out until Auto-Learn is enabled there again. Fitting the retrieval model runs locally. Matching feedback to an existing reviewed fact uses the active session model unless an approved decision classifier takes precedence. [Research, experiments and limits](research/recall.md) · [Cross-domain live evaluation](research/generalization.md)
 
-## Migration and remaining work
+## Review a v2 export
 
-This draft intentionally does not import v2 JSON proposals/undo or existing libraries automatically. Back up the old files and disable the old extension; review and migrate deliberately. The initial local audit only tracks new operations, not the entire pre-existing library. A later PR must finish legacy history import, complete read-only corpus/contradiction detection, causal tool attribution and verification, progressive split UI, true two-phase candidate replay, approval-aware auto mode, stronger host integration and privacy review. The foundation is not a drop-in replacement for all v2 commands. Do not merge until compatibility and security tests pass.
+Disable the previous extension. Keep the original and make a separate backup. Work in the destination project and supply an absolute, physical path to a regular UTF-8 JSON file. Nothing is imported at startup.
+
+1. Run `/autolearn migrate dry-run /path/export.json`. This lists row numbers and dispositions locally without contacting models, staging content or modifying the export.
+2. Select a project safety classifier, enable proposal mode and run `/autolearn migrate review /path/export.json`. Each eligible row starts with **Skip**. **Screen and stage** sends only the selected content to the named classifier. It creates a pending proposal after a clean result and a source recheck.
+3. Use `/autolearn review` for the separate decision to apply. Inspect the complete diff or fact and its expiry. Facts stay in this project. Managed skills are shared. Applied skill changes use the existing journal and reviewed undo path.
+
+The supported interchange shape is illustrated below. The importer accepts at most 128 rows and 512,000 bytes. It has been exercised on synthetic exports only.
+
+```json
+{
+  "version": 2,
+  "facts": [{"content": "Dispatch depot: Maple", "expires_at": null}],
+  "proposals": [{"status": "pending", "proposal": {"action": "fact", "content": "Owner: Indigo"}}],
+  "skills": [{"name": "packing", "description": "Pack samples", "body": "Check the label."}],
+  "undo": [{"before": {"name": "routing", "description": "Route samples", "body": "Read the manifest."}}]
+}
+```
+
+A recorded scope must match the current project. For an unscoped export, confirm the destination in the dialog. Fact strings, pending fact proposals, skill creation proposals and complete missing-skill snapshots are supported. Existing skills, expired facts, commands, destructive updates, credential patterns and unsupported records cannot be applied through migration. Undo snapshots are reviewed as new creations. Historical operation IDs, approvals, tool access and provider settings are never restored. Repeating an import cannot restage an item already staged from the same payload, even after discard.
+
+Conflicting explicit claims such as `Depot: Maple` and `Depot is Cedar` are held for manual resolution. Use `/autolearn facts conflicts` for a read-only audit of existing active facts. Check `/autolearn facts` and correct the export copy or explicitly dismiss an obsolete fact before submitting its replacement. Contradictions within one export are held on both sides. The check covers simple assignments and a few English and Dutch predicates. Ambiguous prose, inferred contradictions and older skill libraries still need human review. The audit starts with new operations.
 
 ## Checks
 

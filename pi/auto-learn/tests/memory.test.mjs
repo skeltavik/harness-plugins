@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { realpathSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,7 +11,7 @@ import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
 
 test("the same interactive learning path works across scripts without correction keywords",async()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-scripts-"));
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-scripts-"));
   const host=fixtureHost(dir),store=host.openStore();
   const cases=JSON.parse(readFileSync(new URL("./fixtures/conversation-feedback.json",import.meta.url),"utf8"));
   try{
@@ -56,7 +56,7 @@ test("held-out retrieval beats the lexical control and withdraws after contradic
 });
 
 test("feedback requires a real follow-up to a completed answer, is scoped and counts once per turn",async()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-feedback-"));
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-feedback-"));
   const host=fixtureHost(dir),project=host.context("alpha"),other=host.context("beta"),store=host.openStore();
   const question="Which copper dispatch schedule?", feedback="Actually that belongs on the seventh queue.";
   const apply=(value,ctx=project)=>ctx.invoke("learn_from_feedback",{action:"associate",value});
@@ -85,7 +85,7 @@ test("feedback requires a real follow-up to a completed answer, is scoped and co
 });
 
 test("a new fact is screened, shown, confirmed in chat and trained against the original question",async()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-confirm-"));
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-confirm-"));
   const host=fixtureHost(dir),project=host.context("alpha"),store=host.openStore();
   const question="Which queue handles nightly exports?", correction="Those go to the overflow queue.", content="Nightly exports use the overflow queue.";
   const invoke=(action,value)=>project.invoke("learn_from_feedback",{action,value});
@@ -112,7 +112,7 @@ test("a new fact is screened, shown, confirmed in chat and trained against the o
 });
 
 test("duplicate votes, negation, expired facts and foreign labels cannot train cross-project recall", () => {
-  const dir = mkdtempSync(join(tmpdir(), "al-retention-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "al-retention-"));
   const scope = "repo:" + hash("example"), other = "repo:" + hash("elsewhere");
   let store = new Store(join(dir,"state"),join(dir,"skills"));
   const content = "Use queue seven.";

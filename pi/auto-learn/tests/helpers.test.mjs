@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fixtureHost } from "../eval/fixture-host.mjs";
-import { guardianSelection, searchReviewed } from "../src/helpers.ts";
+import { decisionBinding, guardianSelection, searchReviewed } from "../src/helpers.ts";
 import { defaults } from "../src/thresholds.mjs";
 
 function setup(t,registry={}){
@@ -33,7 +33,7 @@ test("Guardian import is consented, project scoped, pinned and independent of Gu
   approve();
   await a.command("memory guardian on");
   const saved=store.get(key,null);
-  assert.deepEqual(saved,{decision:"fixture/classifier",embedding:"local/harrier",endpoint:"http://127.0.0.1:8000/v1/embeddings"});
+  assert.deepEqual(saved,{decision:"fixture/classifier",decisionBinding:decisionBinding({provider:"fixture",id:"classifier"}),embedding:"local/harrier",endpoint:"http://127.0.0.1:8000/v1/embeddings"});
   assert.equal(store.get("mode","off"),"off");
   assert.equal(store.get("helpers:"+b.scope,null),null);
   assert.deepEqual(JSON.parse(readFileSync(file,"utf8")),config);
@@ -62,6 +62,25 @@ test("no implicit remote endpoint; resolve the explicit host embedding selector"
   assert.equal(store.get("helpers:"+a.scope,null),null);
   writeFileSync(file,JSON.stringify({...config,classifier:"auto"}));
   assert.throws(()=>guardianSelection(dir));
+});
+
+test("Guardian import keeps provider-qualified nested IDs and never guesses a transport",t=>{
+  const {dir,file,config}=setup(t);
+  writeFileSync(join(dir,"settings.json"),JSON.stringify({embeddingModel:"other/default"}));
+  const read=overrides=>{
+    writeFileSync(file,JSON.stringify({...config,...overrides}));
+    return guardianSelection(dir).embedding;
+  };
+  assert.equal(read({embeddingModel:undefined}),"");
+  assert.equal(read({embeddingModel:"auto"}),"other/default");
+  for(const embeddingModel of ["org/vector","custom/org/vector"]){
+    assert.equal(read({embeddingProvider:"custom",embeddingModel}),"custom/org/vector");
+  }
+  assert.throws(()=>read({embeddingProvider:"custom",embeddingModel:"auto"}));
+  assert.throws(()=>read({embeddingProvider:null}));
+  assert.throws(()=>read({embeddingAdapter:"native"}));
+  writeFileSync(join(dir,"settings.json"),JSON.stringify({embeddingModel:{id:"vector"}}));
+  assert.throws(()=>read({embeddingModel:"auto"}));
 });
 
 test("remote embedding requires HTTPS, a separate flag and approval pinned to the displayed endpoint",async t=>{
@@ -130,7 +149,7 @@ test("thresholds are scoped, validated, reversible, and never grant model access
 
 test("retrieval cutoffs independently control screening, selection and ambiguity",async t=>{
   const candidates=[{id:"a",content:"One answer."},{id:"b",content:"Another answer."}];
-  const selection={decision:"mock/verification",embedding:"vector/test",endpoint:"http://localhost:9001/v1/embeddings"};
+  const selection={decision:"mock/verification",decisionBinding:decisionBinding({provider:"mock",id:"verification"}),embedding:"vector/test",endpoint:"http://localhost:9001/v1/embeddings"};
   t.mock.method(globalThis,"fetch",async()=>Response.json({data:[
     {embedding:[1,0]},{embedding:[3,4]},{embedding:[3,4]},
   ]}));
@@ -269,4 +288,77 @@ test("local similarity proposes candidates; only a unique high-confidence decisi
   assert.equal(await ask(),undefined);
   assert.match(await ask("Who is the storefront owner?"),/Blue group/);
   assert.equal(judgments.length,3);
+});
+
+test("non-HTTP embedding adapter and independent decision registry respect project and identity",async t=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-adapter-"));
+  const calls=[];
+  const adapter={
+    identity:"local-index-v1",remote:false,
+    async embed(model,texts){calls.push(model);return texts.map(()=>[1,2]);},
+  };
+  const embeddings=new Map([["unknown",adapter]]);
+  const host=fixtureHost(dir,{
+    embeddings,select:(_,options)=>options[1],
+    registry:{
+      getAvailableOfType:async()=>[{id:"judge",provider:"independent"}],
+      classify:async(model)=>{calls.push(model.id);return {
+        stopReason:"stop",answers:{candidate0:{type:"bool",probability:1}},
+      };},
+    },
+  });
+  const a=host.context("alpha"),b=host.context("beta"),store=host.openStore();
+  a.start();
+  t.after(()=>{a.stop();store.close();rmSync(dir,{recursive:true,force:true});});
+  await a.command("on");
+  await a.command("memory decision independent/judge");
+  await a.command("memory embedding unknown/opaque/vector");
+  for(const scope of [a.scope,b.scope])store.addFact({scope,content:"Redwood service team.",source:"review:test"});
+  const query="Which group maintains the editor?";
+  async function lookup(p){p.input(query);return (await p.prepareAsync(query))["auto-learn-facts"];}
+  assert.match(await lookup(a),/Redwood/);
+  assert.equal(await lookup(b),undefined);
+  adapter.identity="local-index-v2";
+  assert.equal(await lookup(a),undefined);
+  embeddings.clear();
+  assert.equal(await lookup(a),undefined);
+  assert.deepEqual(calls,["opaque/vector","judge"]);
+});
+
+test("a decision grant does not follow a changed API, destination or missing capability",async t=>{
+  const model={provider:"unknown",id:"choice",api:"custom",baseUrl:"ipc://approved"};
+  let calls=0;
+  const {a,approve,store}=setup(t,{
+    getAvailableOfType:async()=>[model],
+    classify:async()=>{calls++;return {stopReason:"stop",answers:{link:{type:"bool",probability:1}}};},
+  });
+  approve();
+  await a.command("on");
+  await a.command("memory decision unknown/choice");
+  store.addFact({scope:a.scope,content:"Redwood service team.",source:"review:test"});
+  const correct=async question=>{
+    a.input(question);a.answered(question,"Unknown");
+    const reply="Actually, the Redwood service team.";
+    a.input(reply);await a.prepareAsync(reply);a.answered(reply,"Thanks");await a.settle();
+  };
+  model.baseUrl="https://elsewhere.invalid";
+  await correct("Who maintains the routing board?");
+  model.baseUrl="ipc://approved";model.api="different";
+  await correct("Who maintains the warehouse?");
+  assert.equal(calls,0);
+  await a.command("memory decision unknown/choice");
+  await correct("Who maintains the shipment schedule?");
+  assert.equal(calls,1);
+  const old=store.get("helpers:"+a.scope);
+  delete old.decisionBinding;
+  store.set("helpers:"+a.scope,old);
+  await correct("Who maintains the team list?");
+  assert.equal(calls,1);
+});
+
+test("no classifier capability leaves decision helpers inactive",async t=>{
+  const {a,approve,store}=setup(t,{classify:undefined});
+  approve();
+  await a.command("memory decision fixture/classifier");
+  assert.equal(store.get("helpers:"+a.scope,null),null);
 });

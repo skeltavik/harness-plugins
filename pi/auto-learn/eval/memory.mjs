@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,7 +7,7 @@ import { fixtureHost } from "./fixture-host.mjs";
 // Project jargon is deliberately absent from the useful fact. An unrelated reviewed
 // fact shares the jargon, so ordinary text retrieval can return a plausible distractor.
 export async function memoryTrial() {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-memory-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-memory-"));
   const host = fixtureHost(dir), project = host.context("example"), other = host.context("neighbor");
   const store = host.openStore();
   const fact = "Route the nightly export through queue seven.";
@@ -27,6 +27,7 @@ export async function memoryTrial() {
   try {
     project.start();
     await project.command("on");
+    await other.command("on");
     const id=store.addFact({ scope: project.scope, content: fact, source: "fixture:reviewed" });
     store.addFact({ scope: project.scope, content: distractor, source: "fixture:reviewed" });
     const baseline = score();

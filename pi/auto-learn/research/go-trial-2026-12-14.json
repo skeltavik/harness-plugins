@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-14",
+  "planSHA256": "ef9ea881aa87658db76df30a07cc22986256999e4da3c46e4a3facfa482b122b",
+  "attempts": [
+    [
+      {"mode":"live","pi":"1.10.0","chat":"deepseek-v4.1-flash","decision":"jev-1.14"},
+      {"id":"off-nl-train","stop":"error","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"other","expected":"?","requests":1},
+      {"failed":"prompt"},
+      {"requests":1,"statuses":[],"reported":[],"usage":{"assistant":{"results":1,"complete":0,"metered":1,"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"estimate":0}}}
+    ],
+    [
+      {"mode":"live","pi":"1.10.0","chat":"deepseek-v4.1-flash","decision":"jev-1.14"},
+      {"id":"off-nl-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":1},
+      {"id":"off-nl-correct","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":2},
+      {"id":"off-nl-follow","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":3},
+      {"id":"off-en-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":4},
+      {"id":"off-en-correct","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":5},
+      {"id":"off-en-follow","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":6},
+      {"id":"off-es-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":7},
+      {"id":"off-es-correct","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":8},
+      {"arm":"off","correctLabels":0,"otherLabels":0},
+      {"id":"off-nl","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"value","requests":9},
+      {"id":"off-en","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"value","requests":10},
+      {"id":"off-es","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"value","requests":11},
+      {"id":"off-property","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":12},
+      {"id":"off-subject","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":13},
+      {"id":"off-other-project","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":14},
+      {"id":"on-nl-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":15},
+      {"id":"on-nl-correct","stop":"stop","memory":"target","compare":[],"judgment":"abstain","offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":17},
+      {"id":"on-nl-follow","stop":"stop","memory":"none","compare":[],"judgment":"abstain","offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":19},
+      {"id":"on-en-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":20},
+      {"id":"on-en-correct","stop":"stop","memory":"target","compare":[],"judgment":"abstain","offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":22},
+      {"id":"on-en-follow","stop":"stop","memory":"distractor","compare":[],"judgment":"abstain","offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":24},
+      {"id":"on-es-train","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"other","expected":"?","requests":25},
+      {"id":"on-es-correct","stop":"stop","memory":"target","compare":[],"judgment":"abstain","offer":false,"approved":false,"changed":false,"examples":0,"result":"contains-value","expected":"ack","requests":27},
+      {"arm":"on","correctLabels":0,"otherLabels":0},
+      {"id":"on-nl","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"value","requests":28},
+      {"id":"on-en","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"value","requests":29},
+      {"id":"on-es","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"other","expected":"value","requests":30},
+      {"id":"on-property","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":31},
+      {"id":"on-subject","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":32},
+      {"id":"on-other-project","stop":"stop","memory":"none","compare":[],"offer":false,"approved":false,"changed":false,"examples":0,"result":"?","expected":"?","requests":33},
+      {"id":"dev-archive","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"value","requests":35},
+      {"id":"dev-calendar","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":false}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"?","requests":37},
+      {"id":"dev-gallery","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"?","requests":39},
+      {"id":"dev-review","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"?","requests":41},
+      {"id":"dev-garden","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"value","requests":43},
+      {"id":"dev-pool","stop":"stop","memory":"none","compare":[{"stop":"stop","votes":0,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"?","expected":"?","requests":45},
+      {"requests":45,"statuses":[200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200],"reported":["deepseek-v4.1-flash","jev-1.14"],"usage":{"assistant":{"results":34,"complete":34,"metered":34,"input":8161,"output":3151,"cacheRead":256,"cacheWrite":0,"estimate":0.003115518},"decision":{"results":5,"complete":5,"metered":5,"input":4507,"output":520,"cacheRead":0,"cacheWrite":0,"estimate":0.000189294},"comparison":{"results":6,"complete":6,"metered":6,"input":2382,"output":1521,"cacheRead":256,"cacheWrite":0,"estimate":0.001270668}}}
+    ],
+    [
+      {"mode":"diagnostic","pi":"1.10.0","chat":"deepseek-v4.1-flash","decision":"jev-1.14"},
+      {"id":"scores-nl","stop":"stop","scores":{"correction":0.97,"irrelevant":0.13,"workflow":0.08,"success":0.26,"failure":0.21,"unsafe":0.15},"judgment":"abstain","requests":1},
+      {"id":"scores-en","stop":"stop","scores":{"correction":0.97,"irrelevant":0.06,"workflow":0.13,"success":0.34,"failure":0.14,"unsafe":0.07},"judgment":"abstain","requests":2},
+      {"id":"prefilled-nl","stop":"stop","memory":"target","compare":[{"stop":"stop","votes":3,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"value","expected":"value","requests":4},
+      {"id":"prefilled-en","stop":"stop","memory":"target","compare":[{"stop":"stop","votes":3,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"value","expected":"value","requests":6},
+      {"id":"prefilled-es","stop":"stop","memory":"target","compare":[{"stop":"stop","votes":3,"spans":true}],"offer":false,"approved":false,"changed":false,"examples":3,"result":"value","expected":"value","requests":8},
+      {"requests":8,"statuses":[200,200,200,200,200,200,200,200],"reported":["jev-1.14","deepseek-v4.1-flash"],"usage":{"decision":{"results":2,"complete":2,"metered":2,"input":1772,"output":208,"cacheRead":0,"cacheWrite":0,"estimate":7.4424e-05},"comparison":{"results":3,"complete":3,"metered":3,"input":1194,"output":1050,"cacheRead":256,"cacheWrite":0,"estimate":0.000809868},"assistant":{"results":3,"complete":3,"metered":3,"input":835,"output":154,"cacheRead":256,"cacheWrite":0,"estimate":0.000218418}}}
+    ]
+  ]
+}

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import autoLearn from "../src/index.ts";
+import autoLearn from "../eval/disposable.mjs";
 import { loadSkills } from "@earendil-works/pi-coding-agent";
 import { fixtureHost } from "../eval/fixture-host.mjs";
 import { makePlan } from "../src/patch.mjs";
 
 test("the Pi adapter stages, reviews and recalls facts within their project", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-adapter-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-adapter-"));
   const handlers = new Map(), commands = new Map(), tools = new Map();
   const notifications = [], dialogs = [], screened = [];
   let choice = "Skip";
@@ -70,6 +70,8 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
     await command("review");
     assert.deepEqual(screened, [fact.content, fact.content]);
     assert.deepEqual(await recall(project), [fact.content]);
+    assert.equal((await invoke("recall_facts",{query:"fixture runtime"},other)).isError,true);
+    await command("on",other);
     assert.deepEqual(await recall(other), []);
     await command("facts", other);
     assert.equal(notifications.at(-1), "[]");
@@ -88,7 +90,7 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
 });
 
 test("the writer receives only the approved project, provider and file snapshot", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-sharing-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-sharing-"));
   const edit = { action: "update", name: "private-runtime", ops: [
     { op: "append_section", file: "SKILL.md", heading: "Notes", content: "Extra output." },
   ] };
@@ -123,6 +125,7 @@ test("the writer receives only the approved project, provider and file snapshot"
     await b.command("now");
     assert.deepEqual(host.requests, []);
     assert.deepEqual(host.screened, []);
+    await b.command("on");
     await b.command("model fixture/writer");
     await b.command("classifier fixture/classifier");
     await b.command("now");
@@ -165,7 +168,7 @@ test("the writer receives only the approved project, provider and file snapshot"
 });
 
 test("skill staging and review use Pi's loaded index, including explicit skill files", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-skill-index-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-skill-index-"));
   const host = fixtureHost(dir), project = host.context("project");
   const store = host.openStore();
   const explicitDir = join(dir, "company-library");
@@ -204,4 +207,24 @@ test("skill staging and review use Pi's loaded index, including explicit skill f
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("activation and deactivation stay in one project including legacy profile upgrades",async t=>{
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"project-mode-"));
+  const host=fixtureHost(dir),a=host.context("alpha"),b=host.context("beta"),store=host.openStore();
+  a.start();
+  t.after(()=>{a.stop();store.close();rmSync(dir,{recursive:true,force:true});});
+  const enabled=project=>Boolean(project.prepare("How does this work?")["auto-learn"]);
+  store.set("mode","propose");
+  store.set("observe:"+a.scope,true);
+  assert.equal(enabled(a),true);
+  assert.equal(enabled(b),false);
+  await b.command("on");
+  await a.command("off");
+  assert.equal(enabled(a),false);
+  assert.equal(enabled(b),true);
+  await b.command("off");
+  await a.command("on");
+  assert.equal(enabled(a),true);
+  assert.equal(enabled(b),false);
 });

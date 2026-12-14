@@ -56,7 +56,7 @@ function neighborsFor(query, index) {
   });
 }
 
-function vote(query, neighbors, threshold) {
+function vote(query, neighbors, threshold, minimum=2) {
   let winner;
   for (const omitted of [undefined, ...query.terms]) {
     let votes = 0;
@@ -70,13 +70,15 @@ function vote(query, neighbors, threshold) {
       winner = neighbor.label;
       votes++;
     }
-    if (votes < 2) return undefined;
+    // A stricter positive evidence rule must never turn a learned veto
+    // into permission to search for another answer.
+    if (votes < (winner === "none" ? 2 : minimum)) return undefined;
   }
   return winner;
 }
 
-export function decideRecall(query, examples, threshold) {
-  return query ? vote(query, neighborsFor(query,indexExamples(examples)),threshold) : undefined;
+export function decideRecall(query, examples, threshold, minimum=2) {
+  return query ? vote(query, neighborsFor(query,indexExamples(examples)),threshold,minimum) : undefined;
 }
 
 export function calibrate(examples) {

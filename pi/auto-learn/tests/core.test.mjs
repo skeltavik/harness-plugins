@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync,rmSync,writeFileSync,mkdirSync,symlinkSync } from "node:fs";
+import { realpathSync, mkdtempSync,rmSync,writeFileSync,mkdirSync,symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.mjs";
@@ -42,7 +42,7 @@ test("capture skips empty evidence and excludes unrelated files",()=>{
   ]).map(skill=>skill.name),["database"]);
 });
 test("two stores share WAL state and stale proposals cannot overwrite",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-test-"));let a,b;
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-test-"));let a,b;
   try{
     a=new Store(join(dir,"state"),join(dir,"skills"));b=new Store(join(dir,"state"),join(dir,"skills"));
     const p=makePlan(name,create,a.originals(name));a.apply(p);
@@ -56,7 +56,7 @@ test("two stores share WAL state and stale proposals cannot overwrite",()=>{
 test("journal recovers a two-file operation exactly once at each interruption point",async t=>{
   for(const phase of ["prepared","first-file-written","audit-committed"]){
     await t.test(phase,()=>{
-      const dir=mkdtempSync(join(tmpdir(),"al-recovery-"));let a;
+      const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-recovery-"));let a;
       const state=join(dir,"state"),skills=join(dir,"skills"),id="fixture-op";
       try{
         a=new Store(state,skills);
@@ -89,7 +89,7 @@ test("journal recovers a two-file operation exactly once at each interruption po
   }
 });
 test("rejects symlinked skills and scopes facts with TTL",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-facts-"));let s;
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-facts-"));let s;
   try{
     s=new Store(join(dir,"state"),join(dir,"skills"));mkdirSync(join(dir,"external"));writeFileSync(join(dir,"external","SKILL.md"),initial);symlinkSync(join(dir,"external"),join(s.root,name),"dir");
     assert.throws(()=>s.originals(name));
@@ -99,7 +99,7 @@ test("rejects symlinked skills and scopes facts with TTL",()=>{
   }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
 });
 test("a stale deletion preserves new references and invalid UTF-8 is never rewritten",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-originals-"));let s;
+  const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-originals-"));let s;
   try{
     s=new Store(join(dir,"state"),join(dir,"skills"));
     s.apply(makePlan(name,create,s.originals(name)));

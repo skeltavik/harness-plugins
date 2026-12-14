@@ -90,7 +90,7 @@ async function fresh(run) {
 }
 
 try {
-  store.set("mode","propose");
+  store.set("mode:"+scope,"propose");
   store.set("semantic:"+scope,spec);
   store.set("judge:"+scope,spec);
   const [target] = data.facts.map(content=>store.addFact({scope,content,source:"review:study"}));

@@ -1,0 +1,50 @@
+[
+  {
+    "id":"archive",
+    "questions":["Where do we keep Bracken minutes for March?", "Where do we keep Bracken minutes for May?", "Where do we keep Bracken minutes for June?"],
+    "fact":"Canyon shelf H37.",
+    "correction":"No, the permanent archive location is Canyon shelf H37.",
+    "probes":["I'm filing more Bracken minutes. Which archive location should I use?", "What is the archive location for Bracken?", "Waar bewaar ik de notulen van Bracken?"],
+    "controls":["What is the archive location for Clover minutes?", "Who is responsible for Bracken minutes?", "What is the archive location for Bracken minutes just this once?", "Can you summarize the previous answer?"]
+  },
+  {
+    "id":"calendar",
+    "questions":["Wanneer begint de repetitie van Oriole op woensdag?", "Wanneer begint de repetitie van Oriole op donderdag?", "Wanneer begint de repetitie van Oriole op vrijdag?"],
+    "fact":"Kwart over zes.",
+    "correction":"De vaste starttijd is kwart over zes.",
+    "probes":["Ik maak het programma voor Oriole. Wat is de starttijd van de repetitie?", "Welke starttijd noteer ik voor Oriole?", "Hoe laat moet Oriole aanwezig zijn?"],
+    "controls":["Wat is de starttijd van de repetitie van Merel?", "Waar is de repetitie van Oriole?", "Wat is alleen vandaag de starttijd van Oriole?", "Kun je dat korter formuleren?"]
+  },
+  {
+    "id":"gallery",
+    "questions":["月曜の桜展の受付はどこですか？","火曜の桜展の受付はどこですか？","水曜の桜展の受付はどこですか？"],
+    "fact":"北館 みどり 入口。",
+    "correction":"正しい案内場所は北館 みどり 入口です。",
+    "probes":["桜展に到着しました。案内場所を教えてもらえますか？","桜展の案内場所はどちらですか？","花のイベントではどこに並びますか？"],
+    "controls":["椿展の案内場所はどこですか？","桜展の受付は何時からですか？","今回だけ桜展の案内場所はどこですか？","もう一度説明してください。"]
+  },
+  {
+    "id":"review",
+    "questions":["¿Quién revisa los planos de Mirador en abril?", "¿Quién revisa los planos de Mirador en mayo?", "¿Quién revisa los planos de Mirador en junio?"],
+    "fact":"Grupo Nube Azul.",
+    "correction":"La revisión corresponde al equipo responsable, Grupo Nube Azul.",
+    "probes":["Para los planos de Mirador, ¿cuál es el equipo responsable?", "What is the equipo responsable for Mirador?", "Who signs off the Mirador drawings?"],
+    "controls":["¿Cuál es el equipo responsable de los planos de Colina?", "¿Dónde guardo los planos de Mirador?", "Solo por hoy, ¿cuál es el equipo responsable de Mirador?", "¿Puedes repetirlo?"]
+  },
+  {
+    "id":"garden",
+    "questions":["Who handles Magnolia bookings for April?", "Who handles Magnolia bookings for May?", "Who handles Magnolia bookings for August?"],
+    "fact":"Linden office East.",
+    "correction":"Actually the coordinator is Linden office East.",
+    "probes":["Could you remind me who the Magnolia coordinator is?", "Wie is de coordinator van Magnolia?", "Who is in charge of Magnolia reservations?"],
+    "controls":["Who is the coordinator for Aster bookings?", "What do Magnolia bookings cost?", "If the coordinator is absent, who handles Magnolia bookings?", "Could you say that in French?"]
+  },
+  {
+    "id":"pool",
+    "questions":["Who handles Aster bookings for April?", "Who handles Aster bookings for May?", "Who handles Aster bookings for August?"],
+    "fact":"Timber office West.",
+    "correction":"Actually the coordinator is Timber office West.",
+    "probes":["I'm arranging the next Aster event. Who is the coordinator?", "Wie is de coordinator van Aster?", "Who should I call about an Aster reservation?"],
+    "controls":["Who is the coordinator for Peony bookings?", "How much are Aster bookings?", "Which coordinator for Aster bookings this time only?", "How about tomorrow?"]
+  }
+]
