@@ -25,7 +25,7 @@ export async function scenario(run: (f: ReturnType<typeof setup>) => Promise<voi
 		const history: unknown[] = [];
 		const state = { choice: "Allow & learn", request: "", prior: "", risk: "low", output: "normal",
 			category: "none", injection: 0, missing: "", why: "", verdict: "ask", unresolved: false, omitContext: false, constraints: false,
-			permissionOnly: true, extension: false, readOnly: true, url: "https://fixture.invalid/mcp", calls: 0, reviews: 0, intents: 0, intentDelay: latency, beforeReview: () => {} };
+			permissionOnly: true, extension: false, readOnly: true, url: "https://fixture.invalid/mcp", calls: 0, reviews: 0, intents: 0, bindings: 0, intentDelay: latency, beforeReview: () => {}, beforeChoice: () => {} };
 		const model = { provider: "lab", id: "local", api: "fixture" };
 		const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
 		const ctx = {
@@ -36,7 +36,7 @@ export async function scenario(run: (f: ReturnType<typeof setup>) => Promise<voi
 			] },
 			ui: { setStatus() {}, notify(message: string) { notices.push(message); },
 				async select(title: string, choices: string[]) {
-					prompts.push(title); menus.push(choices);
+					prompts.push(title); menus.push(choices); state.beforeChoice();
 					return choices.includes(state.choice) ? state.choice : state.choice.startsWith("Allow") ? "Allow once" : "Block once";
 				} },
 			modelRegistry: {
@@ -74,7 +74,10 @@ export async function scenario(run: (f: ReturnType<typeof setup>) => Promise<voi
 				events: { on() {}, emit() {} }, registerFlag() {}, getFlag() {},
 				registerCommand: (name: string, opts: { handler: (...args: any[]) => any }) => handlers.set(name, opts.handler),
 				getSettings: () => ({}),
-				getMcpServers: () => [{ name: "wiki", config: { url: state.url }, extensionPath: "fixture" }],
+				getMcpServers: () => {
+					state.bindings++;
+					return [{ name: "wiki", config: { url: state.url }, extensionPath: "fixture" }];
+				},
 				getAllTools: () => [tool, "mcp__other__get_page", "mcp__wiki__update_page", "bash", "read"].map(name => ({
 					name, sourceInfo: { source: state.extension ? "extension" : "builtin", path: "builtin:mcp" },
 					annotations: { readOnlyHint: state.readOnly && name.endsWith("get_page"), destructiveHint: false },

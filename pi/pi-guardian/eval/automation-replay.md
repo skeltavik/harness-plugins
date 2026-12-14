@@ -41,3 +41,22 @@ Intent calls stayed at 12. Classifications fell from 20 to 16 and Stage 2 review
 One earlier isolated Pi 1.10.0 preflight used four [OpenCode Go](https://opencode.ai/docs/console/go/) requests. DeepSeek V4.1 Flash supplied parsed intent. Jev 1.14 supplied a low-risk Stage 1 decision that Guardian accepted without fallback. Gemini Embedding 2 responded twice for precedent backfill and query matching. Guardian stored a 3,072-dimensional vector and used the query path with a precedent present. All four responses were HTTP 200. This does not isolate a causal vector effect. No Stage 2 or Stage 3 call, real MCP data or proposed tool execution was needed. Later changes were tested offline.
 
 The replay measures policy behavior with controlled answers. It does not measure how often a provider emits a correct permission-only assessment. Dynamic account identity, complex selectors, changing task history and uncertain output remain reasons to require review. The highest-value next checks are additional independently labelled phrasings and host-supplied stable account identity. Compare these against the same negative controls before extending recognition.
+
+## Does a learned preference from another project reduce prompts?
+
+The answer in this controlled comparison is **zero additional prompts avoided by the marker**. The first implementation in `83f10d1` recognized the read kind only after deciding. Moving that bit earlier would add no information about the requested server, project, operation, targets or constraints. Those facts must be verified for every user. The revised parser extracts them from the current instruction before the model reviews. It handles the connector before or after the target and an explicit project at the start. The same check runs without a saved preference.
+
+Run `bun eval/read-scope-replay.ts` with `83f10d1` available locally. [The paired experiment](read-scope-replay.ts) learns a page read in A, starts B in a separate directory and tests ten calls. It then uses `/auto forget reads` and restarts B with A's project decision still stored. The experiment repeats on both revisions. Within each revision, it asserts identical model input strings, decisions, prompts and call counts across marker conditions. The informational recognition notice disappears when the marker is cleared.
+
+| Build | Marker from A | Questions in B | Required questions kept | Local server registry lookups |
+| --- | --- | ---: | ---: | ---: |
+| `83f10d1` | present | 9 | 5 | 29 |
+| `83f10d1` | cleared | 9 | 5 | 29 |
+| Revised | present | 5 | 5 | 20 |
+| Revised | cleared | 5 | 5 | 20 |
+
+The original word order worked in all runs. Four alternative explicit requests now pass, including “Lees de pagina Setup van project Manual via wiki.” and “In project Manual, read the page Setup on wiki.” All five controls still prompt under the scripted uncertainty. They cover an indirect request, missing server, different page, conditional wording and absent request. Additional regression cases cover both languages, short confirmations, alternative servers, quoted instructions, vetoes and missing account information.
+
+Each run used 9 simulated intent calls, 10 classifications and 10 Stage 2 reviews. The blank request had no intent call. The nine saved lookups are local calls to Pi's server registry. The same post-review binding is reused for the synchronous decision and explanation. The initial check remains separate, and a pending learned choice rechecks after the dialog. A changed binding at that point stops the call and saves nothing. No model thresholds changed. No provider, network or real MCP request was used in this experiment.
+
+These ten fixtures isolate word order and explicit scope under constant simulated answers. They provide no estimate of production prompt rates. A familiar kind cannot safely supply missing authorization or substitute for an independent assessment. The longer 21-action replay also retained its 9 required questions, 16 classifications and 16 Stage 2 reviews after this change.

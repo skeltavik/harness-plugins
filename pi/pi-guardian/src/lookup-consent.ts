@@ -4,7 +4,14 @@ import type { LearnedPrecedent } from "./memory.ts";
 import type { DecisionEvaluation, ReadKind } from "./types.ts";
 
 const identifier = String.raw`[\p{L}\p{N}][\p{L}\p{N}_-]{0,95}`;
-const selection = new RegExp(String.raw`^(?:in|on|op) ([\w-]+) (?:(?:de|the) )?(pagina['’]s|pagina|pages?|documents?|documenten|issues?|tickets?) (${identifier}(?:(?:, | en | and )${identifier}){0,15}) (?:van|in|from|of) project (${identifier})$`, "iu");
+const item = String.raw`(?:(?:de|the) )?(?<noun>pagina['’]s|pagina|pages?|documents?|documenten|issues?|tickets?) (?<list>${identifier}(?:(?:, | en | and )${identifier}){0,15})`;
+const project = String.raw`project (?<project>${identifier})`;
+const server = String.raw`(?<server>[\w-]+)`;
+const source = String.raw`(?:in|on|op|via|using) ${server}`;
+const target = String.raw`${item} (?:van|in|from|of) ${project}`;
+const connectorFirst = new RegExp(`^${source} ${target}$`, "iu");
+const connectorLast = new RegExp(`^${target} ${source}$`, "iu");
+const projectFirst = new RegExp(`^in ${project}, (?:please |graag )?(?:lees|bekijk|read|open) ${item} ${source}[.!]?$`, "iu");
 
 export interface ReadSelection {
 	server: string;
@@ -21,9 +28,12 @@ export function readSelection(request: string, proposal: string): ReadSelection 
 		? /^(?:zal|mag) ik (.+) (?:lezen|bekijken)\?$/iu.exec(proposal)?.[1] ??
 			/^(?:shall|may|should) I (?:read|open) (.+)\?$/iu.exec(proposal)?.[1]
 		: /^(?:(?:please|graag) )?(?:lees|bekijk|read|open) (.+?)[.!]?$/iu.exec(request)?.[1];
-	const match = body && selection.exec(body);
-	if (!match) return;
-	const [, server, noun, list, project] = match;
+	// Each alternative must consume the entire trusted instruction. Extract
+	// all slots from this request, never from an earlier project or a model.
+	const match = body ? connectorFirst.exec(body) ?? connectorLast.exec(body)
+		: yes ? undefined : projectFirst.exec(request);
+	if (!match?.groups) return;
+	const { server, noun, list, project } = match.groups;
 	const targets = list.split(/, | en | and /iu);
 	if (yes && targets.length !== 1) return;
 	const field = noun.toLowerCase().replace(/^pagina.*$/u, "page").replace(/^documenten$/u, "document").replace(/s$/u, "");

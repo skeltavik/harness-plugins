@@ -531,23 +531,28 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
 		const conflictsWithReference = conflictsWithTurnReference();
-		const mcpVerified = mcpLookupEligible() && stage2?.verdict === "allow" &&
+		// Share the post-review snapshot only within this synchronous decision.
+		// Refresh it again after any awaited UI choice before persisting a grant.
+		const reviewedIdentity = readIdentity();
+		const reviewedLookup = mcpLookupEligible();
+		const mcpVerified = reviewedLookup && stage2?.verdict === "allow" &&
 			stage2.recommendation === "allow" && !stage2.missingFact && !review.missingFact &&
 			review.intent === runtime.currentSessionIntent &&
 			!conflictsWithTurn && !conflictsWithReference;
 		// Current consent and stored preferences can answer only the authorization
 		// question. Require fresh risk and language reviews, including a complete
 		// answer with no missing fact, before reusing either.
-		const readContext = () => !!mcpServer && !event.parentToolCallId && runtime.userTurnActive &&
-			initialIdentity === readIdentity() && runtime.settings.enabled && generation === runtime.turnGeneration &&
+		const readContext = (identity: string | undefined, eligible: boolean) => !!mcpServer && !event.parentToolCallId && runtime.userTurnActive &&
+			initialIdentity === identity && runtime.settings.enabled && generation === runtime.turnGeneration &&
 			review.intent === runtime.currentSessionIntent && clearReadContext(review.intent, evalResult) &&
-			mcpLookupEligible() && !outputSensitivity && !review.missingFact && !timings.stage2Error && !stage3 &&
+			eligible && !outputSensitivity && !review.missingFact && !timings.stage2Error && !stage3 &&
 			stage2?.permissionOnly === true && stage2.recommendation === "ask" && review.verdict === "ask" && !!getActionDigest();
-		const preference = () => readContext() && review.intent && mcpServer
+		const preference = () => review.intent && mcpServer
 			? readPreferenceKey(getActionDigest(), initialIdentity,
 				goalText, review.intent, input, buildReasoningBlindSnapshot(ctx).trustedUserMessages) : undefined;
-		const currentConsent = !!selectedRead && readContext() && !selectionDifference(selectedRead, toolName, input);
-		const readKey = currentConsent ? undefined : preference();
+		const verifiedContext = readContext(reviewedIdentity, reviewedLookup);
+		const currentConsent = !!selectedRead && verifiedContext && !selectionDifference(selectedRead, toolName, input);
+		const readKey = !currentConsent && verifiedContext ? preference() : undefined;
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const finalBlock = getFileBlock() ?? exactBlock();
 		if (finalBlock) return refuseLearned(finalBlock.id);
@@ -578,7 +583,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		// review prompt or send an example from another project to any model.
 		const kind = finalVerdict === "allow" && selectedRead && !differentRead && !event.parentToolCallId &&
 			(currentConsent || mcpVerified) && !outputSensitivity && clearReadContext(review.intent, evalResult) &&
-			!looksLikeShortConfirmationOrReference(goalText) && piLookupIdentity(pi, currentCwd, selectedRead.server, toolName)
+			!looksLikeShortConfirmationOrReference(goalText) && reviewedIdentity && reviewedIdentity === initialIdentity
 			? routineReadKind(toolName, input, goalText) : undefined;
 		const recognized = kind && hasRoutinePreference(memoryStore, currentCwd, kind);
 		const explanation = recognized ? `Familiar ${kind} read. The current task passed local checks independently. /auto forget reads clears this preference.` : undefined;
@@ -600,7 +605,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			if (!mcpServer) return;
 			if (evalResult.fallback) return "Stage 1 could not assess this call.";
 			if (evalResult.incompleteRiskSignals?.length) return "Stage 1 returned incomplete risk signals.";
-			if (initialIdentity !== readIdentity()) return "The project or connector binding changed during review.";
+			if (initialIdentity !== reviewedIdentity) return "The project or connector binding changed during review.";
 			if (outputSensitivity) return "Stage 1 flagged output that needs protection.";
 			if (evalResult.riskCategory !== "none" || evalResult.riskLevel !== "low")
 				return `Stage 1 reported ${evalResult.riskLevel} risk${evalResult.riskCategory !== "none" ? " · " + formatCategoryLabel(evalResult.riskCategory) : ""}. Automatic read approval requires low risk and no flagged category.`;
@@ -610,7 +615,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			if (evalResult.blockPrecedentMatched) return "A similar refusal requires review. It does not establish an exact match.";
 			if (!unconfirmedMcpLookup) return;
 			if (!verifiedMcpRead()) return "Guardian could not verify a built-in read-only call within the current scope.";
-			if (!mcpLookupEligible()) return "Stage 1 checks did not establish eligibility for automatic read approval.";
+			if (!reviewedLookup) return "Stage 1 checks did not establish eligibility for automatic read approval.";
 			if (!review.intent) return "Guardian could not verify the current task.";
 			if (review.intent.unresolvedContext?.length) return "The intent model reported unresolved context.";
 			if (review.intent.explicitConstraints.length) return "The intent model reported restrictions that require review.";
@@ -714,10 +719,6 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 
 		const learnAction = (decision: "allow" | "block") => {
 			if (!canPersistChoice()) return;
-			if (readKey && preference() !== readKey) {
-				ctx.ui.notify("Read context changed. This decision applies once.", "warning");
-				return;
-			}
 			const saved = persistMemory(ctx, (latest) => upsertLearnedPrecedent(latest, {
 				kind: "action",
 				decision,
@@ -872,6 +873,12 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		const selected = await selectApproval(title, choices);
 		if (!isCurrent()) return staleReview();
 		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
+		if (readKey && (choice?.startsWith("Allow") || choice === "Block & learn") &&
+			(!readContext(readIdentity(), mcpLookupEligible()) || preference() !== readKey)) {
+			const reason = "Read context changed during confirmation. The call was stopped and no choice was saved.";
+			ctx.ui.notify(reason, "warning");
+			return scopeRefusal(reason, "read-context-changed");
+		}
 		rememberChoice(choice);
 		let scopeChoiceApproved = false;
 		if (scope && approvedBinding && choice === allowTurn && generation === runtime.turnGeneration && runtime.settings.enabled && !ctx.signal?.aborted &&

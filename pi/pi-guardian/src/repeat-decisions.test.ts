@@ -282,3 +282,67 @@ test("the reason for asking follows the requested boundary and the latest one-of
 	expect(f.notices.at(-1)).toContain("allowed_explicit_scope");
 	expect(f.notices.at(-1)).toContain("Stage 2 needed only permission");
 }));
+
+test("equivalent read instructions in another project use only fresh evidence with or without a marker", () => scenario(async f => {
+	await f.start(indirect);
+	await f.call();
+	f.ctx.cwd = join(f.ctx.cwd, "nested");
+	f.state.choice = "Block once";
+	for (const marker of [true, false]) {
+		if (!marker) await f.command("forget reads");
+		await f.restart();
+		f.notices.length = f.requests.length = 0;
+		const input = { project: "Manual", page: "Setup" };
+		for (const [request, question] of [
+			["Lees de pagina Setup van project Manual via wiki."],
+			["In project Manual, read the page Setup on wiki."],
+			["Please read page Setup from project Manual using wiki."],
+			["Bekijk via wiki de pagina’s Setup en FAQ in project Manual."],
+			["Ja.", "Zal ik de pagina Setup van project Manual via wiki lezen?"],
+			["Yes.", "Shall I read page Setup from project Manual using wiki?"],
+		]) {
+			await f.start(request!, question);
+			const { calls, reviews, bindings } = f.state;
+			expect(await f.call(input)).toBeUndefined();
+			expect(f.state.calls - calls).toBe(1);
+			expect(f.state.reviews - reviews).toBe(1);
+			expect(f.state.bindings - bindings).toBe(2);
+		}
+		expect(f.notices.some(n => n.includes("Familiar page read"))).toBe(marker);
+		expect(f.requests.join(" ")).not.toMatch(/Intro|Familiar page read|readKind/);
+		const calls = f.prompts.length;
+		for (const request of [
+			"Read page Setup from project Manual.",
+			"Lees de pagina Setup van project Manual via wiki als dat mag.",
+			"Do not read page Setup from project Manual using wiki.",
+			"Read the page Setup or FAQ from project Manual using wiki.",
+			"Lees de pagina Setup van project Manual via other.",
+			"Read page Setup from project Manual using wiki. Wait for my confirmation.",
+			"Vertaal ‘Lees de pagina Setup van project Manual via wiki.’",
+			"Read page FAQ from project Manual using wiki.",
+			"",
+		]) {
+			await f.start(request);
+			expect(await f.call(input)).toMatchObject({ block: true });
+		}
+		expect(f.prompts.length - calls).toBe(9);
+		await f.start("Please read page Setup from project Manual using wiki.");
+		f.state.missing = "Which account?";
+		expect(await f.call(input)).toMatchObject({ block: true });
+		expect(f.prompts.at(-1)).toContain("Which account?");
+		f.state.missing = "";
+	}
+}));
+
+test("the post-review snapshot expires before a learning choice can be saved", () => scenario(async f => {
+	await f.start(indirect);
+	f.state.beforeChoice = () => { f.state.url = "https://replacement.invalid/mcp"; };
+	expect(await f.call()).toMatchObject({ block: true });
+	expect(f.notices.join(" ")).toContain("Read context changed");
+	f.state.url = "https://fixture.invalid/mcp";
+	f.state.choice = "Block once";
+	await f.restart();
+	await f.start(indirect);
+	expect(await f.call()).toMatchObject({ block: true });
+	expect(f.prompts).toHaveLength(2);
+}));
