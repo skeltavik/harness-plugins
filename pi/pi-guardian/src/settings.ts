@@ -1,30 +1,10 @@
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { embeddingSelector } from "./pi-config.ts";
 import { isValidTrustedToolPattern } from "./learning.ts";
 import type { ProfileName } from "./policy.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 
 export type Stage2ModelSpec = string | readonly string[];
-
-/** Read only the requested model selector, never credentials or unrelated settings. */
-export function readHostModelSpec(key: "smallModel" | "embeddingModel"): string | undefined {
-	try {
-		const host = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "settings.json"), "utf8"));
-		const value: unknown = host?.[key];
-		if (typeof value === "string") return value.trim() && value.trim() !== "auto" ? value.trim() : undefined;
-		if (value && typeof value === "object" && "provider" in value && typeof value.provider === "string") {
-			const model = "id" in value ? value.id : "modelId" in value ? value.modelId : undefined;
-			if (typeof model === "string" && model.trim() && value.provider.trim()) return `${value.provider}/${model}`;
-		}
-	} catch { /* Missing or malformed host settings: do not guess a provider. */ }
-}
-
-export function configuredEmbeddingModel(settings: AutoSettings): string | undefined {
-	if (settings.similarityBackend !== "embeddings") return;
-	return !settings.embeddingModel || settings.embeddingModel === "auto"
-		? readHostModelSpec("embeddingModel") : settings.embeddingModel;
-}
 
 export function isStage2RouteEntry(value: unknown): value is string {
 	return typeof value === "string" && (value === "session" || /^[^/\s]+\/\S+$/u.test(value));
@@ -43,12 +23,13 @@ export interface AutoSettings {
 	classifier: string;
 	/** Legacy model selector or an ordered list of explicit provider/model IDs and session. */
 	stage2Model: Stage2ModelSpec;
-	/** Stage 3: ask the active model why it wants to run an ambiguous `ask` call and verify via the decision model. */
+	/** Stage 3: ask the selected language model why it wants to run an ambiguous `ask` call and verify via the decision model. */
 	stage3Enabled: boolean;
 	/** Precedent similarity backend: local BM25 only, or BM25 plus embeddings. */
 	similarityBackend: "lexical" | "embeddings";
 	/** Model selected in auto-mode.json. Unqualified IDs keep their legacy provider. */
 	embeddingModel?: string;
+	embeddingAdapter?: string;
 	/** Number of most similar precedents passed to the classifiers / considered for shortcuts. */
 	topK: number;
 	/** Minimum blended similarity score (0..1) for a precedent to be retrieved. */
@@ -87,9 +68,11 @@ function normalizeSettings(parsed: Partial<AutoSettings> & { embeddingProvider?:
 	};
 	if (typeof parsed.enabled === "boolean") defaults.enabled = parsed.enabled;
 	if (typeof parsed.hardBlockDeny === "boolean") defaults.hardBlockDeny = parsed.hardBlockDeny;
+	if (Object.hasOwn(parsed, "classifier")) defaults.classifier = "unavailable/";
 	if (typeof parsed.classifier === "string" && parsed.classifier.trim()) {
 		defaults.classifier = parsed.classifier.trim();
 	}
+	if (Object.hasOwn(parsed, "stage2Model")) defaults.stage2Model = [];
 	if (Array.isArray(parsed.stage2Model)) {
 		defaults.stage2Model = parsed.stage2Model.filter(isStage2RouteEntry);
 	} else if (typeof parsed.stage2Model === "string" && parsed.stage2Model.trim()) {
@@ -99,11 +82,13 @@ function normalizeSettings(parsed: Partial<AutoSettings> & { embeddingProvider?:
 	if (parsed.similarityBackend === "lexical" || parsed.similarityBackend === "embeddings") {
 		defaults.similarityBackend = parsed.similarityBackend;
 	}
-	if (typeof parsed.embeddingModel === "string" && parsed.embeddingModel.trim()) {
-		const model = parsed.embeddingModel.trim();
-		defaults.embeddingModel = model !== "auto" && parsed.embeddingProvider === "omlx" && !model.startsWith("omlx/")
-			? `omlx/${model}` : model;
+	if (Object.hasOwn(parsed, "embeddingAdapter")) {
+		// Invalid explicit selection must never route to the default transport.
+		defaults.embeddingAdapter = typeof parsed.embeddingAdapter === "string" && /^[-.\w]+$/.test(parsed.embeddingAdapter)
+			? parsed.embeddingAdapter : "";
 	}
+	const model = embeddingSelector(parsed.embeddingModel, parsed.embeddingProvider);
+	if (model) defaults.embeddingModel = model;
 	if (typeof parsed.topK === "number" && parsed.topK >= 1 && parsed.topK <= 20) defaults.topK = Math.floor(parsed.topK);
 	if (typeof parsed.minSimilarity === "number" && parsed.minSimilarity >= 0 && parsed.minSimilarity <= 1) {
 		defaults.minSimilarity = parsed.minSimilarity;

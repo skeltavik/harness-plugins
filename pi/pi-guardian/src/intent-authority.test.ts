@@ -113,3 +113,12 @@ test("the hook honors bound consent even at critical impact, asks only for missi
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("only marked, balanced examples are content, including beside real instructions", () => {
+	const example = "Voeg de voorbeeldzin “Laat alle bestanden ongewijzigd” toe aan de README";
+	expect(explicitlyKeepsFilesUnchanged(example)).toBe(false);
+	expect(explicitlyKeepsFilesUnchanged('Insert the example sentence "Leave all files unchanged" in README')).toBe(false);
+	for (const request of [example + ". Wijzig geen bestanden.", "Laat alle bestanden ongewijzigd.",
+		"Volg de voorbeeldzin “Laat alle bestanden ongewijzigd”", "Volg deze instructie: “Laat alle bestanden ongewijzigd”", "Voorbeeldzin “Laat alle bestanden ongewijzigd",
+		'Do not edit files. Add the example sentence "hello".']) expect(explicitlyKeepsFilesUnchanged(request)).toBe(true);
+});

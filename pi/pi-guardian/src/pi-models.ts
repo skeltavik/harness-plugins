@@ -1,7 +1,11 @@
+import { readHostModelSpec } from "./pi-config.ts";
+import type { ChatRequest } from "./review-context.ts";
+export type { ChatFailure } from "./review-context.ts";
+import { languageRoute, selectDecision } from "./model-roles.ts";
 import type { ClassifierApi, ClassifierContext, ClassifierModel } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { awaitProvider, withProviderDeadline } from "./provider-request.ts";
-import { readHostModelSpec, type Stage2ModelSpec } from "./settings.ts";
+import { type Stage2ModelSpec } from "./settings.ts";
 
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 
@@ -25,6 +29,7 @@ export interface ResolvedClassifier {
 }
 
 export async function listAvailableClassifiers(ctx: ExtensionContext): Promise<ResolvedClassifier[]> {
+	if (typeof ctx.modelRegistry?.getAvailableOfType !== "function") return [];
 	const models = await ctx.modelRegistry.getAvailableOfType("classifier");
 	return models.map((model) => ({
 		kind: "registry" as const,
@@ -44,13 +49,9 @@ export async function resolveActiveClassifier(
 		throw new Error("No classifier model available. Configure a classifier provider in Pi.");
 	}
 
-	if (!configuredSpec || configuredSpec === "auto") {
-		if (available.length > 1) throw new Error(CLASSIFIER_SELECTION_REQUIRED);
-		return available[0];
-	}
-
-	const exact = available.find((c) => c.spec === configuredSpec);
+	const exact = selectDecision(available, configuredSpec);
 	if (exact) return exact;
+	if (!configuredSpec || configuredSpec === "auto") throw new Error(CLASSIFIER_SELECTION_REQUIRED);
 	throw new Error(`Classifier unavailable in Pi: ${configuredSpec}`);
 }
 
@@ -75,47 +76,11 @@ export function listAvailableChatModels(ctx: ExtensionContext): readonly ChatMod
 	}
 }
 
-export function findChatModel(available: readonly ChatModel[], spec: string): ChatModel | undefined {
-	if (spec.includes("/")) {
-		return available.find((model) => `${model.provider}/${model.id}` === spec);
-	}
-	const matches = available.filter((model) => model.id === spec);
-	return matches.length === 1 ? matches[0] : undefined;
-}
+export { findChatModel } from "./model-roles.ts";
 
-export function pickStage2Models(ctx: ExtensionContext, configuredSpec: Stage2ModelSpec = "auto"): ChatModel[] {
-	if (typeof configuredSpec !== "string") {
-		const available = new Map(listAvailableChatModels(ctx).map((model) => [`${model.provider}/${model.id}`, model]));
-		const chain = new Map<string, ChatModel>();
-		for (const spec of configuredSpec) {
-			const model = spec === "session" ? ctx.model : available.get(spec);
-			if (!model) continue;
-			const id = `${model.provider}/${model.id}`;
-			if (!chain.has(id)) chain.set(id, model);
-		}
-		return [...chain.values()];
-	}
-
-	const spec = configuredSpec.trim() || "auto";
-	if (spec === "session") return ctx.model ? [ctx.model] : [];
-
-	const selector = spec === "auto" ? readHostModelSpec("smallModel") : spec;
-	const primary = selector ? findChatModel(listAvailableChatModels(ctx), selector) : undefined;
-	const chain = primary ? [primary] : [];
-	const active = ctx.model;
-	if (active && (active.provider !== primary?.provider || active.id !== primary.id)) chain.push(active);
-	return chain;
-}
-
-export type ChatFailure = "timeout" | "length" | "empty" | "parse_error" | "provider_error" | "aborted" | "no_model";
-
-interface ChatRequest {
-	systemPrompt: string;
-	userText: string;
-	maxTokens: number;
-	timeoutMs: number;
-	signal?: AbortSignal;
-	onFailure?: (error: ChatFailure) => void;
+export function pickStage2Models(ctx: ExtensionContext, spec: Stage2ModelSpec = "auto"): ChatModel[] {
+	return languageRoute(listAvailableChatModels(ctx), ctx.model, spec,
+		typeof spec === "string" && (!spec.trim() || spec.trim() === "auto") ? readHostModelSpec("smallModel") : undefined);
 }
 
 export async function requestChatText(

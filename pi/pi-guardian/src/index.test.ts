@@ -862,9 +862,9 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 		const resolve = (spec?: string) => __test.pickStage2Models(mockCtx, spec).map((m) => `${m.provider}/${m.id}`);
 		expect(resolve()).toEqual(["github-copilot/session-active-model"]);
 		expect(resolve("auto")).toEqual(resolve("session"));
-		expect(resolve("github-copilot/mai-code-2-flash")).toEqual(["github-copilot/mai-code-2-flash", "github-copilot/session-active-model"]);
-		expect(resolve("missing/mai-code-2-flash")).toEqual(resolve("session"));
-		expect(resolve("mai-code-2-flash")).toEqual(resolve("session"));
+		expect(resolve("github-copilot/mai-code-2-flash")).toEqual(["github-copilot/mai-code-2-flash"]);
+		expect(resolve("missing/mai-code-2-flash")).toEqual([]);
+		expect(resolve("mai-code-2-flash")).toEqual([]);
 		expect(__test.pickStage2Models({ modelRegistry: registry } as never, "auto")).toEqual([]);
 	});
 

@@ -394,8 +394,10 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 			const saved = JSON.parse(await Bun.file(join(agentDir, "auto-mode-memory.json")).text()) as {
 				precedents: Array<{ categoryKey?: string; count: number; decision: string }>;
 			};
-			expect(saved.precedents).toHaveLength(1);
-			expect(saved.precedents[0]).toMatchObject({ categoryKey: "edit|package.json|local_write|workspace", count: 2, decision: "allow" });
+			expect(saved.precedents).toHaveLength(2);
+			for (const entry of saved.precedents) expect(entry).toMatchObject({
+				categoryKey: "edit|package.json|local_write|workspace", count: 1, decision: "allow",
+			});
 
 			await sessionStart?.({}, ctx);
 			const classifyBefore = counters.classify;
@@ -435,7 +437,7 @@ describe("end-to-end: one-shot approvals and category learning", () => {
 				{ toolCallId: "p3", toolName: "bash", input: { command: "git push --force origin main" } },
 				later.ctx,
 			);
-			expect(later.counters.prompts).toBe(1);
+			expect(later.counters.prompts).toBe(0);
 			expect(repeated).toMatchObject({ block: true });
 		});
 	});

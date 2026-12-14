@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject } from "./review-context.ts";
 import { type ActionContext } from "./action-context.ts";
 import { isLowImpact, PROFILES, type ProfileName } from "./policy.ts";
 import { truncateText } from "./shared.ts";

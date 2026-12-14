@@ -1,8 +1,9 @@
-import type { JsonObject } from "@earendil-works/pi-ai";
-import { type ChatFailure } from "./pi-models.ts";
+import type { JsonObject } from "./review-context.ts";
+import { type ChatFailure } from "./review-context.ts";
 import { type GroundingStrength, type RiskCategory, type RiskLevel, type TaskRelation, type UserAuthorization, type Verdict } from "./policy.ts";
 
 export interface DecisionEvaluation {
+	normalOutput?: boolean;
 	taskRelation?: TaskRelation;
 	taskRelationProbability?: number;
 	outputSensitivity?: "scrub" | "withhold";
@@ -33,6 +34,7 @@ export interface DecisionEvaluation {
 }
 
 export interface Stage2Result {
+	permissionOnly?: boolean;
 	verdict: Verdict;
 	recommendation?: Verdict;
 	modelId: string;
@@ -81,7 +83,10 @@ export type HealthDelta = Partial<Record<"intent" | "stage2" | "stage3", {
 	audit?: { written?: number; failed?: number };
 };
 
+export type ReadKind = "page" | "document" | "issue" | "ticket";
+
 export interface AuditEntry {
+	projectKey?: string;
 	health?: HealthDelta;
 	taskRelation?: TaskRelation;
 	taskRelationProbability?: number;
