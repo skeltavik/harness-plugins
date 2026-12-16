@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isValidTrustedToolPattern } from "./learning.ts";
 import { inspectActionContext } from "./action-context.ts";
-import { configuredEmbeddingModel, formatStage2ModelSpec, isStage2RouteEntry, type Stage2ModelSpec } from "./settings.ts";
+import { configuredEmbeddingModel, formatStage2ModelSpec, isIntentTimeout, isStage2RouteEntry, type Stage2ModelSpec } from "./settings.ts";
 import { resolveEmbeddingBackend } from "./embeddings.ts";
 import { CLASSIFIER_SELECTION_REQUIRED, findChatModel, listAvailableChatModels, listAvailableClassifiers, pickStage2Models, resolveActiveClassifier } from "./pi-models.ts";
 import { PROFILES, RISK_SCORE_MAP, type Verdict } from "./policy.ts";
@@ -35,7 +35,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				{ value: "model", label: "model [id]", description: "Select or change the Stage 1 decision model" },
 				{ value: "stage2", label: "stage2 [id|session|route <models>]", description: "Select the Stage 2 model or an explicit fallback route" },
 				{ value: "stage3", label: "stage3 [on|off]", description: "Toggle Stage 3 model-reason + decision-model verification" },
-				{ value: "intent", label: "intent [refresh|clear]", description: "Inspect or refresh the active Session Intent Contract" },
+				{ value: "intent", label: "intent [refresh|clear|route|timeout]", description: "Inspect intent or configure its chat route and per-model timeout" },
 				{ value: "trust", label: "trust [add|remove <glob>]", description: "List or edit explicitly trusted tool globs (skip classification)" },
 				{ value: "similarity", label: "similarity [lexical|embeddings]", description: "Show or switch the precedent similarity backend" },
 				{
@@ -81,6 +81,10 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					runtime.settings.stage2Model === "auto" || runtime.settings.stage2Model === "session"
 						? `${runtime.settings.stage2Model} → ${stage2Chain}`
 						: `${formatStage2ModelSpec(runtime.settings.stage2Model)} (available: ${stage2Chain})`;
+				const intentRoute = runtime.settings.intentRoute;
+				const intentChain = intentRoute
+					? pickStage2Models(ctx, intentRoute).map(m => `${m.provider}/${m.id}`).join(" → ") || "none"
+					: `Stage 2 (${stage2Chain})`;
 				const stage3Desc = runtime.settings.stage3Enabled
 					? `ON (${PROFILES[runtime.settings.profile].allowStage3Downgrade ? "verify + allow/escalate" : "verify + inform/escalate only"})`
 					: "OFF";
@@ -97,6 +101,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					formatHealthSummary(runtime.health.counters, runtime.embeddingStatus()),
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
+					`Intent: ${intentChain} · ${runtime.settings.intentTimeoutMs}ms per model`,
 					`Stage 3 reason+verify: ${stage3Desc}`,
 					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : runtime.settings.similarityBackend === "embeddings" ? "lexical (no embedding model configured)" : "lexical"} · top_k=${runtime.settings.topK} · min_similarity=${runtime.settings.minSimilarity} · trusted tools: ${runtime.settings.trustedTools.length}`,
 					`Session intent: ${runtime.currentSessionIntent ? truncateText(runtime.currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
@@ -306,6 +311,29 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 
 			if (sub === "intent") {
 				const action = (rest[0] || "").trim().toLowerCase();
+				if (action === "route") {
+					const route = rest.slice(1);
+					const reset = route.length === 1 && route[0] === "default";
+					if (!reset && (!route.length || !route.every(isStage2RouteEntry))) {
+						ctx.ui.notify("Usage: /auto intent route default | <provider/modelId|session> [<provider/modelId|session> ...]", "warning");
+						return;
+					}
+					const intentRoute = reset ? undefined : route;
+					if (!persistSettings(ctx, { intentRoute })) return;
+					ctx.ui.notify(`Intent route: ${intentRoute ? formatStage2ModelSpec(intentRoute) : "follow Stage 2"}`, "info");
+					return;
+				}
+				if (action === "timeout") {
+					const value = rest[1];
+					const intentTimeoutMs = value === "default" ? INTENT_TIMEOUT_MS : Number(value);
+					if (rest.length !== 2 || (value !== "default" && !/^\d+$/.test(value)) || !isIntentTimeout(intentTimeoutMs)) {
+						ctx.ui.notify("Usage: /auto intent timeout <1000-30000 milliseconds|default>", "warning");
+						return;
+					}
+					if (!persistSettings(ctx, { intentTimeoutMs })) return;
+					ctx.ui.notify(`Intent timeout: ${intentTimeoutMs}ms per model`, "info");
+					return;
+				}
 				if (action === "clear") {
 					clearSessionIntent();
 					ctx.ui.notify("🛡  Cleared cached Session Intent Contract", "info");
@@ -314,7 +342,8 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				if (action === "refresh") {
 					startSessionIntentRefresh(ctx, runtime.currentUserRequest);
 				}
-				const intent = await getSessionIntentReady(INTENT_TIMEOUT_MS);
+				// Manual inspection can wait for fallback. Tool reviews keep their short wait budget.
+				const intent = await (runtime.pendingIntent?.promise ?? runtime.currentSessionIntent);
 				if (!intent) {
 					ctx.ui.notify(
 						"No Session Intent Contract extracted yet. Send a prompt or run `/auto intent refresh`.",
