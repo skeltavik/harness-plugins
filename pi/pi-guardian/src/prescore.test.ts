@@ -23,7 +23,7 @@ async function withGuardian(run: (fixture: ReturnType<typeof setup>) => Promise<
 function setup(dir: string) {
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
 	const flags = new Map<string, unknown>();
-	const host: { shellCommandPrefix?: string } = {};
+	const host: { shellCommandPrefix?: string; annotations?: { readOnlyHint: boolean } } = {};
 	const model = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
 	const calls: Record<string, unknown>[] = [];
 	const batch = [{ type: "toolCall", id: "call", name: "bash" }];
@@ -63,7 +63,7 @@ function setup(dir: string) {
 		registerFlag(name: string, opts: { default?: unknown }) { flags.set(name, opts.default); },
 		getFlag(name: string) { return flags.get(name); },
 		getSettings: () => host,
-		getAllTools: () => [{ name: "bash", sourceInfo: { source: "builtin" } }],
+		getAllTools: () => [{ name: "bash", annotations: host.annotations, sourceInfo: { source: "builtin" } }],
 		on(name: string, fn: (...args: unknown[]) => unknown) { handlers.set(name, fn); },
 		registerCommand() {},
 	} as never);
@@ -89,6 +89,16 @@ test("Pi's omitted optional timeout and property order do not repeat Stage 1", (
 	await f.call({ command: "npm test" });
 	expect(f.calls).toHaveLength(1);
 	expect(await f.audit()).toMatchObject({ prescored: true });
+}));
+
+test("changing registered annotations invalidates a prescore in the same turn", () => withGuardian(async (f) => {
+	f.host.annotations = { readOnlyHint: true };
+	await f.pre({ command: "npm test" });
+	await f.firstClassification.promise;
+	f.host.annotations = { readOnlyHint: false };
+	await f.call({ command: "npm test" });
+	expect(f.calls).toHaveLength(2);
+	expect(await f.audit()).toMatchObject({ prescored: false });
 }));
 
 test("a changed bash command does not reuse the prescore", () => withGuardian(async (f) => {

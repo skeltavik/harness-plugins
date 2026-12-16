@@ -965,6 +965,24 @@ describe("Session Intent Contract extraction & anchoring", () => {
 		]);
 	});
 
+	test("bounds tool summaries without losing older request bindings or crossing empty turns", () => {
+		const message = (role: string, content: unknown, fields = {}) => ({ type: "message", message: { role, content, ...fields } });
+		const branch = [message("user", " "), message("user", "anchor")];
+		for (let i = 0; i < 20; i++) {
+			branch.push(message("user", "request " + i));
+			branch.push(message("assistant", [{ type: "toolCall", id: String(i), name: "bash", arguments: { command: "echo " + i } }]));
+			if (i < 10) branch.push(message("toolResult", "ignored", { toolCallId: String(i), toolName: "bash", isError: false }));
+		}
+		branch.push(message("user", [{ type: "image" }]));
+		branch.push(message("toolResult", "ignored", { toolCallId: "19", toolName: "bash", isError: true }));
+		const snap = __test.buildReasoningBlindSnapshot({ sessionManager: { getBranch: () => branch } } as never);
+		expect(snap.trustedUserMessages).toEqual(["anchor", "request 15", "request 16", "request 17", "request 18", "request 19"]);
+		expect(snap.recentToolCalls.map(t => t.target)).toEqual(Array.from({ length: 8 }, (_, i) => "echo " + (12 + i)));
+		expect(snap.workflowSteps).toEqual(Array.from({ length: 6 }, (_, i) => ({
+			tool: "bash", target: "echo " + (4 + i), status: "returned", turn: "previous", user_request: "request " + (4 + i),
+		})));
+	});
+
 	test("detects short confirmation prompts and resolves preceding assistant proposal without tool results", () => {
 		expect(__test.looksLikeShortConfirmationOrReference("ja push naar pr")).toBe(true);
 		expect(__test.looksLikeShortConfirmationOrReference("yes!")).toBe(true);

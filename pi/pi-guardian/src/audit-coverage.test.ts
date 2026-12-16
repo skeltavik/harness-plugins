@@ -21,6 +21,7 @@ function instance(cwd: string) {
 	const auto = commands.get("auto")!;
 	return {
 		start: () => events.get("session_start")!({}, ctx),
+		switchSession: () => events.get("session_shutdown")!({ reason: "new" }, ctx),
 		close: () => events.get("session_shutdown")!({ reason: "quit" }, ctx),
 		auto: (cmd: string) => auto.handler(cmd, ctx),
 		commands: auto.getArgumentCompletions("").map(cmd => cmd.value),
@@ -63,6 +64,10 @@ test("one live policy; counts actual prompts and redacted fast paths across inst
 		await first.auto("log");
 		expect(first.lastNotification()).toContain("1/4 completed decisions (25.0%)");
 		expect(first.modelLookups()).toBe(startupLookups);
+		await first.switchSession();
+		await first.start();
+		await first.auto("log");
+		expect(first.lastNotification()).toContain("No tool calls evaluated yet in this session");
 		await first.close();
 		const second = instance(cwd);
 		try {

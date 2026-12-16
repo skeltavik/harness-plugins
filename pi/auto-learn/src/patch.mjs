@@ -68,7 +68,7 @@ export function makePlan(name,proposal,originals) {
       if(!op||typeof op!=="object")throw Error("Invalid operation");
       if(op.op==="update_description"){
         const raw=get("SKILL.md"), h=frontmatter(raw,name);
-        put("SKILL.md",h.replace(/^description:[^\r\n]*$/m,"description: "+JSON.stringify(description(op.description)))+raw.slice(h.length));
+        put("SKILL.md",h.replace(/^description:[^\r\n]*$/m,()=>"description: "+JSON.stringify(description(op.description)))+raw.slice(h.length));
       }else if(op.op==="replace_block"){
         const file=relativeFile(op.file),raw=get(file),h=file==="SKILL.md"?frontmatter(raw,name):"";
         put(file,h+replace(raw.slice(h.length),op.oldText,op.newText));

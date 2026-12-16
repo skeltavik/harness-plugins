@@ -6,9 +6,22 @@ import test from "node:test";
 import { memoryTrial } from "../eval/memory.mjs";
 import { fixtureHost } from "../eval/fixture-host.mjs";
 import { stressRecall } from "../eval/recall-stress.mjs";
-import { signature } from "../src/recall.mjs";
+import { decideRecall, signature } from "../src/recall.mjs";
 import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
+
+test("shared word order, multiplicity and dissent after dropping a word all matter",()=>{
+  const example=(words,label="yes")=>({order:words.split(""),terms:[...new Set(words)],label});
+  const votes=[example("abcde"),example("abcdf")];
+  const query=example("abcdg");
+  assert.equal(decideRecall(query,votes,0.5),"yes");
+  for(const other of ["abcaa","acbde","abcda"]){
+    assert.equal(decideRecall(query,[...votes,example(other,"no")],0.5),"yes");
+    assert.equal(decideRecall(example(other),[query,query],0.5),undefined);
+  }
+  // 3/7 misses at first, but 3/6 can veto after dropping an unmatched term.
+  assert.equal(decideRecall(query,[...votes,example("abcxy","no")],0.5),undefined);
+});
 
 test("the same interactive learning path works across scripts without correction keywords",async()=>{
   const dir=mkdtempSync(join(tmpdir(),"al-scripts-"));
