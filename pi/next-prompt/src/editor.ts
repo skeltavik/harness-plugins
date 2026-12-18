@@ -30,7 +30,7 @@ type CursorEditor = EditorComponent & {
 	isShowingAutocomplete(): boolean;
 };
 
-function hasCursor(editor: EditorComponent): editor is CursorEditor {
+export function supportsGhostText(editor: EditorComponent): editor is CursorEditor {
 	const value = editor as Partial<CursorEditor>;
 	return typeof value.getCursor === "function" && typeof value.isShowingAutocomplete === "function";
 }
@@ -38,9 +38,10 @@ function hasCursor(editor: EditorComponent): editor is CursorEditor {
 export function decorateEditor(editor: EditorComponent, opts: {
 	getSuggestion(): string | undefined;
 	clearSuggestion(): void;
+	onInput?(editor: EditorComponent): void;
 	dim(text: string): string;
 }): EditorComponent {
-	if (!hasCursor(editor)) return editor;
+	if (!supportsGhostText(editor)) return editor;
 	const baseRender = editor.render.bind(editor);
 	const baseInput = editor.handleInput.bind(editor);
 	let painted: string | undefined;
@@ -69,6 +70,7 @@ export function decorateEditor(editor: EditorComponent, opts: {
 		}
 		if (matchesKey(data, "escape")) opts.clearSuggestion();
 		baseInput(data); // Enter always follows the editor's normal behavior.
+		opts.onInput?.(editor);
 	};
 	return editor;
 }

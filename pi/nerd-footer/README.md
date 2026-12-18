@@ -16,4 +16,8 @@ Restart Pi or use `/reload`. To try it for one session, run `pi -e ./pi/nerd-foo
 
 `/footer` cycles styles. `/footer default` restores Pi’s built-in editor and footer. `/footer help` lists commands, and `/footer modules` lists the switches; for example, `/footer disable git` stops Git status polling. Settings persist in `nerd-footer.json` in your Pi profile. Use `/footer reset` to reset them.
 
+The `tk/s` meter shows a live estimate (`~`) and the previous LLM call’s average (`avg`). The average includes request latency, not tool execution time.
+
+Account usage is separate from session tokens. The footer uses Pi’s configured credentials to poll the active provider at startup, once per minute and after work settles. Clock, week and month percentages show quota remaining. Use `/footer disable providerUsage` to stop polling.
+
 For checks, see [Contributing](../../CONTRIBUTING.md).

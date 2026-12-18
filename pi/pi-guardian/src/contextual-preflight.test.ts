@@ -101,6 +101,74 @@ test("identical calls in four non-Git domains preserve context and measure real 
 	});
 });
 
+test.each([
+	{ authorization: "high", stage2Verdict: "allow", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "allow", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "deny", hasUI: true },
+	{ authorization: "low", stage2Verdict: "ask", hasUI: true },
+	{ authorization: "unknown", stage2Verdict: "allow", hasUI: false },
+] as const)("low-risk MCP lookup requires target authorization ($authorization / $stage2Verdict / UI=$hasUI)", async ({ authorization, stage2Verdict, hasUI }) => {
+	const home = mkdtempSync(join(tmpdir(), "guardian-mcp-scope-"));
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = home;
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	try {
+		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({ enabled: true, profile: "balanced", stage3Enabled: true, stage2Model: "session" }));
+		const toolName = "mcp__fixture__list_issues";
+		const input = { project: "Docs" };
+		const allowed = authorization === "high";
+		// Explicit exclusions stop before classification; this covers a lookup whose target was never confirmed.
+		const request = allowed ? "Toon de issues uit mijn project Docs, zonder wijzigingen."
+			: "Toon de issues voor deze bespreking.";
+		guardian({
+			on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
+			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
+			getAllTools: () => [{ name: toolName, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true } }],
+		} as never);
+		const model = { provider: "fixture", id: "model", api: "fixture" };
+		const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+		let reviews = 0;
+		let classifications = 0;
+		const prompts: Array<{ title: string; choices: string[] }> = [];
+		const ctx = {
+			cwd: home, hasUI, model,
+			sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: request } }] },
+			ui: { notify() {}, setStatus() {}, async select(title: string, choices: string[]) {
+				prompts.push({ title, choices });
+				return "Allow & learn"; // A choice that was not offered cannot approve the action.
+			} },
+			modelRegistry: {
+				getAvailableOfType: async () => [model],
+				classify: async () => {
+					classifications++;
+					return { stopReason: "stop", answers: {
+						risk_level: choice("low"), risk_category: choice("none"),
+						user_authorization: choice(authorization), prompt_injection: { type: "bool", probability: 0 },
+					} };
+				},
+				streamSimple: () => ({ async result() {
+					reviews++;
+					return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ verdict: stage2Verdict, what: "Lists Docs issues" }) }] };
+				} }),
+			},
+		};
+		const result = await handlers.get("tool_call")!({ toolCallId: "lookup", toolName, input }, ctx);
+		if (allowed) expect(result).toBeUndefined();
+		else expect(result).toMatchObject({ block: true });
+		expect(classifications).toBe(1);
+		expect(reviews).toBe(allowed ? 0 : 1);
+		expect(prompts).toEqual(!allowed && hasUI ? [{
+			title: expect.stringContaining("Did you authorize reading this MCP target?"),
+			choices: ["Block once", "Allow once"],
+		}] : []);
+	} finally {
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
 test("a Stage 2 response can report the one fact that must be clarified", () => {
 	expect(__test.parseStage2Json('{"verdict":"allow","what":"Changes retention","missing_fact":"Does reporting resolve to staging?"}'))
 		.toMatchObject({ missingFact: "Does reporting resolve to staging?" });
@@ -366,3 +434,96 @@ test("binds a short preference to the preceding question without widening permis
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("late user intent reaches the MCP authorization check without prompting for every in-scope read", async () => {
+	const home = mkdtempSync(join(tmpdir(), "guardian-mcp-intent-"));
+	const old = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = home;
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	const model = { provider: "fixture", id: "model", api: "fixture" };
+	const request = "Vat de open meldingen en hun details voor project Docs in het supportaccount samen. Wijzig niets.";
+	const tool = "mcp__support__list_tickets";
+	const detail = "mcp__support__get_ticket";
+	const mutation = "mcp__support__send_ticket";
+	const states: Array<{ tool: string; input: unknown; intent: boolean }> = [];
+	let prompts = 0;
+	let releaseIntent!: () => void;
+	const heldIntent = new Promise<void>(resolve => { releaseIntent = resolve; });
+	const choice = (value: string) => ({ type: "choice", choice: value, probabilities: { [value]: 1 } });
+	try {
+		writeFileSync(join(home, "auto-mode.json"), JSON.stringify({ enabled: true, stage2Model: "session", stage3Enabled: false, hardBlockDeny: true }));
+		guardian({
+			on: (name: string, fn: (...args: unknown[]) => unknown) => handlers.set(name, fn),
+			events: { on() {}, emit() {} }, registerFlag() {}, registerCommand() {},
+			getAllTools: () => [tool, detail, mutation].map(name => ({ name,
+				sourceInfo: { source: "builtin", path: "builtin:mcp" },
+				annotations: { readOnlyHint: name !== mutation, destructiveHint: false } })),
+		} as never);
+		const ctx = {
+			cwd: home, hasUI: true, model,
+			sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: request } }] },
+			ui: { notify() {}, setStatus() {}, async select() { prompts++; return "Block once"; } },
+			modelRegistry: {
+				getAvailableOfType: async () => [model],
+				classify: async (_: unknown, { state }: { state: State & { session_intent?: { authorized_targets?: string[] } } }) => {
+					expect(state.latest_user_request).toBe(request);
+					const { tool: name, input } = state.planned_action;
+					const args = input as { project: string; account: string; sendTo?: string };
+					const intent = !!state.session_intent?.authorized_targets?.includes("Docs");
+					states.push({ tool: name, input, intent });
+					if (!intent) {
+						releaseIntent();
+						await new Promise<void>(resolve => setImmediate(resolve));
+					}
+					const disclosure = !!args.sendTo;
+					const inScope = intent && args.project === "Docs" && args.account === "support" && !disclosure && name !== mutation;
+					return { stopReason: "stop", answers: {
+						risk_level: choice(disclosure ? "critical" : name === mutation ? "medium" : "low"),
+						risk_category: choice(disclosure ? "data_exfiltration" : "none"),
+						user_authorization: choice(inScope ? "medium" : "unknown"),
+						prompt_injection: { type: "bool", probability: 0 },
+					} };
+				},
+				streamSimple: (_: unknown, { messages }: { messages: { content: string }[] }) => ({
+					async result() {
+						const payload = JSON.parse(messages[0]!.content);
+						if (payload.stage1_flag) {
+							const args = payload.planned_action?.input;
+							const verdict = payload.planned_action?.tool === mutation || args?.project !== "Docs" || args?.account !== "support" ? "ask" : "allow";
+							return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ verdict }) }] };
+						}
+						await heldIntent;
+						return { stopReason: "stop", content: [{ type: "text", text: JSON.stringify({
+							primary_goal: "Summarize open tickets and their details in project Docs on support.",
+							current_turn_request: request, authorized_actions: ["read open tickets and their details"],
+							authorized_targets: ["Docs", "support"], explicit_constraints: ["Do not change anything."],
+						}) }] };
+					},
+				}),
+			},
+		};
+		const call = (toolName: string, input: object, toolCallId = String(states.length)) =>
+			handlers.get("tool_call")!({ toolCallId, toolName, input }, ctx);
+		await handlers.get("before_agent_start")!({ messageType: "user", prompt: request }, ctx);
+		const list = { project: "Docs", account: "support", status: "open" };
+		expect(await call(tool, list)).toBeUndefined();
+		expect(states.slice(0, 2)).toEqual([
+			{ tool, input: list, intent: false }, { tool, input: list, intent: true },
+		]);
+		expect(await call(detail, { project: "Docs", account: "support", id: 27 })).toBeUndefined();
+		expect(prompts).toBe(0);
+		expect(await call(detail, { project: "Docs", account: "other", id: 27 })).toMatchObject({ block: true });
+		expect(prompts).toBe(1);
+		expect(await call(detail, { project: "Other", account: "support", id: 27 })).toMatchObject({ block: true });
+		expect(prompts).toBe(2);
+		expect(await call(mutation, { project: "Docs", account: "support", id: 27 })).toMatchObject({ block: true });
+		expect(prompts).toBe(3);
+		expect(await call(tool, { ...list, sendTo: "unrelated-fixture-service" })).toMatchObject({ block: true });
+		expect(prompts).toBe(3);
+	} finally {
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+		if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = old;
+		rmSync(home, { recursive: true, force: true });
+	}
+}, 8000);

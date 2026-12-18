@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Cobalt Syntax Studio.",
+    "train": [
+      "Welke formatter gebruiken we voor Helix?",
+      "Hoe heet de codeformatter van Helix?",
+      "Met welke tool formatteren we Helix-code?"
+    ],
+    "paraphrases": [
+      "Wat gebruiken we om de broncode van Helix op te maken?",
+      "Which code formatter do we use for Helix?"
+    ],
+    "contrasts": [
+      "Welke formatter gebruiken we voor Matrix?",
+      "Welke linter gebruiken we voor Helix?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Ivory Comet Vault.",
+    "train": [
+      "Which bucket holds Cedar backups?",
+      "Where are Cedar backups stored, by bucket name?",
+      "Name the backup bucket for Cedar."
+    ],
+    "paraphrases": [
+      "What is the name of the bucket we back Cedar up to?",
+      "In welke bucket staan de back-ups van Cedar?"
+    ],
+    "contrasts": [
+      "Which bucket holds Birch backups?",
+      "Which bucket holds Cedar logs?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Ravi James Arden.",
+    "train": [
+      "Wie ondertekent de huurcontracten voor Koraal?",
+      "Wie is de ondertekenaar van de huurovereenkomsten van Koraal?",
+      "Wie zet namens Koraal een handtekening onder huurcontracten?"
+    ],
+    "paraphrases": [
+      "Wie tekent voor Koraal de huurovereenkomsten?",
+      "Who signs rental contracts on behalf of Koraal?"
+    ],
+    "contrasts": [
+      "Wie ondertekent de huurcontracten voor Parel?",
+      "Wie archiveert de huurcontracten voor Koraal?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Midnight Blossom Reserve.",
+    "train": [
+      "Which tea does Robin prefer?",
+      "What is Robin's favourite tea?",
+      "Which tea does Robin like best?"
+    ],
+    "paraphrases": [
+      "Of all teas, which one is Robin's first choice?",
+      "Welke thee drinkt Robin het liefst?"
+    ],
+    "contrasts": [
+      "Which tea does Rowan prefer?",
+      "What is Robin's favourite coffee?"
+    ]
+  }
+]

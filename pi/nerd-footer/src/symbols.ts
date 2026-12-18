@@ -12,8 +12,14 @@ export const SYMBOLS = {
 	mcp: "\uf1e6", //  fa-plug (MCP servers)
 	cache: "\uf0e7", //  fa-bolt (cache hit rate)
 	context: "\ue70f", //  context gauge
+	quota: "\uf0e4", //  fa-tachometer
+	quotaHour: "\uf017", //  fa-clock_o
+	quotaDay: "\uf073", //  fa-calendar
+	quotaWeek: "\u{f0a33}", // 󰨳 md-calendar_week
+	quotaMonth: "\u{f0e17}", // 󰸗 md-calendar_month
 	session: "\uf02b", //  fa-tag
 	shield: "\uf132", //  fa-shield (auto-mode guardian)
+	goal: "\uf024", //  fa-flag
 
 	// Model / vendor icons
 	claude: "\uec82", //  cod-claude

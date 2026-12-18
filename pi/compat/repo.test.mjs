@@ -12,7 +12,7 @@ test("lists the same Pi package paths as the CI entry point", () => {
 	const ci = execFileSync(process.execPath, ["pi/compat/plugin-dirs.mjs"], { encoding: "utf8" }).trim().split("\n");
 	const pi = run("list", "pi").trim().split("\n").map(line => line.split("\t")[0]);
 	assert.deepEqual(pi, ci);
-	assert.equal(pi.length, 4);
+	assert.equal(pi.length, 5);
 });
 
 test("distinguishes a runnable DSH package from an inventory-only OMP plugin", () => {
@@ -21,9 +21,9 @@ test("distinguishes a runnable DSH package from an inventory-only OMP plugin", (
 	assert.match(run("check", "omp"), /inventory only/);
 });
 
-test("lists all six packages and validates their entries", () => {
-	assert.equal(run("list").trim().split("\n").length, 6);
-	assert.match(run("verify"), /Verified 6 plugin packages/);
+test("lists all seven packages and validates their entries", () => {
+	assert.equal(run("list").trim().split("\n").length, 7);
+	assert.match(run("verify"), /Verified 7 plugin packages/);
 });
 
 test("keeps Pi host SDKs as peers, not bundled or runtime-installed SDKs", () => {

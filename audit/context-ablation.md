@@ -1,5 +1,7 @@
 # Repository context audit
 
+Historical proposal, not a description of the current checkout. Integration retained the DSH guidelines, Nerd Footer changelog and current Guardian reference and diagram. The measurements below apply only to the original experiment.
+
 Scope: repository-owned contributor/context files and documentation at `9a24c86`, plus the already modified Guardian README in the working tree. Byte counts are raw file bytes. There was **no root `AGENTS.md`**, no repo skill (`SKILL.md` or skill directory), no Cursor rule, and no separate Markdown spec. The one architecture document was an SVG with text. Home-directory profiles, dependency docs, and runtime model prompts in source are not repository instruction files; they were not pruned. The DSH MIT license (1,078 B) and icon (413 B, no prose) are distribution artifacts, not instructions.
 
 ## Claim inventory and disposition

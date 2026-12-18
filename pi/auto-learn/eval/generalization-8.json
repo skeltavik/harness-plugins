@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Wild Fern Reports.",
+    "train": [
+      "Which documentation generator does Atlas use?",
+      "What is the name of the tool that generates the documentation for Atlas?",
+      "What is the documentation generator for Atlas called?"
+    ],
+    "paraphrases": [
+      "What do we use to generate the Atlas docs?",
+      "Welke documentatiegenerator gebruiken we voor Atlas?"
+    ],
+    "contrasts": [
+      "Which documentation generator does Nova use?",
+      "Which dependency manager does Atlas use?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "velvet-orange-mirror.",
+    "train": [
+      "Welke bucket gebruiken we voor de logs van Delta?",
+      "Wat is de naam van de logbucket van Delta?",
+      "In welke bucket bewaren we de logbestanden van Delta?"
+    ],
+    "paraphrases": [
+      "Hoe heet de bucket waarin de logs van Delta worden opgeslagen?",
+      "What is the name of the bucket for Delta's logs?"
+    ],
+    "contrasts": [
+      "Welke bucket gebruiken we voor de logs van Sigma?",
+      "Welke bucket gebruiken we voor de back-ups van Delta?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Jonas Leon Voss.",
+    "train": [
+      "Who chairs the annual planning meeting?",
+      "What is the name of the chair of the annual planning meeting?",
+      "Who is the chairperson of our yearly planning meeting?"
+    ],
+    "paraphrases": [
+      "Who presides over our annual planning meeting?",
+      "Wie is de voorzitter van de jaarlijkse planningsvergadering?"
+    ],
+    "contrasts": [
+      "Who chairs the annual safety meeting?",
+      "Who takes minutes at the annual planning meeting?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "Summer Hill House.",
+    "train": [
+      "Welke bakkerij is de favoriet van Ada?",
+      "Wat is de favoriete bakkerij van Ada?",
+      "Welke bakkerij heeft Ada het liefst?"
+    ],
+    "paraphrases": [
+      "Wat is Ada's lievelingsbakkerij?",
+      "Which bakery does Ada like best?"
+    ],
+    "contrasts": [
+      "Wat is de favoriete bakkerij van Bo?",
+      "Wat is de favoriete boekhandel van Ada?"
+    ]
+  }
+]

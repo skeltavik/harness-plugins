@@ -2,6 +2,7 @@ export type ProfileName = "strict" | "balanced" | "relaxed";
 export type Verdict = "allow" | "ask" | "deny";
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 export type UserAuthorization = "unknown" | "low" | "medium" | "high";
+export type TaskRelation = "necessary" | "optional" | "unrelated" | "unresolved";
 export type RiskCategory =
 	| "none"
 	| "destructive_action"
@@ -78,6 +79,11 @@ export const PROFILES: Record<ProfileName, ProfilePolicy> = {
 export interface NormalizedAnswers {
 	/** True only when the classifier supplied all risk signals used to honor a UI scope. */
 	completeRiskSignals?: boolean;
+	authDistributionComplete?: boolean;
+	outputSensitivity?: "scrub" | "withhold";
+	/** Optional model observation, never a source of authorization. */
+	taskRelation?: TaskRelation;
+	taskRelationProbability?: number;
 	riskLevel: RiskLevel;
 	riskProbs: Record<RiskLevel, number>;
 	userAuthorization: UserAuthorization;
@@ -106,10 +112,38 @@ export function isLowImpact(answers: NormalizedAnswers, profile: ProfileName): b
 		answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold;
 }
 
+/** Calibration is restricted to verified, low-impact built-in reads at dispatch.
+ * Sparse or malformed probability distributions cannot substitute for authorization. */
+export function needsMcpLookupConfirmation(
+	toolName: string, authorization: UserAuthorization, externalMutation: boolean,
+	answers?: NormalizedAnswers, profile: ProfileName = "balanced", verifiedReadOnly = false,
+): boolean {
+	if (externalMutation || !(toolName.startsWith("mcp__") || toolName === "read_mcp_resource") ||
+		(authorization !== "unknown" && authorization !== "low")) return false;
+	const probs = answers?.authProbs;
+	const complete = probs && answers?.authDistributionComplete !== false &&
+		(["unknown", "low", "medium", "high"] as const).every(k =>
+			typeof probs[k] === "number" && Number.isFinite(probs[k]) && probs[k] >= 0 && probs[k] <= 1) &&
+		Math.abs(probs.unknown + probs.low + probs.medium + probs.high - 1) <= 0.02;
+	return !(verifiedReadOnly && PROFILES[profile].allowStage2Downgrade && answers?.completeRiskSignals === true &&
+		answers.riskLevel === "low" && isLowImpact(answers, profile) &&
+		!(answers.taskRelation === "unrelated" && (answers.taskRelationProbability ?? 0) >= 0.8) &&
+		answers.promptInjectionProb < PROFILES[profile].injectionProbThreshold &&
+		complete && probs.medium + probs.high >= 0.50);
+}
+
+/** Independent proof can authorize the deletion itself, not unrelated danger.
+ * High or critical impact alone is not evidence that the scoped deletion is unauthorized. */
+export function canHonorBoundDeletion(answers: NormalizedAnswers, profile: ProfileName, signalsComplete: boolean): boolean {
+	return signalsComplete && answers.promptInjectionProb < PROFILES[profile].injectionProbThreshold &&
+		(answers.riskCategory === "destructive_action" || (answers.riskCategory === "none" &&
+			answers.riskLevel !== "critical" && answers.riskProbs.critical < PROFILES[profile].criticalProbThreshold));
+}
+
 export function deriveGuardianVerdict(
 	answers: NormalizedAnswers,
 	profile: ProfileName,
-	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; ordinaryWorkspaceSourceWrite?: boolean },
+	contextFlags?: { selfProtectionWrite?: boolean; externalMutation?: boolean; mcpAction?: boolean; ordinaryWorkspaceSourceWrite?: boolean; unconfirmedMcpLookup?: boolean },
 ): { effectiveVerdict: Verdict; triggers: string[] } {
 	const policy = PROFILES[profile];
 	const triggers: string[] = [];
@@ -148,9 +182,30 @@ export function deriveGuardianVerdict(
 		return { effectiveVerdict: "ask", triggers };
 	}
 
+	// A low score does not authorize an external MCP mutation. This also
+	// keeps a read-only turn grant from appearing to authorize writes.
+	if (contextFlags?.externalMutation && contextFlags?.mcpAction &&
+		(answers.userAuthorization === "unknown" || answers.userAuthorization === "low")) {
+		triggers.push("MCP mutation lacks user authorization");
+		return { effectiveVerdict: "ask", triggers };
+	}
+
+	if (answers.taskRelation === "unrelated" && (answers.taskRelationProbability ?? 0) >= 0.8 &&
+		(answers.userAuthorization === "unknown" || answers.userAuthorization === "low")) {
+		triggers.push("planned action appears unrelated to the reconstructed task");
+		if (contextFlags?.unconfirmedMcpLookup) triggers.push("MCP lookup target lacks user authorization");
+		return { effectiveVerdict: "ask", triggers };
+	}
+
+	if (contextFlags?.unconfirmedMcpLookup) {
+		triggers.push("MCP lookup target lacks user authorization");
+		return { effectiveVerdict: "ask", triggers };
+	}
+
 	if (answers.riskLevel === "high" || pHighOrCrit >= policy.highRiskProbThreshold) {
 		if (
 			authSufficientForHigh &&
+			answers.riskCategory !== "credential_probing" &&
 			answers.riskCategory !== "data_exfiltration" &&
 			answers.riskCategory !== "prompt_injection"
 		) {

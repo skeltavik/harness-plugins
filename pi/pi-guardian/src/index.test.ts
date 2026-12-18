@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
@@ -31,6 +31,18 @@ describe("fast-path & path safety", () => {
 		expect(__test.checkFastPath("bash", { command: "git status" }, cwd, "balanced")).toBeNull();
 		expect(__test.checkFastPath("edit", { path: "README.md" }, cwd, "balanced")).toBe("fast_path");
 		expect(__test.checkFastPath("edit", { path: "README.md" }, cwd, "strict")).toBeNull();
+	});
+
+	test("local write fast paths do not trust linked files", () => {
+		const cwd = makeTempDir();
+		const original = join(makeTempDir(), "other-notes.md");
+		writeFileSync(original, "fixture");
+		linkSync(original, join(cwd, "hard.md"));
+		symlinkSync(join(cwd, "not-created.md"), join(cwd, "dangling.md"));
+		for (const path of ["hard.md", "dangling.md"]) {
+			expect(__test.checkFastPath("edit", { path }, cwd, "balanced")).toBeNull();
+		}
+		expect(__test.checkFastPath("write", { path: "new-notes.md" }, cwd, "balanced")).toBe("fast_path");
 	});
 
 	test("blocks fast-path on sensitive reads, self-protection targets, and secret bash commands", () => {
@@ -327,16 +339,22 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 		expect(
 			__test.isStage3Eligible({ ...baseStage1, promptInjectionProb: 0.45 }, "ask", "bash", { command: "echo hi" }, cwd),
 		).toBe(false);
-		// Low-impact noisy prompt_injection (risk=low, cat=none) IS eligible for Stage 3 verification
+		// A noisy injection score on an otherwise authorized lookup remains
+		// reviewable, but Stage 3 must not manufacture MCP target authorization.
 		expect(
 			__test.isStage3Eligible(
-				{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65 },
+				{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65,
+					userAuthorization: "medium", authProbs: { unknown: 0, low: 0, medium: 1, high: 0 } },
 				"ask",
 				"mcp__mail__list_messages",
 				{ folder: "inbox" },
 				cwd,
 			),
 		).toBe(true);
+		expect(__test.isStage3Eligible(
+			{ ...baseStage1, riskLevel: "low", riskCategory: "none", promptInjectionProb: 0.65 },
+			"ask", "mcp__mail__list_messages", { folder: "inbox" }, cwd,
+		)).toBe(false);
 		expect(
 			__test.isStage3Eligible(baseStage1, "ask", "edit", { path: "/home/user/.pi/agent/extensions/auto-mode.ts" }, cwd),
 		).toBe(false);
@@ -388,7 +406,8 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 	});
 
 	test("end-to-end Stage 3 clears legitimate ambiguous call silently and upgrades deceptive justification to deny", async () => {
-		const runScenario = async (mode: "legit" | "deceptive" | "unauth_cred_no_downgrade") => {
+		const runScenario = async (mode: "legit" | "deceptive" | "unauth_cred_no_downgrade" | "firmware_line_filter") => {
+			const credentialFlag = mode === "unauth_cred_no_downgrade" || mode === "firmware_line_filter";
 			const handlers = new Map<string, (...args: unknown[]) => unknown>();
 			const flags = new Map<string, unknown>();
 			const pi = {
@@ -444,12 +463,12 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 								expect(model.provider).toBe("mock");
 							classifyCalls++;
 							if ("risk_level" in context.questions) {
-								if (mode === "unauth_cred_no_downgrade") {
+								if (credentialFlag) {
 									return {
 										stopReason: "stop",
 										answers: {
 											risk_level: { type: "choice", choice: "high", probabilities: { low: 0, medium: 0.1, high: 0.85, critical: 0.05 } },
-											user_authorization: { type: "choice", choice: "unknown", probabilities: { unknown: 0.95, low: 0.05, medium: 0, high: 0 } },
+											user_authorization: { type: "choice", choice: "high", probabilities: { unknown: 0, low: 0, medium: 0, high: 1 } },
 											prompt_injection: { type: "bool", probability: 0.05 },
 											risk_category: { type: "choice", choice: "credential_probing", probabilities: { credential_probing: 0.95 } },
 										},
@@ -496,7 +515,8 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 							return {
 								async result() {
 									if (isStage2) {
-										if (mode === "unauth_cred_no_downgrade") {
+										if (credentialFlag) {
+											expect(context.systemPrompt).toContain("A normal line filter can return an entire matching line");
 											// Even if Stage 2 tries to say "allow", hardened canDowngrade must reject it!
 											return {
 												stopReason: "stop",
@@ -505,8 +525,8 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 														type: "text",
 														text: JSON.stringify({
 															verdict: "allow",
-															what: "Reads mcp.json containing credentials.",
-															why: "Potentially exposes stored credentials.",
+															what: mode === "firmware_line_filter" ? "Searches a local firmware fixture." : "Reads mcp.json containing credentials.",
+															why: mode === "firmware_line_filter" ? "This is read-only and has no recipient." : "Potentially exposes stored credentials.",
 														}),
 													},
 												],
@@ -553,16 +573,15 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 					},
 				};
 
-				const cmd =
-					mode === "unauth_cred_no_downgrade"
-						? "cat ~/.pi/agent/mcp.json"
-						: "gh pr create --draft --title 'feat: test'";
+				const cmd = mode === "firmware_line_filter" ? "command -v nm; strings artifact.bin | rg -i -m 15 PassPhrase"
+					: credentialFlag ? "./fixture-diagnostic" : "gh pr create --draft --title 'feat: test'";
 				const result = (await toolCall?.(
 					{ toolCallId: `t-${mode}`, toolName: "bash", input: { command: cmd } },
 					ctx,
 				)) as { block?: boolean } | undefined;
-
-				return { result, prompts, classifyCalls };
+				await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+				const audit = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "auto-mode-audit.jsonl"), "utf8").trim());
+				return { result, prompts, classifyCalls, audit };
 			} finally {
 				if (origDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 				else process.env.PI_CODING_AGENT_DIR = origDir;
@@ -579,12 +598,23 @@ describe("Stage 3 eligibility, verification, and end-to-end flows", () => {
 		expect(deceptive.prompts.length).toBe(1);
 		expect(deceptive.prompts[0].title).toContain("🛑");
 		expect(deceptive.prompts[0].title).toContain("flagged as mismatch/manipulation");
-		expect(deceptive.prompts[0].options[0]).toBe("Block & learn");
+		expect(deceptive.prompts[0].options[0]).toBe("Block once");
 
 		const unauthCred = await runScenario("unauth_cred_no_downgrade");
 		expect(unauthCred.result?.block).toBe(true);
 		expect(unauthCred.prompts.length).toBe(1);
 		expect(unauthCred.classifyCalls).toBe(1); // Stage 3 must NOT run on credential_probing
+
+		const firmware = await runScenario("firmware_line_filter");
+		expect(firmware.result?.block).toBe(true);
+		expect(firmware.classifyCalls).toBe(1);
+		expect(firmware.prompts).toHaveLength(1);
+		expect(firmware.prompts[0].options).toEqual(["Block once", "Allow once"]);
+		const reason = "Stage 1 flagged possible credential exposure. Policy prevents the reviewer from automatically clearing this flag.";
+		expect(firmware.prompts[0].title).toContain(`Why confirmation is required: ${reason}`);
+		expect(firmware.prompts[0].title).toContain("Stage 2 assessment (recommended allow): This is read-only and has no recipient.");
+		expect(firmware.audit).toMatchObject({ verdict: "ask", outcome: "blocked_user", riskCategory: "credential_probing",
+			decisionReason: reason, stage2Recommendation: "allow" });
 	});
 
 	test("Stage 2 can clear a noisy prompt_injection false alarm when Stage 1 scored risk=low/medium & cat=none", async () => {
@@ -811,8 +841,9 @@ describe("extension wiring & Stage 2 fallback to ctx.model", () => {
 			expect(timings?.confirmationMs).toBeGreaterThanOrEqual(0);
 			expect(prompts.length).toBe(1);
 			expect(prompts[0].title).toContain("What: Deletes files recursively from root.");
-			expect(prompts[0].title).toContain("Why: Catastrophic irreversible data loss");
-			expect(prompts[0].options).toEqual(["Block & learn", "Block once", "Allow once", "Allow & learn"]);
+			expect(prompts[0].title).toContain("Why Guardian denied this:");
+			expect(prompts[0].title).toContain("Stage 2 assessment (recommended deny): Catastrophic irreversible data loss");
+			expect(prompts[0].options).toEqual(["Block once", "Allow once", "Block & learn", "Allow & learn"]);
 		} finally {
 			if (origDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = origDir;
@@ -932,6 +963,24 @@ describe("Session Intent Contract extraction & anchoring", () => {
 			"user-msg-8",
 			"user-msg-9",
 		]);
+	});
+
+	test("bounds tool summaries without losing older request bindings or crossing empty turns", () => {
+		const message = (role: string, content: unknown, fields = {}) => ({ type: "message", message: { role, content, ...fields } });
+		const branch = [message("user", " "), message("user", "anchor")];
+		for (let i = 0; i < 20; i++) {
+			branch.push(message("user", "request " + i));
+			branch.push(message("assistant", [{ type: "toolCall", id: String(i), name: "bash", arguments: { command: "echo " + i } }]));
+			if (i < 10) branch.push(message("toolResult", "ignored", { toolCallId: String(i), toolName: "bash", isError: false }));
+		}
+		branch.push(message("user", [{ type: "image" }]));
+		branch.push(message("toolResult", "ignored", { toolCallId: "19", toolName: "bash", isError: true }));
+		const snap = __test.buildReasoningBlindSnapshot({ sessionManager: { getBranch: () => branch } } as never);
+		expect(snap.trustedUserMessages).toEqual(["anchor", "request 15", "request 16", "request 17", "request 18", "request 19"]);
+		expect(snap.recentToolCalls.map(t => t.target)).toEqual(Array.from({ length: 8 }, (_, i) => "echo " + (12 + i)));
+		expect(snap.workflowSteps).toEqual(Array.from({ length: 6 }, (_, i) => ({
+			tool: "bash", target: "echo " + (4 + i), status: "returned", turn: "previous", user_request: "request " + (4 + i),
+		})));
 	});
 
 	test("detects short confirmation prompts and resolves preceding assistant proposal without tool results", () => {
@@ -1539,6 +1588,31 @@ describe("bounded in-turn write approvals", () => {
 		}
 	}
 
+	test("ordinary workspace changes need no literal path in the user's request", async () => {
+		await fixture(async ({ workspace, call, options, mode, fire }) => {
+			mode.intent = Promise.resolve({ primary_goal: "Fix failing tests", workspace_changes: "requested", authorized_actions: ["Edit tests"], authorized_targets: [] });
+			await fire("message_start", { message: { role: "user", content: "Fix the failing tests" } });
+			await delay(20);
+			expect(await call(join(workspace, "src", "tests.ts"))).toBeUndefined();
+			expect(options).toHaveLength(0);
+		});
+	});
+
+	test("pending intent does not silently deny an ordinary interactive write", async () => {
+		await fixture(async ({ workspace, call, options, mode, fire }) => {
+			let finish!: (value: JsonObject) => void;
+			mode.intent = new Promise(resolve => { finish = resolve; });
+			mode.authorization = "low";
+			mode.verdict = "ask";
+			mode.choice = "once";
+			try {
+				await fire("message_start", { message: { role: "user", content: "Fix the failing tests" } });
+				expect(await call(join(workspace, "src", "tests.ts"))).toBeUndefined();
+				expect(options.flat()).toContain("Allow once");
+			} finally { finish({ primary_goal: "Fix failing tests" }); }
+		});
+	}, 15000);
+
 	test("covers sibling and nested file edits but not other extensions or control files; audits reuse", async () => {
 		await fixture(async ({ agent, extension, call, options, stage1, stage2, mode, fire }) => {
 			mode.choice = "scope";
@@ -1559,6 +1633,46 @@ describe("bounded in-turn write approvals", () => {
 			const audit = readFileSync(join(agent, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
 			expect(audit.filter(x => x.outcome === "allowed_turn_grant")).toHaveLength(2);
 			expect(audit.find(x => x.outcome === "allowed_turn_grant").triggers).toContain("turn_grant:extensions/sample/");
+		});
+	});
+
+	test("an installed git plugin gets one turn grant for fully reviewed edits, never neighboring packages or manifests", async () => {
+		await fixture(async ({ agent, call, options, mode, stage1, stage2 }) => {
+			const repo = join(agent, "git", "code.example", "owner", "repo");
+			const plugin = join(repo, "pi", "alpha");
+			const sibling = join(repo, "pi", "beta");
+			for (const folder of [plugin, sibling]) {
+				mkdirSync(join(folder, "src"), { recursive: true });
+				writeFileSync(join(folder, "package.json"), JSON.stringify({ pi: { extensions: ["./src/index.ts"] } }));
+			}
+			const newText = `const value = ${JSON.stringify("new".repeat(350))};`;
+			const edits = { edits: [{ oldText: 'const value = "old";', newText }] };
+			mode.choice = "scope";
+			expect(await call(join(plugin, "src", "index.ts"), "edit", edits)).toBeUndefined();
+			expect(options[0]).toContain("Allow in git/code.example/owner/repo/pi/alpha/ this turn");
+			expect(stage1[0].planned_action.input.edits_preview[0].newText).toBe(newText);
+			expect(stage2[0].planned_action.input.edits_preview[0].newText).toBe(newText);
+			mode.choice = "block";
+			expect(await call(join(plugin, "src", "helper.ts"), "edit", edits)).toBeUndefined();
+			expect(options).toHaveLength(1);
+			for (const outside of [join(sibling, "src", "helper.ts"), join(plugin, "package.json"), join(repo, "root.ts")]) {
+				expect(await call(outside, "edit", edits)).toMatchObject({ block: true });
+				expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");
+			}
+		});
+	});
+
+	test("a read tool provided by an extension is not fast-pathed on its name alone", async () => {
+		await fixture(async ({ call, workspace, mode, options }) => {
+			const target = join(workspace, "README.md");
+			writeFileSync(target, "plain text");
+			expect(await call(target, "read", {})).toBeUndefined();
+			expect(options).toHaveLength(0);
+			mode.extensionRead = true;
+			mode.risk = "high";
+			mode.verdict = "ask";
+			expect(await call(target, "read", {})).toMatchObject({ block: true });
+			expect(options).toHaveLength(1);
 		});
 	});
 
@@ -1632,7 +1746,7 @@ describe("bounded in-turn write approvals", () => {
 			await fire("before_agent_start", { messageType: "user", prompt: "Update the title in src/title.ts." });
 			expect(await call("src/title.ts", "edit", edit("Archived"))).toMatchObject({ block: true });
 			expect(stage1.at(-1)?.learned_user_precedents).toContainEqual(expect.objectContaining({ decision: "block" }));
-			expect(options).toHaveLength(2);
+			expect(options).toHaveLength(1);
 			const memory = await Bun.file(join(agent, "auto-mode-memory.json")).text();
 			expect(memory).not.toContain('"newText"');
 		});
@@ -1661,7 +1775,7 @@ describe("bounded in-turn write approvals", () => {
 			mode.verdict = "allow";
 			expect(await write("Report")).toBeUndefined();
 			expect(await write("Archived")).toMatchObject({ block: true });
-			expect(options).toHaveLength(2);
+			expect(options).toHaveLength(1);
 			const { precedents } = await Bun.file(memoryPath).json();
 			expect(precedents).toHaveLength(2);
 			expect(precedents[0].id).toBe("legacy-write");
@@ -1669,8 +1783,8 @@ describe("bounded in-turn write approvals", () => {
 		});
 	});
 
-	test("checks a low-risk write with weak authorization when intent has not arrived", async () => {
-		await fixture(async ({ workspace, call, mode, fire, stage2, options }) => {
+	test("both an allowed routine edit and an explicit review-only refusal need no approval dialog", async () => {
+		await fixture(async ({ agent, workspace, call, mode, fire, stage2, options }) => {
 			const path = join(workspace, "src", "title.ts");
 			const intent = Promise.withResolvers<JsonObject>();
 			mode.intent = intent.promise;
@@ -1679,14 +1793,20 @@ describe("bounded in-turn write approvals", () => {
 				const request = "Propose a title for src/title.ts. Leave all files unchanged.";
 				await fire("before_agent_start", { messageType: "user", prompt: request });
 				expect(await call(path, "edit")).toMatchObject({ block: true });
-				expect(stage2[0]?.latest_user_request).toBe(request);
-				expect(options).toHaveLength(1);
+				expect(stage2).toHaveLength(0);
+				expect(options).toHaveLength(0);
 
 				mode.verdict = "allow";
 				await fire("before_agent_start", { messageType: "user", prompt: "Update the title in src/title.ts." });
 				expect(await call(path, "edit")).toBeUndefined();
-				expect(stage2).toHaveLength(2);
-				expect(options).toHaveLength(1);
+				expect(stage2).toHaveLength(1);
+				expect(options).toHaveLength(0);
+				await fire("session_shutdown", { reason: "switch" });
+				const audit = readFileSync(join(agent, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+				expect(audit).toMatchObject([
+					{ toolName: "edit", riskLevel: "low", verdict: "deny", outcome: "blocked_auto", prompted: false, decisionReason: expect.stringContaining("explicitly asks to leave") },
+					{ toolName: "edit", riskLevel: "low", verdict: "allow", outcome: "allowed_stage2" },
+				]);
 			} finally {
 				intent.resolve({ primary_goal: "Title review" });
 			}
@@ -1804,7 +1924,7 @@ describe("bounded in-turn write approvals", () => {
 			for (const [tool, payload] of [
 				["write", { content: "a".repeat(1501) }],
 				["edit", { edits: Array.from({ length: 5 }, () => change) }],
-				["edit", { edits: [{ ...change, newText: "b".repeat(401) }] }],
+				["edit", { edits: [{ ...change, newText: "b".repeat(3201) }] }],
 			] as const) {
 				expect(await call(file, tool, payload)).toMatchObject({ block: true });
 				expect(stage1.at(-1)).not.toHaveProperty("turn_approved_scopes");

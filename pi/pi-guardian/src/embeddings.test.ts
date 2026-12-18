@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,6 +144,103 @@ test("legacy unqualified models still use the Copilot adapter", async () => {
 	}
 });
 
+test("qualified Copilot embedding specs use required headers even when registry auth has no headers", async () => {
+	const model = "github-copilot/text-embedding-3-small";
+	const token = "fixture-token";
+	const context = {
+		modelRegistry: {
+			getProvider: (id: string) => {
+				expect(id).toBe("github-copilot");
+				return { baseUrl: "https://api.individual.githubcopilot.com" };
+			},
+			getProviderAuth: async (id: string) => {
+				expect(id).toBe("github-copilot");
+				return { auth: { apiKey: token } };
+			},
+		},
+	} as unknown as ExtensionContext;
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async (_url, options) => {
+		const headers = new Headers(options?.headers);
+		// Simulate Copilot rejecting requests that omit client identification.
+		if (!["Copilot-Integration-Id", "Editor-Version", "Editor-Plugin-Version", "User-Agent", "Authorization"]
+			.every(name => headers.has(name))) return new Response(null, { status: 403 });
+		return Response.json({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] });
+	});
+	try {
+		const backend = await resolveEmbeddingBackend(context, model);
+		expect(backend?.model).toBe(model);
+		expect(await backend?.embed(["first", "second"])).toEqual([[1, 0], [0, 1]]);
+		const [url, options] = fetch.mock.calls[0]!;
+		expect(String(url)).toBe("https://api.individual.githubcopilot.com/embeddings");
+		const headers = new Headers(options?.headers);
+		expect(headers.get("Copilot-Integration-Id")).toBe("vscode-chat");
+		expect(headers.get("Editor-Version")).toMatch(/^vscode\//);
+		expect(headers.get("Editor-Plugin-Version")).toMatch(/^copilot-chat\//);
+		expect(headers.get("User-Agent")).toMatch(/^GitHubCopilotChat\//);
+		expect(headers.get("Authorization")).toBe("Bearer fixture-token");
+		expect(headers.get("Content-Type")).toBe("application/json");
+		expect(options?.redirect).toBe("error");
+		expect(JSON.parse(String(options?.body))).toEqual({ model: "text-embedding-3-small", input: ["first", "second"] });
+		expect(backend?.source).toBe(createHash("sha256").update(JSON.stringify([model, String(url)])).digest("hex"));
+		const legacy = await resolveEmbeddingBackend(context, "text-embedding-3-small");
+		expect(legacy?.source).toBe(createHash("sha256").update(JSON.stringify(["text-embedding-3-small", String(url)])).digest("hex"));
+		expect(legacy?.source).not.toBe(backend?.source);
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+test("Copilot embedding auth preserves endpoint overrides, case-insensitive header precedence and null deletions", async () => {
+	const context = {
+		modelRegistry: {
+			getProvider: () => ({ baseUrl: "https://provider.invalid/v1", headers: {
+				"user-agent": "fixture-provider-agent", "Editor-Version": null, "X-Provider": "retained", "X-Shared": "provider",
+			} }),
+			getProviderAuth: async () => ({ auth: { apiKey: "fixture-token", baseUrl: "https://auth.invalid/api/?version=2", headers: {
+				"User-Agent": "fixture-auth-agent", "Editor-Plugin-Version": null, "X-Shared": "auth",
+			} } }),
+		},
+	} as unknown as ExtensionContext;
+	const network: { fetch: (...args: Parameters<typeof globalThis.fetch>) => Promise<Response> } = globalThis;
+	const fetch = spyOn(network, "fetch").mockImplementation(async () => Response.json({ data: [{ embedding: [1] }] }));
+	try {
+		for (const spec of ["github-copilot/text-embedding-3-small", "text-embedding-3-small"]) {
+			expect(await fetchEmbeddings(context, spec, ["fixture"])).toEqual([[1]]);
+			const [url, options] = fetch.mock.calls.at(-1)!;
+			expect(String(url)).toBe("https://auth.invalid/api/embeddings?version=2");
+			const headers = new Headers(options?.headers);
+			expect(headers.get("User-Agent")).toBe("fixture-auth-agent");
+			expect(headers.has("Editor-Version")).toBe(false);
+			expect(headers.has("Editor-Plugin-Version")).toBe(false);
+			expect(headers.get("X-Provider")).toBe("retained");
+			expect(headers.get("X-Shared")).toBe("auth");
+			expect(headers.get("Copilot-Integration-Id")).toBe("vscode-chat");
+			expect(headers.get("Authorization")).toBe("Bearer fixture-token");
+		}
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
+test("qualified Copilot derives the token endpoint when the registry has no base URL", async () => {
+	const context = {
+		modelRegistry: {
+			getProvider: () => ({}),
+			getProviderAuth: async () => ({ auth: {} }),
+			getApiKeyForProvider: async () => "fixture-token;proxy-ep=proxy.enterprise.fixture.invalid;",
+		},
+	} as unknown as ExtensionContext;
+	const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [{ embedding: [1] }] }));
+	try {
+		expect(await fetchEmbeddings(context, "github-copilot/text-embedding-3-small", ["fixture"])).toEqual([[1]]);
+		expect(String(fetch.mock.calls[0]?.[0])).toBe("https://api.enterprise.fixture.invalid/embeddings");
+		expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("Copilot-Integration-Id")).toBe("vscode-chat");
+	} finally {
+		fetch.mockRestore();
+	}
+});
+
 test("the embedding source follows the effective endpoint and model", async () => {
 	let baseUrl = "https://first.invalid/v1";
 	const context = {
@@ -159,13 +257,13 @@ test("the embedding source follows the effective endpoint and model", async () =
 	expect((await resolveEmbeddingBackend(context, "gateway/model"))?.source).not.toBe(first?.source);
 });
 
-test("embedding configuration requires a model in auto-mode.json", () => {
+test("embedding configuration preserves auto and explicit model selectors", () => {
 	const root = mkdtempSync(join(tmpdir(), "guardian-embedding-settings-"));
 	const path = join(root, "auto-mode.json");
 	try {
 		expect(loadSettings(path).embeddingModel).toBeUndefined();
 		writeFileSync(path, JSON.stringify({ similarityBackend: "embeddings", embeddingModel: "auto" }));
-		expect(loadSettings(path).embeddingModel).toBeUndefined();
+		expect(loadSettings(path).embeddingModel).toBe("auto");
 		writeFileSync(path, JSON.stringify({ similarityBackend: "embeddings", embeddingModel: " gateway/vendor/model " }));
 		expect(loadSettings(path).embeddingModel).toBe("gateway/vendor/model");
 		writeFileSync(path, JSON.stringify({
@@ -465,10 +563,11 @@ test("cancelling one embedding does not abort a different preflight", () => with
 	await cached;
 }));
 
-test("a sibling's query invalidates a prescore when it adds learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
+test("prescore and sibling share an embedding and rank the same evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
 	await prescore("speculative");
 	await setImmediate();
-	expect(classified).toEqual([[]]);
+	expect(classified).toEqual([]);
+	expect(requests).toHaveLength(1);
 
 	const sibling = call();
 	await setImmediate();
@@ -480,13 +579,14 @@ test("a sibling's query invalidates a prescore when it adds learned evidence", (
 	await setImmediate();
 	expect(requests).toHaveLength(1);
 	await final;
-	expect(classified).toEqual([[], ["note-0"], ["note-0"]]);
+	expect(classified).toEqual([["note-0"], ["note-0"]]);
 }));
 
 test("an embedding failure preserves a prescore with the same learned evidence", () => withQueryPreflight(async ({ call, prescore, classified, requests }) => {
 	await prescore("speculative");
 	await setImmediate();
-	expect(classified).toEqual([[]]);
+	expect(classified).toEqual([]);
+	expect(requests).toHaveLength(1);
 
 	const final = call(0, undefined, "speculative");
 	await setImmediate();

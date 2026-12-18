@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -27,6 +27,16 @@ const branch = [
 		{ type: "toolCall", text: "Hidden tool call" },
 	] } },
 ];
+
+// Pi 1.9 adds focus-cell markers around the cursor glyph. They are terminal metadata, not visible text.
+function visibleEditorText(text: string): string {
+	return text.replaceAll(CURSOR_MARKER, "").replace(/\x1b_pi:\/?fc\x07/g, "");
+}
+
+test("visible text ignores Pi cursor and focus-cell metadata without removing ordinary characters", () => {
+	expect(visibleEditorText(CURSOR_MARKER + "\x1b_pi:fc\x07D\x1b_pi:/fc\x07raai de tests")).toBe("Draai de tests");
+	expect(visibleEditorText("Different text")).toBe("Different text");
+});
 
 function createEditor() {
 	const editor = new Editor(tui, theme, { paddingX: 1 });
@@ -72,6 +82,59 @@ describe("context and output", () => {
 		expect(parseSuggestion("  Draai ook de tests. \n")).toBe("Draai ook de tests.");
 		expect(matchingSuffix("Draai de tests", "draai", 5)).toBe(" de tests");
 		expect(matchingSuffix("Draai de tests", "Draai", 4)).toBeUndefined();
+	});
+});
+
+function dutchConversation(reply: string, request = "Kun je de trage zoekfunctie verbeteren?") {
+	return [
+		{ type: "message", message: { role: "user", content: request } },
+		{ type: "message", message: { role: "assistant", stopReason: "stop", content: reply } },
+	];
+}
+
+describe("Nederlandstalige vervolggesprekken", () => {
+	test.each([
+		"De wijziging is klaar. Alle tests slagen.",
+		"De wijziging is klaar. Heb je nog vragen?",
+		"De FAQ bevat de volgende vraag:\n> Wil je dat ik de tests draai?\nDe FAQ is opgeslagen.",
+		"Het voorbeeld staat in README.md:\n```md\nWil je zelf kiezen?\n```",
+		"Gebruik de waarde `Wil je dit verwijderen?`",
+		"De documentatie staat op https://example.test/zoeken?",
+		"## Waarom?\nDe extra index voorkomt een volledige scan.",
+	])("slaat een afgerond antwoord zonder echte vervolgvraag over: %s", (reply) => {
+		expect(conversationExcerpt(dutchConversation(reply))).toBeUndefined();
+	});
+
+	test.each([
+		"Ik heb de trage query gevonden. Wil je dat ik ook de index toevoeg?",
+		"Komt dat overeen met je verwachtingen?",
+		"### Welke aanpak heeft je voorkeur?\n- Een index\n- Een andere query",
+		"Kies uit deze twee opties:\n- Alleen een index toevoegen.\n- De query herschrijven.",
+		"Laat me weten welke aanpak je voorkeur heeft.\n- Snelste oplossing\n- Grootste winst op termijn",
+	])("herkent een open vraag of keuze: %s", (reply) => {
+		expect(conversationExcerpt(dutchConversation(reply))).toContain("trage zoekfunctie");
+	});
+
+	test("behoudt de vraag en opties vóór een lange uitleg en de nieuwste gebruikersvraag", () => {
+		const request = "Verbeter zoeken op artikelnummer. " + "Achtergrond. ".repeat(150) + "Gebruik geen extra afhankelijkheden.";
+		const followUp = "Welke aanpak wil je?\n1. Voeg een index toe.\n2. Herschrijf de query.";
+		const reply = "Ik zie twee mogelijkheden.\n" + followUp + "\n\n" + "Technische toelichting. ".repeat(100) + "Einde toelichting.";
+		const olderTurns = [
+			...dutchConversation("Ik heb de stijlen aangepast.", "Pas eerst de kleuren aan."),
+			...dutchConversation("Alle componenten zijn gecontroleerd.", "Controleer daarna de formulieren."),
+		];
+		const excerpt = JSON.parse(conversationExcerpt([...olderTurns, ...dutchConversation(reply, request)])!);
+		expect(excerpt.at(-2).text).toContain("Verbeter zoeken op artikelnummer.");
+		expect(excerpt.at(-2).text).toContain("Gebruik geen extra afhankelijkheden.");
+		expect(excerpt.at(-1).text).toContain(followUp);
+		expect(excerpt.at(-1).text).not.toContain("Einde toelichting.");
+		const middle = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + reply))!);
+		expect(middle.at(-1).text).toContain(followUp);
+		const late = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + followUp))!);
+		expect(late.at(-1).text).toContain(followUp);
+		const singleLine = "Geschiedenis. ".repeat(100) + "Welke optie wil je? " + "Daarna volgt een toelichting. ".repeat(80);
+		const inline = JSON.parse(conversationExcerpt(dutchConversation(singleLine))!);
+		expect(inline.at(-1).text).toContain("Welke optie wil je?");
 	});
 });
 
@@ -123,7 +186,7 @@ test("unrelated drafts and autocomplete retain normal key behavior", () => {
 	expect(suggestion).toBeUndefined();
 });
 
-test("wraps the existing editor, stays TUI-only and ignores cancelled responses", async () => {
+test("calls the model only for an unresolved Dutch follow-up in an idle TUI and ignores cancelled responses", async () => {
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -132,15 +195,19 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	let calls = 0;
 	let priorCreates = 0;
 	let signal: AbortSignal | undefined;
+	let sentExcerpt: string | undefined;
+	let currentBranch: Parameters<typeof conversationExcerpt>[0] = branch;
 	let editor = createEditor();
 	let factory: Factory = () => { priorCreates++; return createEditor(); };
+	const model = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
 	const ctx = {
-		mode: "print", model: {}, isIdle: () => true,
-		sessionManager: { getBranch: () => branch },
-		modelRegistry: { complete: (_m: unknown, _req: unknown, options: { signal: AbortSignal }) => {
+		mode: "print", model, isIdle: () => true,
+		sessionManager: { getBranch: () => currentBranch },
+		modelRegistry: { getAvailable: () => [model], streamSimple: (_m: unknown, req: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
 			calls++;
 			signal = options.signal;
-			return new Promise<typeof reply>((r) => { resolve = r; });
+			sentExcerpt = req.messages[0].content;
+			return { result: () => new Promise<typeof reply>((r) => { resolve = r; }) };
 		} },
 		ui: {
 			getEditorText: () => editor.getText(), getEditorComponent: () => factory,
@@ -166,14 +233,32 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	settled();
 	expect(calls).toBe(0);
 	ctx.mode = "tui";
+	currentBranch = dutchConversation("De tests zijn gedraaid. Alles is geslaagd.");
+	settled();
+	await Bun.sleep(350);
+	expect(calls).toBe(0);
+	expect(priorCreates).toBe(0);
+	currentBranch = dutchConversation("Wil je dat ik de tests draai?\n" + "Extra toelichting. ".repeat(120), "Kun je de wijziging nakijken?");
 	settled();
 	expect(priorCreates).toBe(1);
-	events.get("agent_start")!({}, ctx);
+	expect(calls).toBe(0); // give the user time to start typing
+	editor.handleInput("Nee");
+	editor.setText("");
+	await Bun.sleep(350);
+	expect(calls).toBe(0); // even if the draft was immediately cleared again
+	settled();
+	await Bun.sleep(350);
+	expect(calls).toBe(1);
+	expect(sentExcerpt).toContain("Wil je dat ik de tests draai?");
+	expect(sentExcerpt).toContain("Kun je de wijziging nakijken?");
+	editor.handleInput("Nee");
 	expect(signal?.aborted).toBe(true);
 	resolve(reply);
 	await Promise.resolve();
+	editor.setText("");
 	expect(editor.render(40)[1]).not.toContain("de tests");
 	settled();
+	await Bun.sleep(350);
 	resolve(reply);
 	await Promise.resolve();
 	expect(editor.render(40)[1]).toContain("de tests");
@@ -186,17 +271,169 @@ test("wraps the existing editor, stays TUI-only and ignores cancelled responses"
 	};
 	restart(otherDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(2); // a malformed preference in another profile never opts in
 	restart(agentDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(3); // opt-in survives an extension restart
 	const replyAfterDisable = resolve;
 	await commands.get("next-prompt")!.handler("off", ctx);
 	expect(signal?.aborted).toBe(true);
 	replyAfterDisable(reply);
 	await Promise.resolve();
+	expect(editor.render(40)[1]).not.toContain("de tests");
 	restart(agentDir);
 	settled();
+	await Bun.sleep(350);
 	expect(calls).toBe(3);
 	expect(editor.render(40)[1]).not.toContain("de tests");
+});
+
+
+type TestModel = {
+	provider: string; id: string; api: string; reasoning: boolean; maxTokens?: number;
+	thinkingLevelMap?: { off?: string | null; minimal?: string | null; low?: string | null };
+};
+type TestOptions = {
+	signal: AbortSignal; maxTokens: number; reasoning?: string; disableContinuation?: boolean;
+	onPayload?: (payload: unknown) => unknown;
+};
+const sessionModel: TestModel = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
+const smallModel: TestModel = { provider: "hosted", id: "small", api: "openai-responses", reasoning: true, thinkingLevelMap: { off: "none" } };
+
+function predictionFixture(active: TestModel, available: TestModel[], settings: object = { enabled: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
+	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
+	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
+	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
+	const calls: { model: TestModel; options: TestOptions }[] = [];
+	const notices: string[] = [];
+	let editor = createEditor();
+	let factory: Factory = () => createEditor();
+	const ctx = {
+		mode: "tui", model: active, isIdle: () => true,
+		sessionManager: { getBranch: () => branch },
+		modelRegistry: {
+			getAvailable: () => available,
+			streamSimple: (model: TestModel, _context: unknown, options: TestOptions) => {
+				calls.push({ model, options });
+				return { result: async () => ({ stopReason, content: [
+					{ type: "thinking", text: "Not a suggestion" },
+					{ type: "text", text: "Draai de tests" },
+				] }) };
+			},
+		},
+		ui: {
+			getEditorText: () => editor.getText(), getEditorComponent: () => factory,
+			setEditorComponent: (next: Factory) => { factory = next; editor = next(tui, theme, {} as never) as Editor; },
+			theme: { fg: (_token: string, value: string) => value }, notify: (message: string) => { notices.push(message); },
+		},
+	};
+	const api = { on: events.set.bind(events), registerCommand: commands.set.bind(commands) } as unknown as ExtensionAPI;
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-next-prompt-"));
+	agentDirs.push(agentDir);
+	writeFileSync(join(agentDir, "next-prompt.json"), JSON.stringify(settings));
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify(hostSettings));
+	nextPrompt(api, agentDir);
+	return {
+		calls, notices, agentDir,
+		command: (args: string) => commands.get("next-prompt")!.handler(args, ctx),
+		run: async () => { events.get("agent_settled")!({ aborted: false }, ctx); await Bun.sleep(350); },
+		// Assert visible text, not the Pi TUI cursor or focused-character markers.
+		renderVisibleText: () => editor.render(40).join("\n")
+			.replaceAll(CURSOR_MARKER, "")
+			.replaceAll("\u001b_pi:fc\u0007", "")
+			.replaceAll("\u001b_pi:/fc\u0007", ""),
+	};
+}
+
+describe("reasoning-aware prediction requests", () => {
+	test.each([
+		{ name: "mandatory low", model: { ...sessionModel, reasoning: true, maxTokens: 4096, thinkingLevelMap: { off: null, minimal: null, low: "low" } }, effort: "low", budget: 1164 },
+		{ name: "mandatory minimal", model: { ...sessionModel, reasoning: true, maxTokens: 4096, thinkingLevelMap: { off: null, minimal: "minimal" } }, effort: "minimal", budget: 1164 },
+		{ name: "mandatory model limit", model: { ...sessionModel, reasoning: true, maxTokens: 600, thinkingLevelMap: { off: null } }, effort: "minimal", budget: 600 },
+		{ name: "ordinary", model: sessionModel, effort: undefined, budget: 140 },
+	])("$name", async ({ model, effort, budget }) => {
+		const fixture = predictionFixture(model, [model]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		const { options } = fixture.calls[0]!;
+		expect(options.reasoning).toBe(effort);
+		expect(options.maxTokens).toBe(budget);
+		expect(options.disableContinuation).toBe(true);
+		expect(options.onPayload).toBeUndefined();
+		expect(fixture.renderVisibleText()).toContain("Draai de tests");
+		expect(fixture.renderVisibleText()).not.toContain("Not a suggestion");
+	});
+
+	test.each(["openai-responses", "openai-completions"])("explicitly disables reasoning for %s", async (api) => {
+		const model = { ...smallModel, api };
+		const fixture = predictionFixture(model, [model]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		const { options } = fixture.calls[0]!;
+		expect(options.maxTokens).toBe(140);
+		expect(options.reasoning).toBeUndefined();
+		expect(options.disableContinuation).toBe(true);
+		const payload = { model: "test", temperature: 0 };
+		expect(options.onPayload!(payload)).toEqual(api === "openai-responses"
+			? { ...payload, reasoning: { effort: "none" } }
+			: { ...payload, reasoning_effort: "none" });
+		expect(options.onPayload!(null)).toBeNull();
+		expect(fixture.renderVisibleText()).toContain("Draai de tests");
+	});
+
+	test("does not display truncated predictions", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true }, {}, "length");
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(1);
+		expect(fixture.renderVisibleText()).not.toContain("Draai de tests");
+	});
+});
+
+describe("prediction model privacy and availability", () => {
+	test("legacy settings remain session-only even with a hosted smallModel", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel]);
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("model: local/session");
+	});
+
+	test.each(["hosted/small", { provider: "hosted", id: "small" }, { provider: "hosted", modelId: "small" }])("small mode resolves host setting %j", async (selector) => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { enabled: true, model: "small" }, { smallModel: selector });
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("model: hosted/small");
+	});
+
+	test("small mode falls back only to an available session model", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true, model: "small" });
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
+		const unavailable = predictionFixture(sessionModel, [], { enabled: true, model: "small" });
+		await unavailable.run();
+		expect(unavailable.calls).toHaveLength(0);
+	});
+
+	test("session mode never uses another model if the session model is unavailable", async () => {
+		const fixture = predictionFixture(sessionModel, [smallModel]);
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(0);
+	});
+
+	test("model preference is explicit, persistent and independent of enablement", async () => {
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { enabled: false });
+		await fixture.command("model small");
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(0);
+		await fixture.command("on");
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
+		await fixture.command("model session");
+		await fixture.run();
+		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel, sessionModel]);
+		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ enabled: true, model: "session" });
+	});
 });

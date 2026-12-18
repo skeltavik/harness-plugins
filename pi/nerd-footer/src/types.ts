@@ -13,10 +13,12 @@ export type FooterModuleKey =
 	| "tokens"
 	| "tps"
 	| "cache"
+	| "providerUsage"
 	| "copilotQuota"
 	| "context"
 	| "autoMode"
-	| "copilotRoute";
+	| "copilotRoute"
+	| "goal";
 
 export type FooterModulesConfig = Record<FooterModuleKey, boolean>;
 
@@ -49,13 +51,20 @@ export interface DisplayedTps {
 	live: boolean;
 }
 
-export interface CopilotQuotaState {
-	used: number;
-	entitlement: number;
-	remaining: number;
-	percentRemaining: number;
-	unlimited: boolean;
-	overagePermitted: boolean;
+export interface UsageWindow {
+	unit: "minute" | "hour" | "day" | "week" | "month";
+	count: number;
+}
+
+export type ProviderUsageMeter = { label?: string; window?: UsageWindow } & (
+	| { kind: "percent"; remaining: number }
+	| { kind: "count"; used: number; limit: number; overagePermitted?: boolean }
+	| { kind: "unlimited" }
+);
+
+export interface ProviderUsageSnapshot {
+	provider: string;
+	meters: readonly ProviderUsageMeter[];
 }
 
 export interface AutoModeStatusState {
@@ -74,6 +83,8 @@ export interface AutoModeStatusState {
 		totalTokens: number;
 	};
 }
+
+export type DaybreakStatus = "checking catalog" | "ready" | "requested" | "confirmed" | "unconfirmed";
 
 export interface TextMeasureOps {
 	visibleWidth(text: string): number;

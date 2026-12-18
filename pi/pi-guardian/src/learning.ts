@@ -92,10 +92,14 @@ function splitShellSegments(command: string): string[] {
 }
 
 /**
- * Leading command words of the first "meaningful" shell segment (skipping `cd`, env assignments,
+ * Leading command words of the highest-impact meaningful shell segment (skipping `cd`, env assignments,
  * `export`, `set -e`, `sleep`, comments), e.g. `cd repo && git push --force origin feat` -> `git push`.
  */
-export function shellVerb(command: string): string | undefined {
+export function shellVerb(command: string, isExternalMutation: (segment: string) => boolean = (segment) =>
+	/\bgit\s+push\b|\bgh\s+(?:pr|issue|release)\s+(?:create|edit|merge|close|comment|review|delete)\b|\b(?:curl|gh\s+api)\b[^\n]*\s(?:-X|--request|--method)\s+(?:POST|PUT|PATCH|DELETE)\b/i.test(segment),
+): string | undefined {
+	let selected: string | undefined;
+	let highest = -1;
 	for (const seg of splitShellSegments(command)) {
 		const tokens = seg.split(/\s+/).filter(Boolean);
 		while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift();
@@ -105,9 +109,11 @@ export function shellVerb(command: string): string | undefined {
 		// Command + its first subcommand word (flags skipped): `git push`, `gh pr`, `npm install`.
 		// Deliberately coarse so a category covers all arguments of the same subcommand.
 		const sub = tokens.slice(1).find((tok) => !tok.startsWith("-"));
-		return sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
+		const verb = !/^(?:rm|rmdir|unlink|shred)$/i.test(first) && sub && /^[a-z][a-z0-9-]{0,15}$/.test(sub) ? `${first.toLowerCase()} ${sub}` : first.toLowerCase();
+		const rank = isExternalMutation(seg) ? 4 : DELETE_RE.test(seg) ? 3 : NETWORK_CMD_RE.test(seg) ? 2 : 1;
+		if (rank > highest) { highest = rank; selected = verb; }
 	}
-	return undefined;
+	return selected;
 }
 
 /** File kind used in file-tool categories: well-known build/config basenames, otherwise the extension. */
@@ -146,7 +152,7 @@ export function deriveActionSignature(
 	}
 	if ((toolName === "bash" || toolName === "powershell") && typeof input.command === "string") {
 		const cmd = input.command;
-		const verb = shellVerb(cmd);
+		const verb = shellVerb(cmd, (segment) => helpers.looksLikeExternalMutation(toolName, { ...input, command: segment }));
 		let operation: OperationClass = "execute";
 		let target: TargetClass = "workspace";
 		if (helpers.looksLikeExternalMutation(toolName, input)) operation = "external_mutation";
@@ -213,30 +219,31 @@ export function tokenize(text: string): string[] {
 
 /** BM25 scores of `query` against each document, normalized to [0, 1] by the best possible self-score. */
 export function bm25Scores(query: string, docs: string[], k1 = 1.2, b = 0.75): number[] {
-	const docTokens = docs.map(tokenize);
-	const qTokens = Array.from(new Set(tokenize(query)));
-	if (docs.length === 0 || qTokens.length === 0) return docs.map(() => 0);
-	const avgLen = docTokens.reduce((s, d) => s + d.length, 0) / docs.length || 1;
-	const df = new Map<string, number>();
-	for (const toks of docTokens) for (const t of new Set(toks)) df.set(t, (df.get(t) ?? 0) + 1);
-	const idf = (t: string) => {
-		const n = df.get(t) ?? 0;
-		return Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
-	};
-	const raw = docTokens.map((toks) => {
-		const tf = new Map<string, number>();
-		for (const t of toks) tf.set(t, (tf.get(t) ?? 0) + 1);
-		let score = 0;
-		for (const q of qTokens) {
-			const f = tf.get(q) ?? 0;
-			if (f === 0) continue;
-			score += (idf(q) * f * (k1 + 1)) / (f + k1 * (1 - b + (b * toks.length) / avgLen));
+	const scores = docs.map(() => 0);
+	if (!docs.length) return scores;
+	// Only query terms need postings. Keep full document lengths for BM25
+	// normalization and score in query order to preserve tie-breaking.
+	const postings = new Map<string, Map<number, number>>();
+	for (const token of tokenize(query)) if (!postings.has(token)) postings.set(token, new Map());
+	if (!postings.size) return scores;
+	const lengths = docs.map((doc, i) => {
+		const tokens = tokenize(doc);
+		for (const token of tokens) {
+			const hits = postings.get(token);
+			if (hits) hits.set(i, (hits.get(i) ?? 0) + 1);
 		}
-		return score;
+		return tokens.length;
 	});
-	// Upper bound: every query term present once in an average-length doc.
-	const maxPossible = qTokens.reduce((s, q) => s + idf(q), 0) || 1;
-	return raw.map((s) => Math.min(1, s / maxPossible));
+	const avgLen = lengths.reduce((sum, length) => sum + length, 0) / docs.length || 1;
+	let maxPossible = 0;
+	for (const hits of postings.values()) {
+		const idf = Math.log(1 + (docs.length - hits.size + 0.5) / (hits.size + 0.5));
+		maxPossible += idf;
+		for (const [i, f] of hits) {
+			scores[i] += (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * lengths[i]) / avgLen));
+		}
+	}
+	return scores.map(score => Math.min(1, score / maxPossible));
 }
 
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {

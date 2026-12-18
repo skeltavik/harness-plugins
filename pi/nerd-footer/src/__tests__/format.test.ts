@@ -8,7 +8,7 @@ import {
 	formatTokensPerSec,
 	sanitizeStatusText,
 } from "../format.ts";
-import { parseCopilotQuotaResponse } from "../providers/copilot-quota.ts";
+import { parseCopilotQuotaResponse } from "../providers/quota/copilot.ts";
 import { parseGitPorcelainV2 } from "../providers/git.ts";
 import { countEnabledMcpServers, getConnectedMcpCount } from "../providers/mcp.ts";
 import { getModelGlyph, getThinkingColorToken, SYMBOLS } from "../symbols.ts";
@@ -136,14 +136,7 @@ describe("providers parsing", () => {
 					},
 				},
 			}),
-		).toEqual({
-			used: 300,
-			entitlement: 1500,
-			remaining: 1200,
-			percentRemaining: 80,
-			unlimited: false,
-			overagePermitted: true,
-		});
+		).toEqual([{ kind: "count", used: 300, limit: 1500, overagePermitted: true }]);
 	});
 });
 

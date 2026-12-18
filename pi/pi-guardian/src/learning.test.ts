@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -95,6 +95,34 @@ describe("similarity + top-k ranking", () => {
 		expect(cosine([1, 0], [0, 1])).toBeCloseTo(0);
 		const v = [0.25, -1.5, 3];
 		expect(Array.from(decodeVector(encodeVector(v)))).toEqual(v);
+	});
+
+	test("BM25 counts repeats but normalizes by all tokens and unique query terms", () => {
+		const docs = ["alpha alpha other", "alpha", "", "alpha other other"];
+		const scores = bm25Scores("alpha alpha missing", docs);
+		expect(scores).toEqual(bm25Scores("alpha missing", docs));
+		expect(scores[0]).toBeGreaterThan(scores[3]);
+		expect(scores[1]).toBeGreaterThan(scores[3]);
+		expect(scores[2]).toBe(0);
+		expect(scores[0]).toBeLessThan(bm25Scores("alpha", docs)[0]);
+		expect(bm25Scores("the and", docs)).toEqual([0, 0, 0, 0]);
+	});
+
+	test("scope checks are shared within a ranking, never across symlink changes", () => {
+		const root = makeTempDir(), other = makeTempDir(), cwd = join(makeTempDir(), "project");
+		symlinkSync(root, cwd, "dir");
+		const store: Parameters<typeof __test.retrieveRankedPrecedents>[0] = {
+			version: 1,
+			precedents: ["a", "b"].map(id => ({
+				...mk(id, "block", { tool: "docs", operation: "unknown", target: "unknown" }, "review docs"),
+				kind: "action", scope: "project", projectCwd: root, createdAt: now,
+			})),
+		};
+		const rank = () => __test.retrieveRankedPrecedents(store, cwd, "docs", "review docs", "").ranked;
+		expect(rank()).toHaveLength(2);
+		unlinkSync(cwd);
+		symlinkSync(other, cwd, "dir");
+		expect(rank()).toHaveLength(0);
 	});
 
 	test("exact category match ranks first and top_k is respected", () => {

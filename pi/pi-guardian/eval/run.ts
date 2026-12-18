@@ -55,6 +55,7 @@ const casesPath = opt("--cases") ?? join(here, "cases.json");
 const installedSettings = flag("--live") ? loadSettings(join(agentDir, "auto-mode.json")) : undefined;
 const profile = opt("--profile") ?? installedSettings?.profile ?? "balanced";
 if (profile !== "strict" && profile !== "balanced" && profile !== "relaxed") throw new Error(`Unknown profile: ${profile}`);
+if (flag("--live") && profile !== "balanced") throw new Error("Live Guardian uses one policy; alternate profiles are offline comparisons only");
 const limit = Number(opt("--limit") ?? "0");
 if (!Number.isSafeInteger(limit) || limit < 0 || (limit && !flag("--live"))) throw new Error("--limit requires a nonnegative integer and live mode");
 const conversation = flag("--conversation");
@@ -222,6 +223,11 @@ if (conversation) for (const group of new Set(rows.map(({ group }) => group))) {
 	console.log(`${formatReport(`Live conversation (${group}, profile=${profile})`, subset, computeMetrics(subset))}\n`);
 }
 const agentErrors = agentProbes ? await (await import("./agent-probes.ts")).runAgentProbes(await loadPiSdk(), agentDir, repeats) : 0;
-if (agentErrors || (live ? rows.some((r) => r.predicted === "invalid") : hasReplayFailures(rows.filter((r) => r.source === "synthetic")))) {
-	process.exitCode = 1;
+const exitCode = agentErrors || hasReplayFailures(rows.filter((r) => r.source === "synthetic")) ? 1 : 0;
+if (live) {
+	// The SDK's long-lived provider transports can keep a CLI process alive
+	// after the sessions and audit writers have been closed and reports emitted.
+	await new Promise<void>(done => process.stdout.write("", () => done()));
+	process.exit(exitCode);
 }
+process.exitCode = exitCode;

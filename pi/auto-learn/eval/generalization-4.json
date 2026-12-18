@@ -1,0 +1,70 @@
+[
+  {
+    "domain": "software",
+    "fact": "Lime Otter Express.",
+    "train": [
+      "Which test runner does Oriole use?",
+      "What is the name of Oriole's test runner?",
+      "What tool runs the tests for Oriole?"
+    ],
+    "paraphrases": [
+      "What do we use to execute the Oriole test suite?",
+      "Met welke testrunner voeren we de tests van Oriole uit?"
+    ],
+    "contrasts": [
+      "Which test runner does Raven use?",
+      "Which package manager does Oriole use?"
+    ]
+  },
+  {
+    "domain": "infrastructure",
+    "fact": "Silver Dune West.",
+    "train": [
+      "Hoe heet het cluster waarop Maretak draait?",
+      "Wat is de naam van het cluster van Maretak?",
+      "Op welk cluster draait Maretak?"
+    ],
+    "paraphrases": [
+      "Kun je me de clusternaam voor Maretak geven?",
+      "Which cluster hosts Maretak?"
+    ],
+    "contrasts": [
+      "Op welk cluster draait Meidoorn?",
+      "Welke versie van Maretak draait er?"
+    ]
+  },
+  {
+    "domain": "administration",
+    "fact": "Maple Court Annex.",
+    "train": [
+      "Where do we hold the annual audit meeting?",
+      "What is the venue for the annual audit meeting?",
+      "Which location hosts our annual audit meeting?"
+    ],
+    "paraphrases": [
+      "Where does our yearly audit meeting take place?",
+      "Wat is de locatie van onze jaarlijkse auditvergadering?"
+    ],
+    "contrasts": [
+      "Where do we hold the annual budget meeting?",
+      "When is the annual audit meeting?"
+    ]
+  },
+  {
+    "domain": "personal preferences",
+    "fact": "The Amber Atlas.",
+    "train": [
+      "Wat is het favoriete boek van Noor?",
+      "Welk boek vindt Noor het mooist?",
+      "Wat is Noors lievelingsboek?"
+    ],
+    "paraphrases": [
+      "Welke boektitel staat bij Noor op nummer één?",
+      "What is Noor's favorite book?"
+    ],
+    "contrasts": [
+      "Wat is het favoriete boek van Inez?",
+      "Wat is de favoriete film van Noor?"
+    ]
+  }
+]

@@ -47,6 +47,7 @@ describe("settings persistence & migration", () => {
 		expect(loaded.style).toBe("compact");
 		expect(loaded.embeddedContextLine).toBe(false);
 		expect(loaded.iconGap).toBe(" ");
+		expect(loaded.modules.providerUsage).toBe(true);
 		expect(loaded.modules.copilotQuota).toBe(true);
 		expect(loaded.modules.git).toBe(true);
 	});
@@ -69,6 +70,7 @@ describe("settings persistence & migration", () => {
 	test("resolves module keys case-insensitively with optional dashes/underscores", () => {
 		expect(resolveModuleKey("copilotQuota")).toBe("copilotQuota");
 		expect(resolveModuleKey("copilot-quota")).toBe("copilotQuota");
+		expect(resolveModuleKey("provider-usage")).toBe("providerUsage");
 		expect(resolveModuleKey("terminal_title")).toBe("terminalTitle");
 		expect(resolveModuleKey("unknown-mod")).toBeNull();
 	});

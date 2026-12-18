@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SYMBOLS } from "../symbols.ts";
 
 mock.module("@earendil-works/pi-tui", () => ({
 	visibleWidth: (text: string) => text.length,
@@ -85,6 +86,7 @@ function createHarness() {
 
 	const ctx = {
 		hasUI: true,
+		modelRegistry: { getProvider: () => undefined, getProviderAuth: async () => undefined },
 		model: {
 			id: "claude-sonnet-4-5",
 			provider: "anthropic",
@@ -185,8 +187,37 @@ describe("nerdFooterExtension lifecycle & /footer commands", () => {
 		expect(rendered[0]).toContain("main");
 		expect(rendered[0]).toContain("22%");
 
+		const discoveredModel = "newly-discovered-codex-model";
+		h.ctx.model.provider = "openai-codex";
+		h.ctx.model.id = discoveredModel;
+		statuses.set("daybreak", "Daybreak Blue · confirmed");
+		const daybreak = footer.render(140);
+		expect(daybreak).toHaveLength(1);
+		expect(daybreak[0]).toContain(`${SYMBOLS.openai}  Daybreak Blue`);
+		expect(daybreak[0]).not.toContain(discoveredModel);
+		statuses.delete("daybreak");
+		h.ctx.model.provider = "anthropic";
+		h.ctx.model.id = "claude-sonnet-4-5";
+
 		const footerCmd = h.commands.get("footer");
 		expect(footerCmd).toBeDefined();
+
+		const activeGoal = "Pursuing goal (2K / 50K)";
+		statuses.set("pi-goal", activeGoal);
+		expect(footer.render(140)).toHaveLength(1);
+		expect(footer.render(140)[0]).toContain(`${SYMBOLS.goal}  ${activeGoal}`);
+		for (const status of ["Goal paused (/goal resume)", "Goal unmet (50K / 50K)", "Goal achieved (39s)"]) {
+			statuses.set("pi-goal", status);
+			expect(footer.render(140)[0]).toContain(status);
+		}
+		await footerCmd!.handler("disable goal", h.ctx);
+		expect(footer.render(140)).toHaveLength(1);
+		expect(footer.render(140)[0]).not.toContain(SYMBOLS.goal);
+		await footerCmd!.handler("enable goal", h.ctx);
+		expect(footer.render(140)[0]).toContain("Goal achieved (39s)");
+		statuses.set("pi-goal", ""); // pi-goal clears its status with an empty string
+		expect(footer.render(140)).toHaveLength(1);
+		expect(footer.render(140)[0]).not.toContain(SYMBOLS.goal);
 
 		statuses.set("auto-mode", "Guardian: balanced");
 		expect(footer.render(180)[1]).toContain("Guardian: balanced");
@@ -204,6 +235,13 @@ describe("nerdFooterExtension lifecycle & /footer commands", () => {
 		await footerCmd!.handler("disable autoMode", h.ctx);
 		expect(footer.render(180)[0]).not.toContain("balanced");
 		expect(footer.render(180)[1]).toContain("Guardian: balanced");
+
+		statuses.set("daybreak", "Daybreak Blue · ready");
+		await footerCmd!.handler("disable model", h.ctx);
+		const noModel = footer.render(180);
+		expect(noModel[0]).not.toContain("Daybreak");
+		expect(noModel[1]).toContain("Daybreak Blue · ready");
+		statuses.delete("daybreak");
 
 		// Disabling only the editor module restores Pi's default editor while keeping the custom footer
 		await footerCmd!.handler("disable editor", h.ctx);

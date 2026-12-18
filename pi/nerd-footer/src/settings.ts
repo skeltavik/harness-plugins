@@ -15,10 +15,12 @@ export const MODULE_KEYS: readonly FooterModuleKey[] = [
 	"tokens",
 	"tps",
 	"cache",
+	"providerUsage",
 	"copilotQuota",
 	"context",
 	"autoMode",
 	"copilotRoute",
+	"goal",
 ] as const;
 
 export const MODULE_DESCRIPTIONS: Record<FooterModuleKey, string> = {
@@ -32,10 +34,12 @@ export const MODULE_DESCRIPTIONS: Record<FooterModuleKey, string> = {
 	tokens: "Session input/output token counts (↑ / ↓)",
 	tps: "Live and finalized generation throughput (tk/s)",
 	cache: "Latest prompt cache hit rate and cached read tokens",
-	copilotQuota: "GitHub Copilot premium quota indicator (auto-hides if unconfigured)",
+	providerUsage: "Account usage and quota for configured providers",
+	copilotQuota: "Include GitHub Copilot in provider usage",
 	context: "Context window progress track or right-side badge",
 	autoMode: "Companion badge for pi-guardian (auto-mode:state event)",
 	copilotRoute: "Companion label/status for copilot-auto & fusion routing",
+	goal: "Companion badge for pi-goal status and usage",
 };
 
 export function createDefaultModules(): FooterModulesConfig {
@@ -50,10 +54,12 @@ export function createDefaultModules(): FooterModulesConfig {
 		tokens: true,
 		tps: true,
 		cache: true,
+		providerUsage: true,
 		copilotQuota: true,
 		context: true,
 		autoMode: true,
 		copilotRoute: true,
+		goal: true,
 	};
 }
 

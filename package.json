@@ -2,12 +2,15 @@
   "name": "harness-plugins",
   "private": true,
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "scripts": {
     "plugins": "node pi/compat/repo.mjs list",
     "check:inventory": "node pi/compat/repo.mjs verify",
     "test:inventory": "node --test pi/compat/repo.test.mjs pi/compat/dsh-package.test.mjs",
-    "check": "node pi/compat/repo.mjs check"
+    "check": "node pi/compat/repo.mjs check",
+    "bench:offline": "node pi/benchmarks/compare.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
@@ -15,6 +18,11 @@
     "@earendil-works/pi-tui": "*"
   },
   "pi": {
-    "extensions": ["./pi/nerd-footer/src/index.ts", "./pi/pi-guardian/src/index.ts", "./pi/next-prompt/src/index.ts"]
+    "extensions": [
+      "./pi/nerd-footer/src/index.ts",
+      "./pi/pi-guardian/src/index.ts",
+      "./pi/next-prompt/src/index.ts",
+      "./pi/auto-learn/src/index.ts"
+    ]
   }
 }
