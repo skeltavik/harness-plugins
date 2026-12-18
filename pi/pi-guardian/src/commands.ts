@@ -1,6 +1,4 @@
 import { configuredEmbeddingModel } from "./pi-config.ts";
-import { join } from "node:path";
-import { categoryKey } from "./learning.ts";
 import { loadSettings } from "./settings.ts";
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -8,7 +6,7 @@ import { isValidTrustedToolPattern } from "./learning.ts";
 import { inspectActionContext } from "./action-context.ts";
 import { formatStage2ModelSpec, isStage2RouteEntry, type Stage2ModelSpec } from "./settings.ts";
 import { CLASSIFIER_SELECTION_REQUIRED, findChatModel, listAvailableChatModels, listAvailableClassifiers, pickStage2Models, resolveActiveClassifier } from "./pi-models.ts";
-import { PROFILES, RISK_SCORE_MAP, type Verdict } from "./policy.ts";
+import { PROFILES, RISK_SCORE_MAP } from "./policy.ts";
 import { awaitProvider } from "./provider-request.ts";
 import { INTENT_TIMEOUT_MS, UNRESOLVED_INTENT_TARGET, getSettingsPath, truncateText } from "./shared.ts";
 import { SENSITIVE_READ_REASON, isDirectSensitiveRead } from "./paths.ts";

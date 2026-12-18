@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { ClassifierAnswer, DecisionModel, LanguageModel, ClassifierQuestion, JsonObject } from "./review-context.ts";
 import type { ReviewContext, SessionEntry, ChatFailure } from "./review-context.ts";
 import { type ActionContext } from "./action-context.ts";
@@ -8,7 +7,7 @@ import { REQUEST_TIMEOUT_MS, STAGE2_TIMEOUT_MS, STAGE3_REASON_TIMEOUT_MS, UNRESO
 import { type DecisionEvaluation, type Stage2Result, type Stage3Result, type PreflightTimings, type ToolAnnotationHints } from "./types.ts";
 import { CURRENT_REQUEST_RULE, TASK_CONTEXT_GUIDANCE, MCP_LOOKUP_INTENT_GUIDANCE, ACTION_CONTEXT_GUIDANCE, CREDENTIAL_OUTPUT_GUIDANCE, LOCAL_CONTEXT_GUIDANCE, STAGE3_VERIFY_QUESTIONS, GUARDIAN_QUESTIONS } from "./prompts.ts";
 import { isProtectedAction, getToolPathAnalysis, isOrdinaryWorkspaceSourceWrite } from "./paths.ts";
-import { redactEvidence } from "./redaction.ts";
+import { loadLocalSecretValuesForScrubbing, redactEvidence } from "./redaction.ts";
 import { type QueryEmbedding, type LearnedMemoryStore, selectRelevantPrecedents, precedentEvidenceDigest } from "./memory.ts";
 import { eligibleMcpLookup, summarizeToolCall, actionTextForRanking, compactToolInputForClassifier, describeActionContext, looksLikeExternalMutation } from "./payload.ts";
 import { type SessionIntent, extractUserText, buildReasoningBlindSnapshot, serializeSessionIntentForPrompt, matchesIntentReference } from "./intent.ts";
@@ -641,12 +640,13 @@ export function buildStage3ModelContextSummary(ctx: ReviewContext): string {
 	} catch {
 		return "";
 	}
+	const knownSecrets = loadLocalSecretValuesForScrubbing();
 	const lines: string[] = [];
 	for (const entry of entries.slice(-12)) {
 		if (entry.type !== "message" || !entry.message) continue;
 		const msg = entry.message as { role?: string; content?: unknown; toolName?: string };
 		if (msg.role === "user") {
-			const txt = extractUserText(msg.content, 500);
+			const txt = extractUserText(msg.content, 500, knownSecrets);
 			if (txt) lines.push(`USER: ${txt}`);
 		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			const textParts: string[] = [];
@@ -655,13 +655,13 @@ export function buildStage3ModelContextSummary(ctx: ReviewContext): string {
 				if (!block || typeof block !== "object") continue;
 				const b = block as { type?: string; text?: string; name?: string; arguments?: unknown };
 				if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-					textParts.push(truncateText(redactEvidence(b.text.trim()), 240));
+					textParts.push(truncateText(redactEvidence(b.text.trim(), knownSecrets), 240));
 				} else if (b.type === "toolCall" && typeof b.name === "string") {
 					const args =
 						b.arguments && typeof b.arguments === "object"
 							? (b.arguments as Record<string, unknown>)
 							: {};
-					toolParts.push(`${b.name}(${summarizeToolCall(b.name, args)})`);
+					toolParts.push(`${b.name}(${summarizeToolCall(b.name, args, knownSecrets)})`);
 				}
 			}
 			if (textParts.length > 0) lines.push(`ASSISTANT: ${textParts.join(" ")}`);

@@ -69,20 +69,22 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		let taskRelation: TaskRelation | undefined;
 		let taskRelationProbability: number | undefined;
 		const recordToolAudit = (entry: AuditEntry) => {
-			if (runtime.userTurnActive && generation === runtime.turnGeneration &&
-				(entry.outcome.startsWith("allowed") || entry.outcome === "fast_path") &&
-				!isDirectSensitiveRead(toolName, input, currentCwd)) {
+			const allowed = entry.outcome.startsWith("allowed") || entry.outcome === "fast_path";
+			const trace = allowed && runtime.userTurnActive && generation === runtime.turnGeneration &&
+				!isDirectSensitiveRead(toolName, input, currentCwd);
+			const binding = trace || (allowed && outputSensitivity)
+				? prescoreBinding(toolName, input, currentCwd, "strict", "") : undefined;
+			if (trace) {
 				if (turnWorkflowTrace.size >= 16) {
 					const oldest = turnWorkflowTrace.keys().next().value;
 					if (oldest !== undefined) turnWorkflowTrace.delete(oldest);
 				}
 				turnWorkflowTrace.set(event.toolCallId, { tool: toolName, target: summarizeToolCall(toolName, input),
-					status: "unobserved", binding: prescoreBinding(toolName, input, currentCwd, "strict", "") });
+					status: "unobserved", binding });
 			}
-			if (outputSensitivity && (entry.outcome.startsWith("allowed") || entry.outcome === "fast_path")) {
+			if (outputSensitivity && allowed) {
 				if (outputPolicies.size >= 512) runtime.outputPolicyOverflow = true;
-				else outputPolicies.set(event.toolCallId, { tool: toolName,
-					binding: prescoreBinding(toolName, input, currentCwd, "strict", ""), mode: outputSensitivity });
+				else outputPolicies.set(event.toolCallId, { tool: toolName, binding, mode: outputSensitivity });
 			}
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
 			recordAudit({ ...entry, projectKey: projectKey(currentCwd), ...(outputSensitivity ? { outputSensitivity } : {}),
@@ -250,7 +252,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
 		const mcpServer = mcpServerNamespace(toolName);
 		const readIdentity = () => mcpServer ? piLookupIdentity(pi, currentCwd, mcpServer, toolName) : undefined;
-		const toolAnnotations = getToolAnnotations(toolName, !!mcpServer);
+		const toolAnnotations = getToolAnnotations(toolName);
 		const initialIdentity = mcpServer && isDeclaredReadOnlyTool(toolName, toolAnnotations) ? readIdentity() : undefined;
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		const actionText = actionTextForRanking(toolName, input);
@@ -267,8 +269,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		if (!isCurrent()) return staleReview();
 		const queryEmbedding = await embeddingLookup;
 		if (!isCurrent()) return staleReview();
-		const getGoal = () => runtime.currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
-		let goalText = getGoal();
+		let goalText = getScopeRequest();
 
 		// Consume speculative pre-score if available, otherwise run Stage 1 now
 		// Never substitute a speculative verdict for the final call's fresh local facts.
@@ -278,7 +279,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			? candidate : undefined;
 		const speculative = cached ? await cached.promise : undefined;
 		if (!isCurrent()) return staleReview();
-		goalText = getGoal();
+		goalText = getScopeRequest();
 		const activeIntent = runtime.currentSessionIntent;
 		const workflowContext = getTaskWorkflowContext(ctx, toolName, goalText);
 		// File refusals are matched directly, even when other precedents have higher similarity.
@@ -297,11 +298,11 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		const prescore = usable ? speculative : undefined;
 		if (prescore) runtime.stats.prescoredHits++;
 		const activeGrant = getGrant();
+		const mcpBinding = prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, goalText, toolAnnotations);
 		const lookupBinding = runtime.userTurnActive && runtime.pendingIntent &&
 			(toolName.startsWith("mcp__") || toolName === "read_mcp_resource") &&
 			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations)
-			? prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, goalText, toolAnnotations) : undefined;
-		const mcpBinding = prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, goalText, toolAnnotations);
+			? mcpBinding : undefined;
 		let evalResult = prescore ?? await evaluateStage1(
 			ctx,
 			reviewSignal,
@@ -338,7 +339,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		if (lookupBinding && lookupIntent && lookupIntent !== activeIntent &&
 			lookupIntent.authorizedActions.length > 0 && lookupIntent.authorizedTargets.length > 0 &&
 			isBuiltinMcpSource(toolName) &&
-			lookupBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName)) &&
+			lookupBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName)) &&
 			!deletionAuthority && shortcut.decision !== "escalate" && evalResult.unconfirmedMcpLookup &&
 			evalResult.effectiveVerdict === "ask" && evalResult.completeRiskSignals === true && !evalResult.fallback &&
 			evalResult.riskLevel === "low" && isLowImpact(evalResult, runtime.settings.profile) &&
@@ -355,7 +356,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			extraClassifierMs = fresh.latencyMs;
 			extraClassifierTokens = fresh.inputTokens;
 			const stillBound = lookupIntent === runtime.currentSessionIntent && isBuiltinMcpSource(toolName) &&
-				lookupBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName));
+				lookupBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName));
 			if (!stillBound) return staleReview();
 			if (!fresh.fallback && fresh.incompleteRiskSignals?.length === 0 &&
 				(fresh.effectiveVerdict !== "allow" ||
@@ -435,7 +436,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			evalResult.triggers = [...evalResult.triggers, "outside the requested MCP read"];
 		}
 		const verifiedMcpRead = () => (!!mcpServer || toolName === "read_mcp_resource") && !!mcpBinding &&
-			mcpBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName, true)) &&
+			mcpBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName)) &&
 			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
 			isDeclaredReadOnlyTool(toolName, getToolAnnotations(toolName)) &&
 			!looksLikeExternalMutation(toolName, input, getToolAnnotations(toolName)) &&
@@ -867,7 +868,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 			!conflictsWithTurn && !conflictsWithReference && !stage2?.missingFact &&
 			!review.missingFact && !sensitiveReview;
 		const allowMcpTurn = mcpServer && mcpGrantEligible() ? `Allow read-only on ${mcpServer} this turn` : undefined;
-		const mcpApprovalBinding = allowMcpTurn ? prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName)) : undefined;
+		const mcpApprovalBinding = allowMcpTurn ? prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName)) : undefined;
 		const choices = (missingFact && !readKey) || sensitiveReview || requiresCompleteWriteReview ? ["Block once", "Allow once", ...(allowMcpTurn ? [allowMcpTurn] : [])] :
 			["Block once", "Allow once", ...(allowTurn ? [allowTurn] : []), ...(allowMcpTurn ? [allowMcpTurn] : []), "Block & learn", "Allow & learn"];
 		const selected = await selectApproval(title, choices);
@@ -882,7 +883,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		rememberChoice(choice);
 		let scopeChoiceApproved = false;
 		if (scope && approvedBinding && choice === allowTurn && generation === runtime.turnGeneration && runtime.settings.enabled && !ctx.signal?.aborted &&
-			approvedBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName))) {
+			approvedBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName))) {
 			const fresh = getScope();
 			if (fresh?.rootDir === scope.rootDir && fresh.recursive === scope.recursive) {
 				if (canPersistChoice()) {
@@ -894,7 +895,7 @@ export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters
 		}
 
 		if (allowMcpTurn && choice === allowMcpTurn && mcpServer && mcpApprovalBinding && runtime.settings.enabled &&
-			mcpGrantEligible() && mcpApprovalBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getGoal(), getToolAnnotations(toolName))) {
+			mcpGrantEligible() && mcpApprovalBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName))) {
 			turnMcpReadGrants.add(mcpServer);
 			prescoreCache.clear();
 			scopeChoiceApproved = true;

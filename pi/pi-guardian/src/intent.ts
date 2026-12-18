@@ -1,5 +1,3 @@
-import { join } from "node:path";
-import { resolve } from "node:path";
 import type { JsonObject } from "./review-context.ts";
 import type { ReviewContext, SessionEntry, ChatFailure, Transcript } from "./review-context.ts";
 import { type Stage2ModelSpec } from "./settings.ts";
@@ -75,23 +73,20 @@ export function buildReasoningBlindSnapshot(ctx: Transcript): {
 	}
 
 	const knownSecrets = loadLocalSecretValuesForScrubbing();
-	const userMessages: string[] = [];
-	const recentTools: Array<{ tool: string; target: string; turnIndex: number; status: WorkflowStep["status"]; id?: string; request?: string }> = [];
-	let turnIndex = 0;
-	let turnRequest: string | undefined;
+	// Keep references only for this synchronous snapshot. Redact and summarize
+	// after selecting the window, never cache raw arguments across reviews.
+	const users: unknown[] = [];
+	const recentTools: Array<{ tool: string; args: Record<string, unknown>; turnIndex: number; status: WorkflowStep["status"]; id?: string }> = [];
 	const byId = new Map<string, (typeof recentTools)[number]>();
 
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const msg = entry.message as { role?: string; content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean };
 		if (msg.role === "user") {
-			turnIndex++;
-			const text = extractUserText(msg.content, 1600, knownSecrets);
-			turnRequest = text ? truncateText(text, 300) : undefined;
-			if (text) userMessages.push(text);
+			users.push(msg.content);
 		} else if (msg.role === "toolResult") {
 			const step = typeof msg.toolCallId === "string" ? byId.get(msg.toolCallId) : undefined;
-			if (step && step.turnIndex === turnIndex && msg.toolName === step.tool && typeof msg.isError === "boolean") {
+			if (step && step.turnIndex === users.length - 1 && msg.toolName === step.tool && typeof msg.isError === "boolean") {
 				step.status = msg.isError ? "error" : "returned";
 			}
 		} else if (msg.role === "assistant" && Array.isArray(msg.content)) {
@@ -103,32 +98,48 @@ export function buildReasoningBlindSnapshot(ctx: Transcript): {
 						b.arguments && typeof b.arguments === "object"
 							? (b.arguments as Record<string, unknown>)
 							: {};
-					const step = { tool: b.name, target: summarizeToolCall(b.name, args, knownSecrets),
-						turnIndex, status: "unobserved" as WorkflowStep["status"], id: b.id, request: turnRequest };
+					const step = { tool: b.name, args, turnIndex: users.length - 1,
+						status: "unobserved" as WorkflowStep["status"], id: b.id };
 					recentTools.push(step);
 					if (typeof b.id === "string") byId.set(b.id, step);
 					if (recentTools.length > 16) {
 						const removed = recentTools.shift();
-						if (removed?.id && byId.get(removed.id) === removed) byId.delete(removed.id);
+						if (removed?.id !== undefined && byId.get(removed.id) === removed) byId.delete(removed.id);
 					}
 				}
 			}
 		}
 	}
 
-	const selectedUserMessages =
-		userMessages.length <= 6
-			? userMessages
-			: [userMessages[0], ...userMessages.slice(-5)];
+	const texts = new Map<number, string>();
+	const userText = (index: number) => {
+		if (!texts.has(index)) texts.set(index, extractUserText(users[index], 1600, knownSecrets));
+		return texts.get(index)!;
+	};
+	const trustedUserMessages: string[] = [];
+	const first = users.findIndex((_, i) => userText(i) !== "");
+	if (first >= 0) {
+		for (let i = users.length - 1; i > first && trustedUserMessages.length < 5; i--) {
+			const text = userText(i);
+			if (text) trustedUserMessages.unshift(text);
+		}
+		trustedUserMessages.unshift(userText(first));
+	}
 
+	const tools = recentTools.map(({ tool, args, turnIndex, status }) => ({
+		tool, target: summarizeToolCall(tool, args, knownSecrets), turnIndex, status,
+	}));
 	return {
-		trustedUserMessages: selectedUserMessages,
-		recentToolCalls: recentTools.slice(-8).map(({ tool, target }) => ({ tool, target })),
-		workflowSteps: recentTools.filter(step => step.status !== "unobserved").slice(-8).map(step => ({
-			tool: step.tool, target: step.target, status: step.status,
-			turn: step.turnIndex === turnIndex ? "current" : "previous",
-			...(step.request ? { user_request: step.request } : {}),
-		})),
+		trustedUserMessages,
+		recentToolCalls: tools.slice(-8).map(({ tool, target }) => ({ tool, target })),
+		workflowSteps: tools.filter(step => step.status !== "unobserved").slice(-8).map(step => {
+			const request = userText(step.turnIndex);
+			return {
+				tool: step.tool, target: step.target, status: step.status,
+				turn: step.turnIndex === users.length - 1 ? "current" : "previous",
+				...(request ? { user_request: truncateText(request, 300) } : {}),
+			};
+		}),
 	};
 }
 

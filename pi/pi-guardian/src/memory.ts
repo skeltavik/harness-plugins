@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import type { ReadKind } from "./types.ts";
 import { basename, resolve } from "node:path";
@@ -9,7 +8,7 @@ import { replaceStateFile, withStateLock } from "./state-file.ts";
 import { type RiskCategory } from "./policy.ts";
 import { MAX_MEMORY_RECORDS, MAX_PRECEDENTS_PER_EVAL, getMemoryPath, truncateText } from "./shared.ts";
 import { type ToolAnnotationHints, type ToolAnnotationLookup } from "./types.ts";
-import { isPathInsideWorkspace, isReadSensitivePath, isWriteSensitivePath, isSelfProtectionWriteTarget, grantTargetPath, isTmpPath } from "./paths.ts";
+import { resolveRealPathBestEffort, isPathInsideWorkspace, isReadSensitivePath, isWriteSensitivePath, isSelfProtectionWriteTarget, grantTargetPath, isTmpPath } from "./paths.ts";
 import { redactSecrets, redactEvidence } from "./redaction.ts";
 import { looksLikeExternalMutation, prescoreBinding } from "./payload.ts";
 
@@ -427,12 +426,20 @@ export function retrieveRankedPrecedents(
 	const resolvedCwd = resolve(cwd);
 	const fileDigest = preparedFileDigest === undefined && input && store.precedents.some(p => p.fileChangeDigest)
 		? digestFileChange(toolName, input, cwd) : preparedFileDigest;
+	// Multiple precedents often share one root. Resolve scope once per
+	// distinct root, but never reuse a filesystem observation across calls.
+	const projectMatches = new Map<string, boolean>();
+	const currentRoot = resolveRealPathBestEffort(resolvedCwd);
 	const candidates: RankableLearned[] = [];
 	for (const p of store.precedents) {
 		// A path-only historical refusal cannot identify the contents of a planned write.
 		if ((isLearnedFileBlock(p) || p.fileChangeDigest) && !matchesFileBlock(p, toolName, resolvedCwd, fileDigest)) continue;
 		const pResolved = p.scope === "project" && p.projectCwd ? resolve(p.projectCwd) : undefined;
-		const sameProject = pResolved ? pResolved === resolvedCwd : false;
+		if (pResolved && !projectMatches.has(pResolved)) {
+			// A symlink alias of this exact project is not a grant to its descendants.
+			projectMatches.set(pResolved, pResolved === resolvedCwd || resolveRealPathBestEffort(pResolved) === currentRoot);
+		}
+		const sameProject = !!pResolved && projectMatches.get(pResolved) === true;
 		if (p.scope !== "global" && !sameProject) continue;
 		// Exact read grants are evaluated locally. A model must never infer a broader scope from them.
 		if (p.readPreference) continue;

@@ -219,30 +219,31 @@ export function tokenize(text: string): string[] {
 
 /** BM25 scores of `query` against each document, normalized to [0, 1] by the best possible self-score. */
 export function bm25Scores(query: string, docs: string[], k1 = 1.2, b = 0.75): number[] {
-	const docTokens = docs.map(tokenize);
-	const qTokens = Array.from(new Set(tokenize(query)));
-	if (docs.length === 0 || qTokens.length === 0) return docs.map(() => 0);
-	const avgLen = docTokens.reduce((s, d) => s + d.length, 0) / docs.length || 1;
-	const df = new Map<string, number>();
-	for (const toks of docTokens) for (const t of new Set(toks)) df.set(t, (df.get(t) ?? 0) + 1);
-	const idf = (t: string) => {
-		const n = df.get(t) ?? 0;
-		return Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
-	};
-	const raw = docTokens.map((toks) => {
-		const tf = new Map<string, number>();
-		for (const t of toks) tf.set(t, (tf.get(t) ?? 0) + 1);
-		let score = 0;
-		for (const q of qTokens) {
-			const f = tf.get(q) ?? 0;
-			if (f === 0) continue;
-			score += (idf(q) * f * (k1 + 1)) / (f + k1 * (1 - b + (b * toks.length) / avgLen));
+	const scores = docs.map(() => 0);
+	if (!docs.length) return scores;
+	// Only query terms need postings. Keep full document lengths for BM25
+	// normalization and score in query order to preserve tie-breaking.
+	const postings = new Map<string, Map<number, number>>();
+	for (const token of tokenize(query)) if (!postings.has(token)) postings.set(token, new Map());
+	if (!postings.size) return scores;
+	const lengths = docs.map((doc, i) => {
+		const tokens = tokenize(doc);
+		for (const token of tokens) {
+			const hits = postings.get(token);
+			if (hits) hits.set(i, (hits.get(i) ?? 0) + 1);
 		}
-		return score;
+		return tokens.length;
 	});
-	// Upper bound: every query term present once in an average-length doc.
-	const maxPossible = qTokens.reduce((s, q) => s + idf(q), 0) || 1;
-	return raw.map((s) => Math.min(1, s / maxPossible));
+	const avgLen = lengths.reduce((sum, length) => sum + length, 0) / docs.length || 1;
+	let maxPossible = 0;
+	for (const hits of postings.values()) {
+		const idf = Math.log(1 + (docs.length - hits.size + 0.5) / (hits.size + 0.5));
+		maxPossible += idf;
+		for (const [i, f] of hits) {
+			scores[i] += (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * lengths[i]) / avgLen));
+		}
+	}
+	return scores.map(score => Math.min(1, score / maxPossible));
 }
 
 export function cosine(a: ArrayLike<number>, b: ArrayLike<number>): number {

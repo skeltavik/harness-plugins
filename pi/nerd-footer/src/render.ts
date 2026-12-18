@@ -214,7 +214,8 @@ export function renderStatusBar(input: StatusBarRenderInput): string {
 	// 8. Generation throughput (tk/s)
 	if (modules.tps && input.tps) {
 		const tpsToken: ThemeColor = input.tps.live ? "border" : "muted";
-		rightSegments.push(theme.fg(tpsToken, formatTokensPerSec(input.tps.tps)));
+		const rate = formatTokensPerSec(input.tps.tps);
+		rightSegments.push(theme.fg(tpsToken, input.tps.live ? `~${rate}` : `avg ${rate}`));
 	}
 
 	// 9. Prompt cache hit rate

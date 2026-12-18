@@ -66,7 +66,7 @@ Every feature is isolated into its own module and can be toggled live via `/foot
 | `session` | `true` | Active Pi session name tag |
 | `mcp` | `true` | Connected vs configured MCP server counter (`mcp.json` + `.pi/mcp.json`) |
 | `tokens` | `true` | Cumulative session token I/O (`↑` / `↓`) |
-| `tps` | `true` | Live streaming and finalized generation throughput (`tk/s`) |
+| `tps` | `true` | Live estimate (`~`) and last LLM call average (`avg`) in `tk/s`, including request latency but excluding tool execution |
 | `cache` | `true` | Latest prompt cache hit rate + cached read tokens |
 | `providerUsage` | `true` | Account usage for the active model provider |
 | `copilotQuota` | `true` | Include GitHub Copilot in `providerUsage` (keeps existing settings working) |
