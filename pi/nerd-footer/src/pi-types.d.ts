@@ -18,6 +18,7 @@ declare module "@earendil-works/pi-ai" {
 
 	export interface AssistantMessage {
 		role: "assistant";
+		durationMs?: number;
 		usage: Usage;
 		[key: string]: unknown;
 	}
@@ -183,7 +184,7 @@ declare module "@earendil-works/pi-coding-agent" {
 		on(event: "agent_settled", handler: (event: unknown, ctx: ExtensionContext) => Promise<void> | void): void;
 		on(
 			event: "message_start",
-			handler: (event: { message: { role: string } }, ctx: ExtensionContext) => Promise<void> | void,
+			handler: (event: { message: { role: string; timestamp?: number } }, ctx: ExtensionContext) => Promise<void> | void,
 		): void;
 		on(
 			event: "message_update",

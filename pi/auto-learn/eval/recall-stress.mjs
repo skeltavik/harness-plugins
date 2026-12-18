@@ -2,22 +2,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { calibrate, decideRecall, signature } from "../src/recall.mjs";
 
-// Generated labels describe independent fixture projects. All examples and probes live
-// in one index so a wrong neighbor can actually win. Only suffixes vary in training.
+import { recallStressFixture } from "./recall-fixture.mjs";
+
 export function stressRecall() {
   const encode = text => signature(text, "fixture-key", "fixture-scope");
-  const topics = ["copper","cobalt","amber","indigo","violet","ochre","silver","jade"];
-  const examples = [], probes = [];
-  for (const [i, topic] of topics.entries()) {
-    const root = topic+" pipeline"+i+" batch"+i+" schedule"+i;
-    for (const suffix of ["alpha","beta","gamma"]) examples.push({ ...encode(root+" "+suffix), label:topic });
-    for (const suffix of ["release","rollout","preview","restart"]) {
-      probes.push([encode(root+" "+suffix),topic]);
-      probes.push([encode("never "+root+" "+suffix),undefined]);
-      probes.push([encode(topic+" pipeline"+i+" unrelated "+suffix),undefined]);
-      probes.push([encode("unseen"+i+" remote unrelated "+suffix),undefined]);
-    }
-  }
+  const { examples, probes } = recallStressFixture(encode);
   const { threshold } = calibrate(examples);
   const scores = {
     nearest: {correctOverrides:0,wrongOverrides:0,abstentions:0},

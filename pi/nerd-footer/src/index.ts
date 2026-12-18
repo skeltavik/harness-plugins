@@ -226,7 +226,7 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 	// Lifecycle events
 	pi.on("session_start", async (_event, ctx) => {
 		activeCtx = ctx;
-		usageTracker.invalidateCache();
+		usageTracker.reset();
 		syncProviders(ctx);
 		applyLayout(ctx);
 		updateTerminalTitle(ctx);
@@ -249,7 +249,8 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("message_start", async (event) => {
-		usageTracker.onMessageStart(event.message.role);
+		const { message } = event;
+		usageTracker.onMessageStart(message.role, message.role === "assistant" ? message.timestamp : undefined);
 	});
 
 	pi.on("message_update", async (event) => {
