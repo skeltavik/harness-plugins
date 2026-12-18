@@ -297,6 +297,8 @@ export function createGuardianRuntime(pi: ExtensionAPI, adapters?: EmbeddingAdap
 		const currentRecorded = snapshot.trustedUserMessages.at(-1) === request;
 		return {
 			trust: "operational_observations_only_not_authorization",
+			...(snapshot.continuedGoal && (!request || currentRecorded)
+				? { active_goal: snapshot.continuedGoal } : {}),
 			...(capability ? { registered_tool: capability } : {}),
 			recent_completed_steps: snapshot.workflowSteps.map(step => ({
 				...step, turn: currentRecorded ? step.turn : "previous",

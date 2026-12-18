@@ -45,9 +45,20 @@ export function extractUserText(content: unknown, maxLen: number, knownSecrets?:
 	return truncateText(redactEvidence(parts.join("\n"), knownSecrets), maxLen);
 }
 
+// Pi Goal persists state separately from its continuation messages. Neither is user consent.
+// Match the latest state to the event that actually resumed work, not a quoted goal or tool result.
+function continuedObjective(state: unknown, event: unknown, secrets: LocalSecret[]): string | undefined {
+	const goal = (state as { goal?: { id?: unknown; status?: unknown; objective?: unknown } } | null)?.goal;
+	const details = event as { kind?: unknown; goal?: { id?: unknown } } | null;
+	if (goal?.status !== "active" || typeof goal.id !== "string" || !goal.id.trim() ||
+		typeof goal.objective !== "string" || details?.goal?.id !== goal.id ||
+		(details.kind !== "continuation" && details.kind !== "resumed" && details.kind !== "active")) return;
+	return extractUserText(goal.objective, 640, secrets) || undefined;
+}
+
 /**
  * Reasoning-blind evidence builder (Claude Code Auto Mode + Codex Guardian trust boundary):
- * - Captures ONLY trusted user messages + structured recent tool calls (name + compact target).
+ * - Keeps the optional untrusted continuation objective separate from trusted user messages.
  * - Preserves the FIRST user message (session anchor) alongside the most recent 5 user messages
  *   so long sessions never lose sight of the original goal.
  * - Strips raw assistant prose and raw tool-result bodies so untrusted content cannot inject
@@ -62,6 +73,7 @@ export type WorkflowStep = {
 };
 export function buildReasoningBlindSnapshot(ctx: Transcript): {
 	trustedUserMessages: string[];
+	continuedGoal?: string;
 	recentToolCalls: Array<{ tool: string; target: string }>;
 	workflowSteps: WorkflowStep[];
 } {
@@ -76,13 +88,18 @@ export function buildReasoningBlindSnapshot(ctx: Transcript): {
 	// Keep references only for this synchronous snapshot. Redact and summarize
 	// after selecting the window, never cache raw arguments across reviews.
 	const users: unknown[] = [];
+	let goalState: unknown, goalEvent: unknown;
 	const recentTools: Array<{ tool: string; args: Record<string, unknown>; turnIndex: number; status: WorkflowStep["status"]; id?: string }> = [];
 	const byId = new Map<string, (typeof recentTools)[number]>();
 
 	for (const entry of entries) {
+		if (entry.type === "custom" && entry.customType === "pi-goal") goalState = entry.data;
+		if (entry.type === "custom_message" && entry.customType === "pi-goal-event") goalEvent = entry.details;
 		if (entry.type !== "message") continue;
 		const msg = entry.message as { role?: string; content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean };
 		if (msg.role === "user") {
+			// A new user turn takes priority, even if the extension keeps updating its usage counters.
+			goalEvent = undefined;
 			users.push(msg.content);
 		} else if (msg.role === "toolResult") {
 			const step = typeof msg.toolCallId === "string" ? byId.get(msg.toolCallId) : undefined;
@@ -129,8 +146,10 @@ export function buildReasoningBlindSnapshot(ctx: Transcript): {
 	const tools = recentTools.map(({ tool, args, turnIndex, status }) => ({
 		tool, target: summarizeToolCall(tool, args, knownSecrets), turnIndex, status,
 	}));
+	const continuedGoal = continuedObjective(goalState, goalEvent, knownSecrets);
 	return {
 		trustedUserMessages,
+		...(continuedGoal ? { continuedGoal } : {}),
 		recentToolCalls: tools.slice(-8).map(({ tool, target }) => ({ tool, target })),
 		workflowSteps: tools.filter(step => step.status !== "unobserved").slice(-8).map(step => {
 			const request = userText(step.turnIndex);
