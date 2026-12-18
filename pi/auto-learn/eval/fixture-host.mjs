@@ -1,9 +1,9 @@
 import { join } from "node:path";
-import autoLearn from "../src/index.ts";
+import autoLearn from "./disposable.mjs";
 import { Store } from "../src/store.mjs";
 import { hash } from "../src/patch.mjs";
 
-export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select, model, interpret, registry } = {}) {
+export function fixtureHost(dir, { write = () => ({ action: "none" }), classify = () => {}, select, editor, model, interpret, embeddings, feedbackBindings, registry } = {}) {
   const handlers = new Map(), commands = new Map(), tools = new Map();
   const messages = [], requests = [], screened = [];
   autoLearn({
@@ -12,7 +12,7 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
     on: (name, handler) => handlers.set(name, handler),
     registerCommand: (name, command) => commands.set(name, command.handler),
     registerTool: tool => tools.set(tool.name, tool.execute),
-  }, dir);
+  }, dir, embeddings, feedbackBindings);
   const state = join(dir, "autolearn");
   return {
     messages, requests, screened,
@@ -26,6 +26,7 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
         sessionManager: { getSessionId: () => name, getBranch: () => branch },
         getSystemPromptOptions: () => ({ skills }),
         ui: {
+          editor,
           notify: message => messages.push(message),
           select: select ?? (async (_title, options) => options.includes("Apply") ? "Apply" : options[0]),
         },
@@ -62,6 +63,12 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
         setSkills: value => { skills = value; },
         setEvidence: text => { branch = [{ id: "user", type: "message", message: { role: "user", content: text } }]; },
         input: (text,source="interactive") => handlers.get("input")({text,source},ctx),
+        append(question,answer) {
+          branch.push(
+            {id:"q"+branch.length,type:"message",message:{role:"user",content:question}},
+            {id:"a"+branch.length,type:"message",message:{role:"assistant",content:answer,stopReason:"stop"}},
+          );
+        },
         answered(question,answer) {
           branch=[
             {id:"question",type:"message",message:{role:"user",content:question}},

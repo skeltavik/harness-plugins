@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { realpathSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -46,7 +46,7 @@ function scoreTasks(tasks, projects, retrieve) {
 }
 
 export async function replay() {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-replay-"));
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-replay-"));
   const host = fixtureHost(dir, {
     write({ evidence }) {
       const match = /^= durable project rule: (.+)$/.exec(evidence.at(-1)?.text ?? "");
@@ -58,6 +58,7 @@ export async function replay() {
   try {
     projects.atlas.start();
     await projects.atlas.command("on");
+    await projects.other.command("on");
     for (const task of tasks.filter(task => task.approved)) {
       const id = store.addFact({
         content: task.key + ": " + task.approved,

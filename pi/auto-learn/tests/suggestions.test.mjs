@@ -51,8 +51,8 @@ test("replay missed feedback: a simulated user links the reviewed answer, never 
       assert.equal(dialogs.length, before+1, language);
     }
     assert.deepEqual(store.recall(scope, probes[0]), [{content:facts[0]}], language);
-    // The paraphrase is outside the current order/length constraints.
-    assert.deepEqual(store.recall(scope, probes[1]), [], language);
+    // A word-cue match is a search suggestion, never an authoritative link.
+    assert.deepEqual(store.lookup(scope,probes[1]),{facts:[{content:facts[0]}],linked:false},language);
     assert.equal(store.listFacts(scope).length, facts.length);
     project.stop();
   }

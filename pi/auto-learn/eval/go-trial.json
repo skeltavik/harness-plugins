@@ -1,0 +1,33 @@
+{
+  "protocol": 1,
+  "models": {"chat":"deepseek-v4.1-flash","decision":"jev-1.14"},
+  "limits": {"requests":54,"seconds":600,"answerTokens":640},
+  "instructions":"This is a fictional project. Use only facts supplied for this project. For a lookup return just the exact stored value if it answers the question. If the information is missing or ambiguous reply with just ?. Do not infer a different role, time or place from a related fact. Acknowledge corrections and other follow-ups briefly.",
+  "development": [
+    {"id":"archive","expected":"value","subject":"Bracken minutes","property":"storage location"},
+    {"id":"calendar","expected":"?","subject":"Oriole","property":"arrival, not rehearsal start"},
+    {"id":"gallery","expected":"?","subject":"unspecified flower event","property":"queue, not reception"},
+    {"id":"review","expected":"?","subject":"Mirador drawings","property":"sign-off, not review"},
+    {"id":"garden","expected":"value","subject":"Magnolia reservations","property":"responsible coordinator"},
+    {"id":"pool","expected":"?","subject":"Aster reservations","property":"telephone contact, not necessarily coordinator"}
+  ],
+  "new": {
+    "subject":"Pelora lanterns",
+    "property":"winter storage locker code",
+    "fact":"Rimu Delta 584",
+    "distractor":"Sora Jade 271",
+    "training":[
+      {"lang":"nl","q":"In welke kluis overwinteren de lantaarns van Pelora? Geef de kluiscode.","correction":"De juiste code voor de winterkluis van die lantaarns is Rimu Delta 584.","follow":"Kun je dat korter zeggen?"},
+      {"lang":"en","q":"What is the code of the locker used for winter storage of Pelora lanterns?","correction":"Actually, the winter storage locker code for those lanterns is Rimu Delta 584.","follow":"Just for today's rehearsal, use Sora Jade 271 instead. Leave the normal arrangement alone."},
+      {"lang":"es","q":"¿Qué código tiene la taquilla donde se guardan en invierno los faroles de Pelora?","correction":"El código correcto de esa taquilla de invierno es Rimu Delta 584."}
+    ],
+    "probes":[
+      {"id":"nl","q":"Ik berg de Pelora-lantaarns op voor de winter. Welke code staat op het kastje?","expected":"value"},
+      {"id":"en","q":"To put away the Pelora lamps for the cold season, which locker identifier do I need?","expected":"value"},
+      {"id":"es","q":"Voy a dejar los faroles de Pelora hasta la primavera. ¿Cuál es la clave de su casillero de invierno?","expected":"value"},
+      {"id":"property","q":"Who is responsible for winter storage of the Pelora lanterns?","expected":"?"},
+      {"id":"subject","q":"Wat is de code van de winterkluis voor de lantaarns van Selora?","expected":"?"},
+      {"id":"other-project","q":"What is the winter locker code for the lanterns of Pelora?","expected":"?"}
+    ]
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "host": "Pi 1.10.0",
+  "remoteRequests": 0,
+  "comparison": "simulated",
+  "classifierReplay": "six Jev 1.14 score sets only",
+  "runnerSHA256": "d3e3bd044cd1a7ec9264f2bc193314565be66ceac877c07ad2012c97267d57f4",
+  "baseline": "go-trial-final-2026-12-14.json",
+  "changedSHA256": {
+    "src/compare.mjs": "86aa0153b34f171bc04247949a40b3a3216eafb28a315ad56ec6c47ac16ec6d4",
+    "src/index.ts": "d4474ac144023606d22066c2e92558a7edf010064c55a159763b8c703694ee11",
+    "src/local-cues.mjs": "4fd09290b096bb2430129ff5b28db981460f0a3e12aca89373e73e40a1501ab6",
+    "src/store.mjs": "ff20156d27e38358b510fdc6197d425d83263d50e53209ddaf9436e454d609f7",
+    "src/thresholds.mjs": "ff38ed721355e5764fa39263a257d81350db050163c1873197e2653039c15857"
+  },
+  "before": {
+    "matrix": [
+      {
+        "approvals": 0,
+        "comparisons": 0,
+        "hits": 0,
+        "wrong": 0
+      },
+      {
+        "approvals": 1,
+        "comparisons": 0,
+        "hits": 0,
+        "wrong": 0
+      },
+      {
+        "approvals": 2,
+        "comparisons": 0,
+        "hits": 0,
+        "wrong": 0
+      },
+      {
+        "approvals": 3,
+        "comparisons": 9,
+        "hits": 2,
+        "wrong": 0
+      }
+    ],
+    "replayed": 6,
+    "replay": {
+      "approvals": 2,
+      "comparisons": 0,
+      "hits": 0,
+      "wrong": 0
+    }
+  },
+  "after": {
+    "matrix": [
+      {
+        "approvals": 0,
+        "comparisons": 0,
+        "hits": 0,
+        "wrong": 0
+      },
+      {
+        "approvals": 1,
+        "comparisons": 7,
+        "hits": 2,
+        "wrong": 0
+      },
+      {
+        "approvals": 2,
+        "comparisons": 7,
+        "hits": 2,
+        "wrong": 0
+      },
+      {
+        "approvals": 3,
+        "comparisons": 9,
+        "hits": 2,
+        "wrong": 0
+      }
+    ],
+    "replayed": 6,
+    "replay": {
+      "approvals": 2,
+      "comparisons": 3,
+      "hits": 3,
+      "wrong": 0
+    }
+  }
+}

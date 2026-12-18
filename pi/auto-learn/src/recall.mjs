@@ -62,7 +62,7 @@ function overlap(a, b, threshold) {
   return { hits, union };
 }
 
-function vote(query, neighbors, threshold) {
+function vote(query, neighbors, threshold, minimum=2) {
   let winner;
   for (const omitted of [undefined, ...query.terms]) {
     let votes = 0;
@@ -76,12 +76,14 @@ function vote(query, neighbors, threshold) {
       winner = neighbor.label;
       votes++;
     }
-    if (votes < 2) return undefined;
+    // A stricter positive evidence rule must never turn a learned veto
+    // into permission to search for another answer.
+    if (votes < (winner === "none" ? 2 : minimum)) return undefined;
   }
   return winner;
 }
 
-export function decideRecall(query, examples, threshold) {
+export function decideRecall(query, examples, threshold, minimum=2) {
   if (!query) return;
   const input = indexed(query);
   const neighbors = [];
@@ -91,7 +93,7 @@ export function decideRecall(query, examples, threshold) {
     const match = overlap(input, other, threshold);
     if (match) neighbors.push({ label: other.label, stored: other.stored, ...match });
   }
-  return vote(query, neighbors, threshold);
+  return vote(query, neighbors, threshold, minimum);
 }
 
 export function calibrate(examples) {
