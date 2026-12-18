@@ -1,8 +1,15 @@
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { getAuditLogPath } from "./shared.ts";
 import { type AuditEntry } from "./types.ts";
 
-export function readPersistentAuditLog(): AuditEntry[] {
+export function projectKey(cwd: string) {
+	return createHash("sha256").update(resolve(cwd)).digest("hex");
+}
+
+export function readPersistentAuditLog(cwd: string): AuditEntry[] {
+	const key = projectKey(cwd);
 	try {
 		const raw = readFileSync(getAuditLogPath(), "utf8");
 		const lines = raw.split("\n").filter(Boolean);
@@ -10,7 +17,7 @@ export function readPersistentAuditLog(): AuditEntry[] {
 		for (const line of lines) {
 			try {
 				const parsed = JSON.parse(line) as AuditEntry;
-				if (parsed && typeof parsed.timestamp === "number" && typeof parsed.toolName === "string") {
+				if (parsed?.projectKey === key && typeof parsed.timestamp === "number" && typeof parsed.toolName === "string") {
 					out.push(parsed);
 				}
 			} catch {

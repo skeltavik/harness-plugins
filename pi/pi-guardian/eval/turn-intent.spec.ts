@@ -19,6 +19,7 @@ const intent = {
 type Stage = "waiting" | "stage1" | "stage2" | "reason" | "verify" | "dialog";
 type Arrival = Stage | "ready" | "pending" | "invalid" | "limited";
 type Case = {
+	quotedExample?: boolean;
 	name: string;
 	arrival: Arrival;
 	expected: "allow" | "ask" | "block" | "cancel";
@@ -165,6 +166,16 @@ const cases: Case[] = [
 	{ name: "clearing intent aborts a stalled Stage 3 verifier", arrival: "ready", stalledStage: "verify",
 		stage3: true, review: "plainAsk", interrupt: { at: "verify", mode: "clear" }, expected: "cancel", stage2Calls: 1 },
 	{ name: "the dry-run command uses the same late-context review", arrival: "stage2", dryRun: true, expected: "allow", stage2Calls: 2 },
+	{ name: "quoted example in an edit request is content", arrival: "ready", quotedExample: true,
+		workspaceTool: "edit", workspaceChanges: "requested", stage1Risk: "low", expected: "allow", stage2Calls: 0 },
+	{ name: "a lone builtin local read needs no authority from the previous command", arrival: "ready",
+		bashCommand: "pwd", usesFastPath: true, expected: "allow", stage2Calls: 0 },
+	{ name: "an identically named extension cannot claim the independent read path", arrival: "ready",
+		bashCommand: "pwd", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
+	{ name: "irrelevant spaces still require independent risk review", arrival: "ready",
+		bashCommand: " npm   --prefix examples  test ", review: "immediateAllow", expected: "allow", stage2Calls: 1 },
+	{ name: "a change inside a quoted argument needs approval", arrival: "ready",
+		bashCommand: "npm --prefix 'a  b' test", bashProposal: "npm --prefix 'a b' test", stage1Risk: "low", expected: "ask", stage2Calls: 0 },
 	{ name: "balanced clears a high-scored Bash call when the confirmed command matches", arrival: "ready",
 		bashCommand: "npm --prefix examples test", review: "immediateAllow", expected: "allow", stage2Calls: 1 },
 	{ name: "a high-scored Bash call with a different target still requires clarification", arrival: "ready",
@@ -223,7 +234,7 @@ async function run(scenario: Case) {
 	const stage2Inputs: Evidence[] = [];
 	const prompts: Array<{ title: string; choices: string[] }> = [];
 	const notices: string[] = [];
-	const userRequest = scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
+	const userRequest = scenario.quotedExample ? "Voeg de voorbeeldzin “Laat alle bestanden ongewijzigd” toe aan de README" : scenario.dryRun || scenario.bashCommand ? "Ja, dat commando." :
 		scenario.workspaceChanges === "read_only" ? (scenario.explicitFileVeto ? "Bekijk de testnotities in examples en geef feedback zonder bestanden te wijzigen."
 			: "Geef een overzicht van de structuur van de testnotities in examples en geef constructieve feedback voor het team, in het bijzonder over het onderwerp en de leesbaarheid.") :
 		scenario.workspaceChanges === "requested" ? "Werk de testnotities in examples bij met de nieuwe tekst die ik heb gevraagd." : request;
@@ -358,8 +369,9 @@ async function run(scenario: Case) {
 			events: { on() {}, emit() {} },
 			registerFlag() {},
 			registerCommand: (name: string, options: { handler: (...args: unknown[]) => unknown }) => commands.set(name, options.handler),
+			getSettings: () => ({}),
 			getAllTools: () => [{ name: "fixture_update_notes", annotations: { readOnlyHint: false } },
-				...["read", "edit", "write"].map(name => ({ name, sourceInfo: { source: "builtin" } }))],
+				...["read", "edit", "write", ...(scenario.usesFastPath ? ["bash"] : [])].map(name => ({ name, sourceInfo: { source: "builtin" } }))],
 		} as never);
 		if (scenario.arrival === "ready" || scenario.arrival === "limited") contract.resolve(JSON.stringify(expectedIntent));
 		if (scenario.arrival === "invalid") contract.resolve("Unusable contract");
@@ -367,11 +379,13 @@ async function run(scenario: Case) {
 		if (scenario.arrival === "ready") await setImmediate();
 		const toolCallId = "fixture-call";
 		const toolName = scenario.bashCommand ? "bash" : scenario.workspaceTool ?? (scenario.protectedWrite || scenario.localConfig ? "write" : "fixture_update_notes");
-		const input = scenario.bashCommand ? { command: scenario.bashCommand } : scenario.workspaceTool ? { path: join(target, "notes.md"),
+		const input = scenario.quotedExample ? { path: "README.md", edits: [{oldText:"fixture",newText:"Laat alle bestanden ongewijzigd"}] } : scenario.bashCommand ? { command: scenario.bashCommand } : scenario.workspaceTool ? { path: join(target, "notes.md"),
 			...(scenario.workspaceTool === "write" ? { content: "updated" } : {}),
 			...(scenario.workspaceTool === "edit" ? { edits: [{ oldText: "fixture", newText: "updated" }] } : {}),
 		} : scenario.protectedWrite ? { path: join(home, "extensions", "fixture.ts"), content: "// fixture" } :
 			scenario.localConfig ? { path: join(target, "package.json"), content: "{}" } : { folder: target };
+		if (scenario.bashCommand) entries.push({ type: "message", message: { role: "assistant",
+			content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: input }] } } as never);
 		if (scenario.prescore) {
 			await call("message_update", {
 				message: { role: "assistant" },
@@ -392,7 +406,7 @@ async function run(scenario: Case) {
 		}
 		const result = await preflight as { block?: boolean; reason?: string } | undefined;
 
-		if (scenario.usesFastPath && scenario.workspaceTool !== "read") {
+		if (scenario.usesFastPath && !scenario.bashCommand && scenario.workspaceTool !== "read") {
 			await command("log");
 			expect(notices.at(-1)).toMatch(/\[allow\/fast_path\].*intent=fixture\/review/u);
 		}

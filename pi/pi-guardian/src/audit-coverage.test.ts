@@ -73,7 +73,8 @@ test("one live policy; counts actual prompts and redacted fast paths across inst
 		try {
 			await second.start();
 			await second.auto("log all");
-			expect(second.lastNotification()).toContain("Retained audit window (not lifetime): Prompts shown: 1/4 completed decisions (25.0%); 1 legacy records excluded");
+			expect(second.lastNotification()).toContain("Retained audit window (not lifetime): Prompts shown: 1/4 completed decisions (25.0%)");
+			expect(second.lastNotification()).not.toContain("legacy");
 			const saved = readFileSync(receipt, "utf8");
 			for (const secret of ["private-fixture-name.md", "trusted-input-not-retained", "delegated-parent-not-retained", "auth.json"]) expect(saved).not.toContain(secret);
 			const metadata = saved.trim().split("\n").map(line => JSON.parse(line));

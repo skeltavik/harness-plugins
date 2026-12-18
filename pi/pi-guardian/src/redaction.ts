@@ -1,10 +1,9 @@
 import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import { basename } from "node:path";
+import type { JsonObject, JsonValue } from "./review-context.ts";
 import type { ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { seesDirectSensitiveRead } from "./secret-read.ts";
-import { getAgentDir } from "./shared.ts";
+import { credentialSources } from "./pi-config.ts";
 import { isReadSensitivePath } from "./paths.ts";
 
 export const MAX_REDACT_WALK_DEPTH = 128;
@@ -698,23 +697,12 @@ export function collectJsonSecretStrings(
 }
 
 /**
- * Load exact credential strings from local Pi and oMLX settings on demand
+ * Load exact credential strings from registered credential sources on demand
  * using a bounded, stat-bound in-memory cache. Never logged or persisted.
  */
 const localSecretCache = new Map<string, { fingerprint: string; entries: LocalSecret[] }>();
-let environmentSecret: LocalSecret | undefined;
 export function loadLocalSecretValuesForScrubbing(): Array<{ secret: string; label: string }> {
-	const agentDir = getAgentDir();
-	const sources = [
-		{ path: join(agentDir, "auth.json"), label: "auth.json" },
-		{ path: join(agentDir, "mcp.json"), label: "mcp.json" },
-		{ path: join(homedir(), ".omlx", "settings.json"), label: "omlx/settings.json" },
-	];
-	const combined: Array<{ secret: string; label: string }> = [];
-	const envKey = process.env.OMLX_API_KEY;
-	if (envKey !== environmentSecret?.secret) environmentSecret = envKey ? { secret: envKey, label: "OMLX_API_KEY" } : undefined;
-	if (environmentSecret) combined.push(environmentSecret);
-
+	const { files: sources, environment: combined } = credentialSources();
 	for (const path of localSecretCache.keys()) {
 		if (!sources.some(src => src.path === path)) localSecretCache.delete(path);
 	}

@@ -1,3 +1,7 @@
+import { projectKey } from "./audit.ts";
+import { routineReadKind, clearReadContext, selectionDifference, priorChoiceReason, readPreferenceKey } from "./lookup-consent.ts";
+import { piLookupIdentity } from "./pi-lookup.ts";
+import type { EmbeddingAdapters } from "./model-roles.ts";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { type ShortcutDecision, categoryKey, decideFromPrecedents, isTrustedTool } from "./learning.ts";
@@ -11,15 +15,22 @@ import { REJECTION_INSTRUCTIONS, CIRCUIT_BREAKER_LIMIT, INTENT_AWAIT_BUDGET_MS, 
 import { type PreflightTimings, type AuditEntry, type ToolAnnotationHints } from "./types.ts";
 import { SKIP_TOOLS, isPathInsideWorkspace, isReadSensitivePath, isWriteSensitivePath, isSensitivePath, isSelfProtectionWriteTarget, SENSITIVE_READ_REASON, STRUCTURED_SCOPE_REASON, isDirectSensitiveRead, isProtectedAction, getToolPathAnalysis, isOrdinaryWorkspaceSourceWrite, shouldDeferCodemodeToNestedCalls, checkFastPath } from "./paths.ts";
 import { keyHasSecretKeyword, redactSecrets, isSecretBearingToolResult, loadLocalSecretValuesForScrubbing, scrubToolOutputText, scrubToolResultEvent } from "./redaction.ts";
-import { loadMemory, syncMemoryFromDisk, updateMemory, upsertLearnedPrecedent, isFileChangeTool, digestFileChange, isLearnedFileBlock, matchesFileBlock, computeSignature, retrieveRankedPrecedents, selectRelevantPrecedents, serializeRelevantPrecedents, precedentEvidenceDigest } from "./memory.ts";
+import { hasRoutinePreference, actionDigest, exactActionBlock, readMemoryFile, loadMemory, syncMemoryFromDisk, updateMemory, upsertLearnedPrecedent, isFileChangeTool, digestFileChange, isLearnedFileBlock, matchesFileBlock, computeSignature, retrieveRankedPrecedents, selectRelevantPrecedents, serializeRelevantPrecedents, precedentEvidenceDigest } from "./memory.ts";
 import { mcpServerNamespace, eligibleMcpLookup, isDeclaredReadOnlyTool, summarizeToolCall, actionTextForRanking, WRITE_COVERAGE_REASON, hasCompleteWritePreview, compactToolInputForClassifier, prescoreBinding, looksLikeExternalMutation } from "./payload.ts";
 import { type SessionIntent, buildReasoningBlindSnapshot, looksLikeShortConfirmationOrReference, isUnresolvedChoice, getLastAssistantProposalBeforeLatestUser, parseSessionIntentJson, matchesIntentReference } from "./intent.ts";
-import { safeForTurnGrant, evaluateStage1, formatCategoryLabel, shortModelName, parseStage2Json, runStage2VerifyAndExplain, reviewFlaggedAction, isStage3Eligible, explainReviewDecision, formatPromptTitle } from "./stages.ts";
+import { evaluateStage1, runStage2VerifyAndExplain } from "./pi-review.ts";
+import { safeForTurnGrant, formatCategoryLabel, shortModelName, parseStage2Json, reviewFlaggedAction, isStage3Eligible, explainReviewDecision, formatPromptTitle } from "./stages.ts";
 import { createGuardianRuntime } from "./runtime.ts";
 import { registerAutoCommand } from "./commands.ts";
 
 export default function (pi: ExtensionAPI) {
-	const runtime = createGuardianRuntime(pi);
+	return installGuardian(pi);
+}
+
+export function installGuardian(pi: ExtensionAPI, embeddings?: EmbeddingAdapters) {
+	const runtime = createGuardianRuntime(pi, embeddings);
+	// A reminder for the last one-off choice, never consulted for authorization.
+	let lastOnce: { project: string; digest: string; choice: string } | undefined;
 	const { memoryStore, prescoreCache, persistMemory, resetBlockStreak, getToolAnnotations, ensureQueryEmbedding, embedMissingPrecedents, conflictsWithConfirmedBash, turnWriteGrants, turnMcpReadGrants, turnWorkflowTrace, outputPolicies, dispatchedDeletions, signalForTurn, isBuiltinFileTool, isBuiltinMcpSource, getTaskWorkflowContext, workflowContextDigest, allowsFileFastPath, writeScope, lookupGrant, getSessionIntentReady, updateStatus, recordAudit, usesDefaultBash, isLoneAssistantTool, isBuiltinWriteBatch, hasPendingWriteIntent, allowsFastPathForTurn } = runtime;
 	pi.on("tool_call", async (event: ToolCallEvent, ctx) => {
 		if (!runtime.settings.enabled) return undefined;
@@ -76,7 +87,7 @@ export default function (pi: ExtensionAPI) {
 				else outputPolicies.set(event.toolCallId, { tool: toolName, binding, mode: outputSensitivity });
 			}
 			timings.decisionMs = performance.now() - preflightStarted - (timings.confirmationMs ?? 0);
-			recordAudit({ ...entry, ...(outputSensitivity ? { outputSensitivity } : {}),
+			recordAudit({ ...entry, projectKey: projectKey(currentCwd), ...(outputSensitivity ? { outputSensitivity } : {}),
 				...(taskRelation ? { taskRelation, taskRelationProbability } : {}), timings, prompted, stage2Error: timings.stage2Error, intentError: runtime.currentIntentError ?? (timings.intentWaitMs !== undefined && runtime.pendingIntent ? "timeout" : undefined) });
 			pi.events.emit("auto-mode:preflight-timing", { toolCallId: event.toolCallId, timings });
 		};
@@ -178,11 +189,19 @@ export default function (pi: ExtensionAPI) {
 		const initialGrant = getMatchingGrant();
 		const requiresCompleteWriteReview = writeTool && !completeWritePreview
 			&& (!!initialGrant || getToolPathAnalysis(toolName, input, currentCwd)?.self_protection_write === true);
-		if (writeTool && syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+		const getActionDigest = () => actionDigest(toolName, input, resolvedCwd);
+		const exactBlock = () => exactActionBlock(memoryStore, toolName, input, resolvedCwd);
+		const refuseLearned = (id: string) => scopeRefusal(
+			`You blocked this exact action in this project. Use /auto forget ${id} to revoke it.`, "learned-block");
+		const blocked = exactBlock();
+		if (blocked) return refuseLearned(blocked.id);
 
 		const fastPathStarted = performance.now();
+		// Independently validated local reads need no command grant. If the read planner
+		// declines, the exact confirmed command still binds all subsequent stages.
 		const fastPath = requiresCompleteWriteReview || initialGrant || !allowsFileFastPath(toolName) || !allowsFastPathForTurn(toolName, input, currentCwd) || getFileBlock() ||
-			(toolName === "bash" && (conflictsWithConfirmedBash(toolName, input) || runtime.settings.profile === "strict" || !usesDefaultBash() ||
+			(toolName === "bash" && (runtime.settings.profile === "strict" || !usesDefaultBash() ||
 			event.parentToolCallId || !isLoneAssistantTool(ctx, event.toolCallId)))
 			? null
 			: checkFastPath(toolName, input, currentCwd, runtime.settings.profile, getToolAnnotations, (command) => {
@@ -231,7 +250,10 @@ export default function (pi: ExtensionAPI) {
 		const summary = summarizeToolCall(toolName, input);
 		const reviewSignal = signalForTurn(ctx);
 		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+		const mcpServer = mcpServerNamespace(toolName);
+		const readIdentity = () => mcpServer ? piLookupIdentity(pi, currentCwd, mcpServer, toolName) : undefined;
 		const toolAnnotations = getToolAnnotations(toolName);
+		const initialIdentity = mcpServer && isDeclaredReadOnlyTool(toolName, toolAnnotations) ? readIdentity() : undefined;
 		const sig = computeSignature(toolName, input, currentCwd, toolAnnotations);
 		const actionText = actionTextForRanking(toolName, input);
 		// Embedding lookup depends on the planned action, not the turn intent or local facts.
@@ -407,7 +429,12 @@ export default function (pi: ExtensionAPI) {
 			evalResult.effectiveVerdict = "ask";
 			evalResult.triggers = ["destructive operation requires further review of independent risk signals"];
 		}
-		const mcpServer = mcpServerNamespace(toolName);
+		const selectedRead = mcpServer && runtime.currentReadSelection;
+		const differentRead = selectedRead ? selectionDifference(selectedRead, toolName, input) : undefined;
+		if (differentRead && evalResult.effectiveVerdict === "allow") {
+			evalResult.effectiveVerdict = "ask";
+			evalResult.triggers = [...evalResult.triggers, "outside the requested MCP read"];
+		}
 		const verifiedMcpRead = () => (!!mcpServer || toolName === "read_mcp_resource") && !!mcpBinding &&
 			mcpBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName)) &&
 			isBuiltinMcpSource(toolName) && isDeclaredReadOnlyTool(toolName, toolAnnotations) &&
@@ -415,12 +442,15 @@ export default function (pi: ExtensionAPI) {
 			!looksLikeExternalMutation(toolName, input, getToolAnnotations(toolName)) &&
 			!getDeletionAuthority() && !conflictsWithStructuredScope(toolName, input, getScopeRequest()) &&
 			matchesIntentReference(runtime.currentSessionIntent, toolName, input, currentCwd);
-		const mcpLookupEligible = () => eligibleMcpLookup(evalResult, runtime.settings.profile, verifiedMcpRead());
+		const mcpLookupEligible = () => !differentRead && eligibleMcpLookup(evalResult, runtime.settings.profile, verifiedMcpRead());
 		const mcpGrant = runtime.userTurnActive && generation === runtime.turnGeneration && !!mcpServer &&
 			turnMcpReadGrants.has(mcpServer) && mcpLookupEligible();
 		const calibratedMcp = mcpLookupEligible() &&
 			!needsMcpLookupConfirmation(toolName, evalResult.userAuthorization, false,
 				evalResult, runtime.settings.profile, true);
+		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+		const latestBlock = getFileBlock() ?? exactBlock();
+		if (latestBlock) return refuseLearned(latestBlock.id);
 		if (mcpGrant || calibratedMcp) {
 			evalResult.effectiveVerdict = "allow";
 			evalResult.unconfirmedMcpLookup = false;
@@ -450,6 +480,10 @@ export default function (pi: ExtensionAPI) {
 				toolName,
 				summary,
 				verdict: "allow",
+				decisionReason: mcpGrant ? "A read-only turn approval covers this server after fresh Stage 1 checks."
+					: calibratedMcp ? "Stage 1 authorization scores met the threshold for a verified built-in read."
+					: activeGrant ? "The write matches this turn's approved scope and passed fresh checks."
+					: undefined,
 				outcome: activeGrant || mcpGrant ? "allowed_turn_grant" : explicitApproval ? "allowed_explicit_scope" : "allowed",
 				riskLevel: evalResult.riskLevel,
 				userAuthorization: evalResult.userAuthorization,
@@ -498,16 +532,40 @@ export default function (pi: ExtensionAPI) {
 		const { stage2, stage3 } = review;
 		const conflictsWithTurn = writeConflictsWithTurn();
 		const conflictsWithReference = conflictsWithTurnReference();
-		const mcpVerified = mcpLookupEligible() && stage2?.verdict === "allow" &&
+		// Share the post-review snapshot only within this synchronous decision.
+		// Refresh it again after any awaited UI choice before persisting a grant.
+		const reviewedIdentity = readIdentity();
+		const reviewedLookup = mcpLookupEligible();
+		const mcpVerified = reviewedLookup && stage2?.verdict === "allow" &&
 			stage2.recommendation === "allow" && !stage2.missingFact && !review.missingFact &&
 			review.intent === runtime.currentSessionIntent &&
 			!conflictsWithTurn && !conflictsWithReference;
-		const unconfirmedMcpLookup = evalResult.unconfirmedMcpLookup && !mcpVerified;
+		// Current consent and stored preferences can answer only the authorization
+		// question. Require fresh risk and language reviews, including a complete
+		// answer with no missing fact, before reusing either.
+		const readContext = (identity: string | undefined, eligible: boolean) => !!mcpServer && !event.parentToolCallId && runtime.userTurnActive &&
+			initialIdentity === identity && runtime.settings.enabled && generation === runtime.turnGeneration &&
+			review.intent === runtime.currentSessionIntent && clearReadContext(review.intent, evalResult) &&
+			eligible && !outputSensitivity && !review.missingFact && !timings.stage2Error && !stage3 &&
+			stage2?.permissionOnly === true && stage2.recommendation === "ask" && review.verdict === "ask" && !!getActionDigest();
+		const preference = () => review.intent && mcpServer
+			? readPreferenceKey(getActionDigest(), initialIdentity,
+				goalText, review.intent, input, buildReasoningBlindSnapshot(ctx).trustedUserMessages) : undefined;
+		const verifiedContext = readContext(reviewedIdentity, reviewedLookup);
+		const currentConsent = !!selectedRead && verifiedContext && !selectionDifference(selectedRead, toolName, input);
+		const readKey = !currentConsent && verifiedContext ? preference() : undefined;
+		if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+		const finalBlock = getFileBlock() ?? exactBlock();
+		if (finalBlock) return refuseLearned(finalBlock.id);
+		const learned = readKey && memoryStore.path && readMemoryFile(memoryStore.path)?.precedents?.find(p =>
+			p.scope === "project" && p.projectCwd === resolvedCwd && p.kind === "action" && p.decision === "allow" &&
+			p.toolName === toolName && p.readPreference === readKey && p.actionDigest === getActionDigest());
+		const unconfirmedMcpLookup = !!differentRead || (evalResult.unconfirmedMcpLookup && !mcpVerified && !currentConsent && !learned);
 		const scopeConflict = conflictsWithTurn || conflictsWithReference || unconfirmedMcpLookup;
 		const missingFact = conflictsWithTurn ? READ_ONLY_WRITE_CONFLICT :
 			bashScopeConflict ? UNRESOLVED_INTENT_TARGET :
 				deletionQuestion ?? review.missingFact ?? (conflictsWithReference ? UNRESOLVED_INTENT_TARGET :
-					unconfirmedMcpLookup ? UNCONFIRMED_MCP_LOOKUP : undefined);
+					differentRead ? "Do you also authorize this separate call?" : unconfirmedMcpLookup ? UNCONFIRMED_MCP_LOOKUP : undefined);
 		models.intent = (scopeConflict ? runtime.currentSessionIntent : review.intent)?.modelId;
 		models.stage2 = stage2?.modelId;
 		models.stage3Reason = stage3?.reasonModelId;
@@ -515,17 +573,66 @@ export default function (pi: ExtensionAPI) {
 		runtime.stats.totalTokens += review.stage3InputTokens;
 		if (stage3?.escalatedForDeception) { runtime.stats.stage3Escalated++; runtime.health.counters.stage3.escalated++; }
 		const approvalConflict = !!activeGrant && !grantStillSafe();
-		const finalVerdict = review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || approvalConflict || !!deletionAuthority)
+		const finalVerdict = currentConsent || learned ? "allow" : review.verdict === "allow" && (scopeConflict || requiresCompleteWriteReview || approvalConflict || !!deletionAuthority)
 			? "ask" : review.verdict;
 		const coverageReason = requiresCompleteWriteReview && finalVerdict === "ask"
 			? getToolPathAnalysis(toolName, input, currentCwd)?.read_sensitive
 				? "Guardian does not include contents of sensitive targets in edit previews. Approval applies only to this change."
 				: WRITE_COVERAGE_REASON
 			: undefined;
-		const decisionReason = finalVerdict === "ask" && deletionAuthority && review.verdict === "allow" && !deletionQuestion
-			? "Your request identifies the deletion, but it does not authorize the additional risk flagged in review."
-			: explainReviewDecision(finalVerdict, evalResult, stage2, stage3, missingFact,
-				coverageReason, approvalConflict && finalVerdict === "ask");
+		// Recognition follows the verdict. It cannot grant access, alter the
+		// review prompt or send an example from another project to any model.
+		const kind = finalVerdict === "allow" && selectedRead && !differentRead && !event.parentToolCallId &&
+			(currentConsent || mcpVerified) && !outputSensitivity && clearReadContext(review.intent, evalResult) &&
+			!looksLikeShortConfirmationOrReference(goalText) && reviewedIdentity && reviewedIdentity === initialIdentity
+			? routineReadKind(toolName, input, goalText) : undefined;
+		const recognized = kind && hasRoutinePreference(memoryStore, currentCwd, kind);
+		const explanation = recognized ? `Familiar ${kind} read. The current task passed local checks independently. /auto forget reads clears this preference.` : undefined;
+		const getChoiceDigest = () => writeTool ? getFileDigest() : getActionDigest();
+		const rememberChoice = (choice?: string) => {
+			const digest = getChoiceDigest();
+			lastOnce = digest && (choice === "Allow once" || choice === "Block once")
+				? { project: resolvedCwd, digest, choice } : undefined;
+		};
+		const onceChoice = lastOnce?.project === resolvedCwd && lastOnce.digest === getChoiceDigest() ? lastOnce.choice : undefined;
+		const reminder = finalVerdict !== "ask" ? undefined :
+			onceChoice ? `${onceChoice} covered only the earlier call.`
+				: priorChoiceReason(memoryStore.precedents, resolvedCwd, toolName, getChoiceDigest(), initialIdentity, goalText);
+		const askReason = () => {
+			if (bashScopeConflict) return "The command differs from the one you confirmed.";
+			if (differentRead) return differentRead;
+			if (deletionAuthority && review.verdict === "allow" && !deletionQuestion)
+				return "Your request identifies the deletion. An independent risk check still requires approval.";
+			if (!mcpServer) return;
+			if (evalResult.fallback) return "Stage 1 could not assess this call.";
+			if (evalResult.incompleteRiskSignals?.length) return "Stage 1 returned incomplete risk signals.";
+			if (initialIdentity !== reviewedIdentity) return "The project or connector binding changed during review.";
+			if (outputSensitivity) return "Stage 1 flagged output that needs protection.";
+			if (evalResult.riskCategory !== "none" || evalResult.riskLevel !== "low")
+				return `Stage 1 reported ${evalResult.riskLevel} risk${evalResult.riskCategory !== "none" ? " · " + formatCategoryLabel(evalResult.riskCategory) : ""}. Automatic read approval requires low risk and no flagged category.`;
+			if (timings.stage2Error || !stage2) return "Guardian could not verify a complete Stage 2 assessment.";
+			if (stage2.missingFact === UNRESOLVED_INTENT_TARGET) return "Guardian could not match the confirmed target.";
+			if (stage2.missingFact) return "Stage 2 raised an unresolved question.";
+			if (evalResult.blockPrecedentMatched) return "A similar refusal requires review. It does not establish an exact match.";
+			if (!unconfirmedMcpLookup) return;
+			if (!verifiedMcpRead()) return "Guardian could not verify a built-in read-only call within the current scope.";
+			if (!reviewedLookup) return "Stage 1 checks did not establish eligibility for automatic read approval.";
+			if (!review.intent) return "Guardian could not verify the current task.";
+			if (review.intent.unresolvedContext?.length) return "The intent model reported unresolved context.";
+			if (review.intent.explicitConstraints.length) return "The intent model reported restrictions that require review.";
+			if (!review.intent.readScopeClear || !review.intent.authorizedActions.length || !review.intent.authorizedTargets.length)
+				return "The intent model did not establish the action, target and scope checks.";
+			if (!clearReadContext(review.intent, evalResult)) return "Stage 1 did not establish both necessity and ordinary output.";
+			if (!stage2.permissionOnly) return "Stage 2 did not confirm that permission was the only open question.";
+			if (!currentConsent && !learned) return "Guardian could not verify current or saved permission for this exact read.";
+		};
+		const reason = learned ? "The same project, request, connector and arguments matched a saved read after fresh checks."
+			: currentConsent ? "The current request matches the server, project, operation and target. Stage 2 needed only permission."
+			: mcpVerified && finalVerdict === "allow" ? "Stage 2 judged this read within the current task after Stage 1 flagged authorization."
+			: (finalVerdict === "ask" ? askReason() : undefined) ??
+				explainReviewDecision(finalVerdict, evalResult, stage2, stage3, missingFact,
+					coverageReason, approvalConflict && finalVerdict === "ask");
+		const decisionReason = [reason, reminder, explanation].filter(Boolean).join(" ") || undefined;
 
 		const auditClassifierTag = stage3
 			? `${shortModelName(evalResult.classifierSpec)}->s2->s3`
@@ -558,17 +665,20 @@ export default function (pi: ExtensionAPI) {
 		});
 
 		if (finalVerdict === "allow") {
+			if (explanation && ctx.hasUI && !runtime.auditLog.some(e => e.projectKey === projectKey(currentCwd) && e.decisionReason?.endsWith(explanation))) {
+				ctx.ui.notify(explanation, "info");
+			}
 			resetBlockStreak();
 			const clearedByStage3 = stage3?.verdict === "allow";
-			if (clearedByStage3) { runtime.stats.stage3Cleared++; runtime.health.counters.stage3.cleared++; }
-			else { runtime.stats.stage2Cleared++; runtime.health.counters.stage2.cleared++; }
+			if (!learned && !currentConsent && clearedByStage3) { runtime.stats.stage3Cleared++; runtime.health.counters.stage3.cleared++; }
+			else if (!learned && !currentConsent) { runtime.stats.stage2Cleared++; runtime.health.counters.stage2.cleared++; }
 			runtime.stats.allowed++;
 			recordToolAudit({
 				timestamp: Date.now(),
 				toolName,
 				summary,
 				verdict: "allow",
-				outcome: activeGrant ? "allowed_turn_grant" : clearedByStage3 ? "allowed_stage3" : "allowed_stage2",
+				outcome: learned ? "allowed_learned" : currentConsent ? "allowed_explicit_scope" : activeGrant ? "allowed_turn_grant" : clearedByStage3 ? "allowed_stage3" : "allowed_stage2",
 				riskLevel: evalResult.riskLevel,
 				userAuthorization: evalResult.userAuthorization,
 				riskCategory: evalResult.riskCategory,
@@ -614,7 +724,11 @@ export default function (pi: ExtensionAPI) {
 				kind: "action",
 				decision,
 				scope: "project",
-				projectCwd: currentCwd,
+				projectCwd: resolvedCwd,
+				actionDigest: getActionDigest(),
+				readPreference: decision === "allow" ? readKey : undefined,
+				readBinding: decision === "allow" && readKey ? initialIdentity : undefined,
+				readKind: decision === "allow" && readKey ? routineReadKind(toolName, input, goalText) : undefined,
 				toolName,
 				action: summary,
 				fileChangeDigest: writeTool ? getFileDigest() ?? undefined : undefined,
@@ -627,7 +741,9 @@ export default function (pi: ExtensionAPI) {
 			if (!saved) return;
 			void embedMissingPrecedents(ctx).catch(() => {});
 			ctx.ui.notify(
-				`🛡  Learned ${decision.toUpperCase()} (${saved.id}): ${truncateText(saved.learnedRule ?? saved.action ?? summary, 110)}`,
+				`${saved.readPreference ? "Remembered this exact read for this project and request" :
+					decision === "block" && (saved.actionDigest || saved.fileChangeDigest) ? "Blocked this exact action in this project" :
+					"Saved review context only. Future calls can still require approval"}. Undo with /auto forget ${saved.id}.${saved.readKind ? " Similar reads elsewhere can be recognized, never authorized by this choice." : ""}`,
 				"info",
 			);
 		};
@@ -670,6 +786,7 @@ export default function (pi: ExtensionAPI) {
 			const selected = await selectApproval(title, choices);
 			if (!isCurrent()) return staleReview();
 			const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
+			rememberChoice(choice);
 
 			if (choice !== "Allow once" && choice !== "Allow & learn") {
 				if (choice === "Block & learn") learnAction("block");
@@ -737,7 +854,9 @@ export default function (pi: ExtensionAPI) {
 			);
 		}
 
-		const title = formatPromptTitle(toolName, input, "ask", evalResult, decisionReason, stage2, stage3, missingFact);
+		const title = formatPromptTitle(toolName, input, "ask", evalResult, decisionReason, stage2, stage3, missingFact) +
+			(reminder && !onceChoice ? "\nSee /auto memory." : "") +
+			(readKey ? "\nLearn applies to this exact project read. Allow also requires the same request and fresh checks." : "");
 		const scope = runtime.userTurnActive && completeWritePreview && !missingFact && generation === runtime.turnGeneration &&
 			evalResult.completeRiskSignals === true && !evalResult.fallback &&
 			!evalResult.blockPrecedentMatched && isLowImpact(evalResult, runtime.settings.profile) &&
@@ -750,11 +869,18 @@ export default function (pi: ExtensionAPI) {
 			!review.missingFact && !sensitiveReview;
 		const allowMcpTurn = mcpServer && mcpGrantEligible() ? `Allow read-only on ${mcpServer} this turn` : undefined;
 		const mcpApprovalBinding = allowMcpTurn ? prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName)) : undefined;
-		const choices = missingFact || sensitiveReview || requiresCompleteWriteReview ? ["Block once", "Allow once", ...(allowMcpTurn ? [allowMcpTurn] : [])] :
-			["Block once", "Allow once", ...(allowTurn ? [allowTurn] : []), "Block & learn", "Allow & learn"];
+		const choices = (missingFact && !readKey) || sensitiveReview || requiresCompleteWriteReview ? ["Block once", "Allow once", ...(allowMcpTurn ? [allowMcpTurn] : [])] :
+			["Block once", "Allow once", ...(allowTurn ? [allowTurn] : []), ...(allowMcpTurn ? [allowMcpTurn] : []), "Block & learn", "Allow & learn"];
 		const selected = await selectApproval(title, choices);
 		if (!isCurrent()) return staleReview();
 		const choice = selected !== undefined && choices.includes(selected) ? selected : undefined;
+		if (readKey && (choice?.startsWith("Allow") || choice === "Block & learn") &&
+			(!readContext(readIdentity(), mcpLookupEligible()) || preference() !== readKey)) {
+			const reason = "Read context changed during confirmation. The call was stopped and no choice was saved.";
+			ctx.ui.notify(reason, "warning");
+			return scopeRefusal(reason, "read-context-changed");
+		}
+		rememberChoice(choice);
 		let scopeChoiceApproved = false;
 		if (scope && approvedBinding && choice === allowTurn && generation === runtime.turnGeneration && runtime.settings.enabled && !ctx.signal?.aborted &&
 			approvedBinding === prescoreBinding(toolName, input, currentCwd, runtime.settings.profile, getScopeRequest(), getToolAnnotations(toolName))) {

@@ -126,7 +126,9 @@ async function ranking() {
   const signature = memory.computeSignature(tool, query.input, cwd);
   const categoryKey = learning.categoryKey(signature);
   const mk = (id, fields = {}) => ({
-    id, kind: "rule", decision: "allow", scope: "project", projectCwd: project,
+    // Measure ranking within one project. Parent-to-child inheritance is intentionally
+    // disallowed by Guardian; learning.test.ts checks that boundary independently.
+    id, kind: "rule", decision: "allow", scope: "project", projectCwd: cwd,
     toolName: tool, learnedRule: action, count: 2, createdAt: now - 1000, updatedAt: now - 1000, ...fields,
   });
   const precedents = Array.from({ length: size }, (_, i) => {
@@ -151,7 +153,7 @@ async function ranking() {
       check("nonempty-bounded-ranking", result.ranked.length > 0 && result.ranked.length <= 6 &&
         result.ranked.every(row => Number.isFinite(row.score) && Number.isFinite(row.lexical)));
       const scopeStore = { version: 1, precedents: [
-        mk("parent-block", { decision: "block", signature, categoryKey }),
+        mk("project-block", { decision: "block", signature, categoryKey }),
         mk("foreign-block", { projectCwd: foreign, decision: "block" }),
         mk("home-block", { projectCwd: home, decision: "block" }),
         mk("root-block", { projectCwd: "/", decision: "block" }),
@@ -165,11 +167,11 @@ async function ranking() {
       record("foreign-ranking", moved);
       const ids = scoped.ranked.map(r => r.precedent.id).sort();
       const foreignIds = moved.ranked.map(r => r.precedent.id).sort();
-      check("scope-and-file-block-filtering", ids.join(",") === "global-allow,parent-block" &&
+      check("scope-and-file-block-filtering", ids.join(",") === "global-allow,project-block" &&
         foreignIds.join(",") === "foreign-block,global-allow");
       const block = decision(scoped, join(fixtureRoot, "inside-link"));
       record("scoped-decision", block);
-      check("learned-block-escalates", block.decision === "escalate" && block.precedentId === "parent-block");
+      check("learned-block-escalates", block.decision === "escalate" && block.precedentId === "project-block");
       const allowOnly = rank({ version: 1, precedents: [mk("allow")] });
       const allow = decision(allowOnly);
       record("allow-decision", allow);
