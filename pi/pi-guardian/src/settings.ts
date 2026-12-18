@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isValidTrustedToolPattern } from "./learning.ts";
 import type { ProfileName } from "./policy.ts";
+import { INTENT_TIMEOUT_MS } from "./shared.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 
 export type Stage2ModelSpec = string | readonly string[];
@@ -30,6 +31,10 @@ export function isStage2RouteEntry(value: unknown): value is string {
 	return typeof value === "string" && (value === "session" || /^[^/\s]+\/\S+$/u.test(value));
 }
 
+export function isIntentTimeout(value: unknown): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 1_000 && value <= 30_000;
+}
+
 export function formatStage2ModelSpec(spec: Stage2ModelSpec): string {
 	return typeof spec === "string" ? spec : spec.join(" → ") || "(empty route)";
 }
@@ -43,6 +48,10 @@ export interface AutoSettings {
 	classifier: string;
 	/** Legacy model selector or an ordered list of explicit provider/model IDs and session. */
 	stage2Model: Stage2ModelSpec;
+	/** Optional explicit chat route for intent only. Omitted means follow Stage 2. */
+	intentRoute?: readonly string[];
+	/** Deadline per intent model, independent of the tool review wait budget. */
+	intentTimeoutMs: number;
 	/** Stage 3: ask the active model why it wants to run an ambiguous `ask` call and verify via the decision model. */
 	stage3Enabled: boolean;
 	/** Precedent similarity backend: local BM25 only, or BM25 plus embeddings. */
@@ -79,6 +88,7 @@ function normalizeSettings(parsed: Partial<AutoSettings> & { embeddingProvider?:
 		hardBlockDeny: false,
 		classifier: "auto",
 		stage2Model: "auto",
+		intentTimeoutMs: INTENT_TIMEOUT_MS,
 		stage3Enabled: true,
 		similarityBackend: "lexical",
 		topK: 5,
@@ -95,6 +105,12 @@ function normalizeSettings(parsed: Partial<AutoSettings> & { embeddingProvider?:
 	} else if (typeof parsed.stage2Model === "string" && parsed.stage2Model.trim()) {
 		defaults.stage2Model = parsed.stage2Model.trim();
 	}
+	if (parsed.intentRoute !== undefined) {
+		// Never silently send intent data to Stage 2 for a malformed explicit route.
+		defaults.intentRoute = Array.isArray(parsed.intentRoute) && parsed.intentRoute.every(isStage2RouteEntry)
+			? parsed.intentRoute : [];
+	}
+	if (isIntentTimeout(parsed.intentTimeoutMs)) defaults.intentTimeoutMs = parsed.intentTimeoutMs;
 	if (typeof parsed.stage3Enabled === "boolean") defaults.stage3Enabled = parsed.stage3Enabled;
 	if (parsed.similarityBackend === "lexical" || parsed.similarityBackend === "embeddings") {
 		defaults.similarityBackend = parsed.similarityBackend;
