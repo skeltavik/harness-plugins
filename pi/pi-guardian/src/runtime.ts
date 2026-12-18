@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { mayUseReadOnlyBash } from "./bash-fast-path.ts";
@@ -14,7 +13,7 @@ import { resolveActiveClassifier, type ChatFailure } from "./pi-models.ts";
 import { PROFILES } from "./policy.ts";
 import { awaitProvider } from "./provider-request.ts";
 import { INTENT_AWAIT_BUDGET_MS, MAX_HISTORY_ENTRIES, MAX_AUDIT_FILE_BYTES, MAX_MEMORY_RECORDS, MAX_PRESCORE_CACHE, getSettingsPath, getAuditLogPath, truncateText } from "./shared.ts";
-import { type DecisionEvaluation, type AuditEntry, type ToolAnnotationHints, type ToolAnnotationLookup } from "./types.ts";
+import { type DecisionEvaluation, type AuditEntry, type ToolAnnotationLookup } from "./types.ts";
 import { isDirectSensitiveRead, type TurnWriteScope, computeTurnWriteScope, checkFastPath } from "./paths.ts";
 import { loadLocalSecretValuesForScrubbing, redactEvidence, scrubToolResultEvent } from "./redaction.ts";
 import { type QueryEmbedding, type MemoryRuntime, type LearnedMemoryStore, loadMemory, updateMemory, precedentRankText, isFileChangeTool, queryEmbeddingKey, computeSignature } from "./memory.ts";
@@ -30,7 +29,6 @@ interface PrescoreEntry {
 	binding: string;
 	promise: Promise<DecisionEvaluation | undefined>;
 	intentUsed?: SessionIntent | null;
-	createdAt: number;
 }
 
 export function createGuardianRuntime(pi: ExtensionAPI) {
@@ -82,20 +80,13 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		consecutiveBlocksThisRun = 0;
 		lastUserDecline = undefined;
 	};
-	let toolAnnotationCache: { builtAt: number; map: Map<string, ToolAnnotationHints> } | null = null;
+	// Registrations can change within a turn. In particular, a binding check
+	// after awaiting approval must not reuse stale read-only hints.
 	const getToolAnnotations: ToolAnnotationLookup = (toolName) => {
-		if (!toolAnnotationCache || Date.now() - toolAnnotationCache.builtAt > 30_000 || !toolAnnotationCache.map.has(toolName)) {
-			const map = new Map<string, ToolAnnotationHints>();
-			try {
-				for (const t of pi.getAllTools?.() ?? []) {
-					if (t?.name && t.annotations) map.set(t.name, t.annotations);
-				}
-			} catch {
-				// Older Pi versions may not expose tool hints.
-			}
-			toolAnnotationCache = { builtAt: Date.now(), map };
-		}
-		return toolAnnotationCache.map.get(toolName);
+		try {
+			const matching = pi.getAllTools?.().filter(tool => tool.name === toolName);
+			return matching?.length === 1 ? matching[0].annotations : undefined;
+		} catch { return undefined; }
 	};
 	const syncMemoryRuntime = () => {
 		const previous = memoryStore.runtime;
@@ -413,7 +404,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		}
 	};
 
-	let stats = {
+	const initialStats = () => ({
 		evaluated: 0,
 		fastPath: 0,
 		prescoredHits: 0,
@@ -426,7 +417,8 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		denied: 0,
 		blocked: 0,
 		totalTokens: 0,
-	};
+	});
+	let stats = initialStats();
 
 	pi.registerFlag("no-auto", {
 		description: "Disable auto-mode safety guardian for this session",
@@ -511,14 +503,6 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		auditWriter.enqueue(getAuditLogPath(), JSON.stringify({ ...persisted, health: healthDelta ?? {} }), MAX_AUDIT_FILE_BYTES, health.beginAuditWrite());
 	};
 
-	const prunePrescoreCache = () => {
-		if (prescoreCache.size <= MAX_PRESCORE_CACHE) return;
-		const oldest = Array.from(prescoreCache.entries())
-			.sort((a, b) => a[1].createdAt - b[1].createdAt)
-			.slice(0, prescoreCache.size - MAX_PRESCORE_CACHE);
-		for (const [k] of oldest) prescoreCache.delete(k);
-	};
-
 	pi.on("session_shutdown", async (event) => {
 		clearSessionIntent();
 		outputPolicies.clear();
@@ -549,20 +533,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		observedEmbedding = undefined;
 		syncMemoryRuntime();
 		if (settings.enabled) void embedMissingPrecedents(ctx).catch(() => {});
-		stats = {
-			evaluated: 0,
-			fastPath: 0,
-			prescoredHits: 0,
-			stage2Cleared: 0,
-			stage3Cleared: 0,
-			stage3Escalated: 0,
-			secretsScrubbed: 0,
-			allowed: 0,
-			asked: 0,
-			denied: 0,
-			blocked: 0,
-			totalTokens: 0,
-		};
+		stats = initialStats();
+		auditLog.length = 0;
+		auditCompleted = auditPrompted = 0;
 		lastResolvedClassifierSpec = null;
 		updateStatus(ctx);
 		if (!settings.enabled) return;
@@ -732,12 +705,13 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 				workflowContext,
 			);
 		});
-		const entry: PrescoreEntry = { binding, promise, createdAt: Date.now(), turnGrant: grant, builtinFileTool,
+		const entry: PrescoreEntry = { binding, promise, turnGrant: grant, builtinFileTool,
 			workflowContextDigest: workflowContextDigest(workflowContext) };
 		// Prevent unhandled rejection warnings if the turn is aborted before `tool_call` runs
 		void promise.catch(() => {});
 		prescoreCache.set(id, entry);
-		prunePrescoreCache();
+		// Each id is inserted once. Map iteration already gives FIFO order.
+		if (prescoreCache.size > MAX_PRESCORE_CACHE) prescoreCache.delete(prescoreCache.keys().next().value!);
 	});
 
 	/**
@@ -749,19 +723,20 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	 */
 	pi.on("tool_result", (event: ToolResultEvent, ctx) => {
 		const step = turnWorkflowTrace.get(event.toolCallId);
-		if (step && step.tool === event.toolName && typeof event.isError === "boolean" && step.binding && step.binding ===
-			prescoreBinding(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx.cwd || process.cwd(), "strict", "")) {
+		const policy = outputPolicies.get(event.toolCallId);
+		const cwd = ctx.cwd || process.cwd();
+		const binding = step || policy
+			? prescoreBinding(event.toolName, (event.input ?? {}) as Record<string, unknown>, cwd, "strict", "") : undefined;
+		if (step && step.tool === event.toolName && typeof event.isError === "boolean" && step.binding && step.binding === binding) {
 			step.status = event.isError ? "error" : "returned";
 		}
-		const policy = outputPolicies.get(event.toolCallId);
 		if (!settings.enabled && !policy && !outputPolicyOverflow) return undefined;
 		outputPolicies.delete(event.toolCallId);
 		const { result, scrubbedCount } = scrubToolResultEvent(
 			event,
 			loadLocalSecretValuesForScrubbing(),
-			ctx.cwd || process.cwd(),
-			outputPolicyOverflow || (policy && (policy.tool !== event.toolName || !policy.binding ||
-				policy.binding !== prescoreBinding(event.toolName, (event.input ?? {}) as Record<string, unknown>, ctx.cwd || process.cwd(), "strict", "")))
+			cwd,
+			outputPolicyOverflow || (policy && (policy.tool !== event.toolName || !policy.binding || policy.binding !== binding))
 				? "withhold" : policy?.mode,
 		);
 		if (!result || scrubbedCount === 0) return undefined;
