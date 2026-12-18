@@ -27,7 +27,13 @@ export interface ChatRequest {
 }
 
 export type LanguageModel = (request: ChatRequest) => Promise<{ text: string; modelId: string; complete: boolean } | null>;
-export type SessionEntry = { type: string; message?: { role?: string; content?: unknown } };
+export type SessionEntry = {
+	type: string;
+	message?: { role?: string; content?: unknown };
+	customType?: string;
+	data?: unknown;
+	details?: unknown;
+};
 export interface Transcript {
 	sessionManager: { getBranch(): SessionEntry[] };
 }

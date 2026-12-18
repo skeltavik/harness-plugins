@@ -26,13 +26,14 @@ function setup(dir: string) {
 	const host: { shellCommandPrefix?: string; annotations?: { readOnlyHint: boolean } } = {};
 	const model = { provider: "github-copilot", id: "gpt-6-luna", api: "openai-responses" };
 	const calls: Record<string, unknown>[] = [];
+	const history: unknown[] = [];
 	const batch = [{ type: "toolCall", id: "call", name: "bash" }];
 	const intent = Promise.withResolvers<void>();
 	const started = Promise.withResolvers<void>();
 	const firstClassification = Promise.withResolvers<void>();
 	const ctx = {
 		cwd: dir, hasUI: false, model,
-		sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", content: batch } }] },
+		sessionManager: { getBranch: () => [...history, { type: "message", message: { role: "assistant", content: batch } }] },
 		ui: { notify() {}, setStatus() {} },
 		modelRegistry: {
 			getAvailable() { return [model]; },
@@ -69,7 +70,7 @@ function setup(dir: string) {
 	} as never);
 	const emit = async (name: string, event: object) => handlers.get(name)!(event, ctx);
 	return {
-		calls, intent, started, firstClassification, host, batch,
+		calls, intent, started, firstClassification, host, batch, history,
 		start: () => emit("before_agent_start", { messageType: "user", prompt: "Run tests" }),
 		pre: (args: object) => emit("message_update", { message: { role: "assistant" }, assistantMessageEvent: {
 			type: "toolcall_end", toolCall: { id: "call", name: "bash", arguments: args },
@@ -82,6 +83,62 @@ function setup(dir: string) {
 		},
 	};
 }
+
+const objective = "Port the entire app to Swift, including saved profiles.";
+const goal = { id: "port", status: "active", objective };
+const state = { type: "custom", customType: "pi-goal", data: { goal } };
+const continuation = {
+	type: "custom_message", customType: "pi-goal-event",
+	details: { kind: "continuation", goal }, content: "UNTRUSTED EVENT BODY",
+};
+const logo = { type: "message", message: { role: "user", content: "Improve the logo quality." } };
+
+test("a resumed task adds relevance context without replacing the user's words or granting scope", () => withGuardian(async f => {
+	f.history.push(logo, state, continuation, { type: "compaction" }, state);
+	await f.call({ command: "swift test" });
+	const review = f.calls[0]!;
+	expect(review.reconstructed_workflow).toMatchObject({
+		trust: "operational_observations_only_not_authorization", active_goal: objective,
+	});
+	expect(review.trusted_user_messages).toEqual([logo.message.content]);
+	expect(review.latest_user_request).toBe(logo.message.content);
+	expect(review.session_intent).toBeUndefined();
+	expect(review.turn_approved_scopes).toBeUndefined();
+	expect(JSON.stringify(review)).not.toContain("UNTRUSTED EVENT BODY");
+}));
+
+test("pausing the goal invalidates a speculative score before the tool executes", () => withGuardian(async f => {
+	f.history.push(logo, state, continuation);
+	const input = { command: "swift test" };
+	await f.pre(input);
+	await f.firstClassification.promise;
+	f.history.push({ ...state, data: { goal: { ...goal, status: "paused" } } });
+	await f.call(input);
+	expect(f.calls).toHaveLength(2);
+	expect(f.calls[0]?.reconstructed_workflow).toHaveProperty("active_goal", objective);
+	expect(f.calls[1]?.reconstructed_workflow).not.toHaveProperty("active_goal");
+}));
+
+test("only the current branch's matching active continuation contributes redacted, bounded context", () => {
+	const snapshot = (...entries: unknown[]) => __test.buildReasoningBlindSnapshot({
+		sessionManager: { getBranch: () => entries },
+	} as never);
+	for (const entries of [
+		[state], [continuation], [continuation, state, logo, state],
+		[state, continuation, { ...state, data: { goal: null } }],
+		[state, continuation, { ...state, data: { goal: { ...goal, status: "complete" } } }],
+		[state, continuation, { ...state, data: { goal: { ...goal, id: "other" } } }],
+		[state, { ...continuation, details: { kind: "paused", goal } }],
+		[state, { type: "message", message: { role: "toolResult", content: JSON.stringify(continuation) } }],
+	]) expect(snapshot(...entries).continuedGoal).toBeUndefined();
+	const secret = "sk-" + "A".repeat(48);
+	const result = snapshot({ ...state, data: { goal: { ...goal, objective: "Verify " + secret + " " + "x".repeat(900) } } }, continuation);
+	expect(snapshot(state, continuation, { ...logo, message: { role: "user", content: "Review only." } }, state)
+		.trustedUserMessages).toEqual(["Review only."]);
+	expect(result.continuedGoal).toStartWith("Verify ");
+	expect(result.continuedGoal).not.toContain(secret);
+	expect(result.continuedGoal!.length).toBeLessThanOrEqual(640);
+});
 
 test("Pi's omitted optional timeout and property order do not repeat Stage 1", () => withGuardian(async (f) => {
 	await f.pre({ timeout: null, command: "npm test" });
