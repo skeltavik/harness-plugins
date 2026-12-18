@@ -1,20 +1,22 @@
+import { configuredEmbeddingModel } from "./pi-config.ts";
+import { loadSettings } from "./settings.ts";
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isValidTrustedToolPattern } from "./learning.ts";
 import { inspectActionContext } from "./action-context.ts";
-import { loadSettings, configuredEmbeddingModel, formatStage2ModelSpec, isIntentTimeout, isStage2RouteEntry, type Stage2ModelSpec } from "./settings.ts";
-import { resolveEmbeddingBackend } from "./embeddings.ts";
+import { formatStage2ModelSpec, isIntentTimeout, isStage2RouteEntry, type Stage2ModelSpec } from "./settings.ts";
 import { CLASSIFIER_SELECTION_REQUIRED, findChatModel, listAvailableChatModels, listAvailableClassifiers, pickStage2Models, resolveActiveClassifier } from "./pi-models.ts";
 import { PROFILES, RISK_SCORE_MAP } from "./policy.ts";
 import { awaitProvider } from "./provider-request.ts";
 import { INTENT_TIMEOUT_MS, UNRESOLVED_INTENT_TARGET, getSettingsPath, truncateText } from "./shared.ts";
 import { SENSITIVE_READ_REASON, isDirectSensitiveRead } from "./paths.ts";
 import { redactEvidence } from "./redaction.ts";
-import { syncMemoryFromDisk, upsertLearnedPrecedent, computeSignature } from "./memory.ts";
+import { exactActionBlock, inProject, syncMemoryFromDisk, upsertLearnedPrecedent, computeSignature } from "./memory.ts";
 import { actionTextForRanking } from "./payload.ts";
 import { matchesIntentReference } from "./intent.ts";
-import { evaluateStage1, formatCategoryLabel, reviewFlaggedAction, isStage3Eligible, explainReviewDecision, formatReviewerAssessment } from "./stages.ts";
-import { readPersistentAuditLog, formatAuditCoverage } from "./audit.ts";
+import { evaluateStage1 } from "./pi-review.ts";
+import { formatCategoryLabel, reviewFlaggedAction, isStage3Eligible, explainReviewDecision, formatReviewerAssessment } from "./stages.ts";
+import { projectKey, readPersistentAuditLog, formatAuditCoverage } from "./audit.ts";
 import type { GuardianRuntime } from "./runtime.ts";
 import { formatHealthDetails, formatHealthSummary } from "./health.ts";
 
@@ -41,7 +43,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					description: "Teach a context-aware rule (add --global for all projects)",
 				},
 				{ value: "memory", label: "memory", description: "Inspect learned allow/block precedents & rules" },
-				{ value: "forget", label: "forget [id|project|all]", description: "Delete learned precedents" },
+				{ value: "forget", label: "forget [id|project|reads|all]", description: "Delete learned precedents" },
 				{ value: "deny-confirm", label: "deny-confirm", description: "Prompt with Block-default on deny verdicts" },
 				{ value: "deny-block", label: "deny-block", description: "Hard-block deny verdicts without prompting" },
 				{ value: "log", label: "log [all]", description: "Show recent guardian decisions (add 'all' for cross-session history)" },
@@ -52,6 +54,8 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 		},
 		async handler(args, ctx) {
 			if (syncMemoryFromDisk(memoryStore)) prescoreCache.clear();
+			const project = resolve(ctx.cwd || process.cwd());
+			const visible = memoryStore.precedents.filter(p => inProject(p, project));
 			const trimmed = args.trim();
 			const [cmd, ...rest] = trimmed.split(/\s+/);
 			const sub = (cmd || "").toLowerCase();
@@ -59,7 +63,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 			if (sub === "health") {
 				const status = await runtime.refreshEmbeddingStatus(ctx);
 				const flushed = await auditWriter.flush();
-				const report = formatHealthDetails(runtime.health, status, readPersistentAuditLog());
+				const report = formatHealthDetails(runtime.health, status, readPersistentAuditLog(project));
 				ctx.ui.notify(report + (flushed ? "" : "\n⚠ Some audit entries are still being written."), "info");
 				return;
 			}
@@ -85,17 +89,17 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				const stage3Desc = runtime.settings.stage3Enabled
 					? `ON (${PROFILES[runtime.settings.profile].allowStage3Downgrade ? "verify + allow/escalate" : "verify + inform/escalate only"})`
 					: "OFF";
-				const projectCount = memoryStore.precedents.filter(
+				const projectCount = visible.filter(
 					(p) =>
 						p.scope === "project" &&
 						p.projectCwd &&
 						resolve(p.projectCwd) === resolve(ctx.cwd || process.cwd()),
 				).length;
-				const globalCount = memoryStore.precedents.filter((p) => p.scope === "global").length;
+				const globalCount = visible.filter((p) => p.scope === "global").length;
 				const msg = [
 					`Auto Mode Safety Guardian`,
 					`Status: ${stateLabel} · On deny: ${denyMode}`,
-					formatHealthSummary(runtime.health.counters, runtime.embeddingStatus()),
+					formatHealthSummary(runtime.health.counters, runtime.embeddingStatus(project)),
 					`Stage 1 model: ${modelDesc}`,
 					`Stage 2 model: ${stage2Desc}`,
 					`Intent: ${intentChain} · ${runtime.settings.intentTimeoutMs}ms per model`,
@@ -103,7 +107,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					`Learning: ${memoryStore.runtime?.embeddingModel ? `embeddings (${memoryStore.runtime.embeddingModel})` : runtime.settings.similarityBackend === "embeddings" ? "lexical (no embedding model configured)" : "lexical"} · top_k=${runtime.settings.topK} · min_similarity=${runtime.settings.minSimilarity} · trusted tools: ${runtime.settings.trustedTools.length}`,
 					`Session intent: ${runtime.currentSessionIntent ? truncateText(runtime.currentSessionIntent.primaryGoal, 110) : "(not extracted yet)"}`,
 					`Stats: ${runtime.stats.evaluated} scored (${runtime.stats.prescoredHits} pre-scored), ${runtime.stats.stage2Cleared} s2-cleared, ${runtime.stats.stage3Cleared} s3-cleared, ${runtime.stats.stage3Escalated} s3-escalated, ${runtime.stats.secretsScrubbed} secrets-scrubbed, ${runtime.stats.fastPath} fast-path, ${runtime.stats.asked} asked, ${runtime.stats.blocked} blocked`,
-					`Learned memory: ${projectCount} in this project, ${globalCount} global (${memoryStore.precedents.length} total)`,
+					`Learned memory: ${projectCount} in this project, ${globalCount} global (${visible.length} total)`,
 				].join("\n");
 				ctx.ui.notify(msg, "info");
 				return;
@@ -194,7 +198,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 						return;
 					}
 					const sessionOpt = `session (${sessionLabel} only)`;
-					const autoOpt = "auto (Pi smallModel → session)";
+					const autoOpt = "auto (Pi smallModel if configured, otherwise session)";
 					const modelOpts = available.map((m) => `${m.provider}/${m.id}`);
 					const picked = await ctx.ui.select(
 						`Select Stage 2 verifier/explainer model (current: ${formatStage2ModelSpec(runtime.settings.stage2Model)})`,
@@ -296,11 +300,12 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					return;
 				}
 				const model = memoryStore.runtime?.embeddingModel;
-				const backend = model ? await resolveEmbeddingBackend(ctx, model) : null;
-				if (mode === "embeddings" && backend) void embedMissingPrecedents(ctx, backend).catch(() => {});
-				const embedded = backend ? memoryStore.precedents.filter((p) => p.embedding?.source === backend.source).length : 0;
+				const backend = model ? await runtime.resolveEmbeddingBackend(ctx, model) : null;
+				if (mode === "embeddings" && backend) void embedMissingPrecedents(ctx, backend, true).catch(() => {});
+				const eligible = visible.filter(p => !p.readPreference);
+				const embedded = backend ? eligible.filter((p) => p.embedding?.source === backend.source).length : 0;
 				ctx.ui.notify(
-					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${memoryStore.precedents.length} precedents embedded)` : runtime.settings.similarityBackend === "embeddings" ? `lexical (embedding backend unavailable: ${model ? "provider/model unavailable" : "no model configured"})` : "lexical"} · top_k=${runtime.settings.topK} · min_similarity=${runtime.settings.minSimilarity}`,
+					`Similarity backend: ${backend ? `embeddings (${model}, ${embedded}/${eligible.length} precedents embedded)` : runtime.settings.similarityBackend === "embeddings" ? `lexical (embedding backend unavailable: ${model ? "provider/model unavailable" : "no model configured"})` : "lexical"} · top_k=${runtime.settings.topK} · min_similarity=${runtime.settings.minSimilarity}`,
 					"info",
 				);
 				return;
@@ -413,26 +418,28 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 			}
 
 			if (sub === "memory") {
-				if (memoryStore.precedents.length === 0) {
+				if (visible.length === 0) {
 					ctx.ui.notify(
 						"No learned precedents yet. Allow/block prompted actions or use `/auto learn allow|block <rule>`.",
 						"info",
 					);
 					return;
 				}
-				const lines = [...memoryStore.precedents]
+				const lines = [...visible]
 					.sort((a, b) => b.updatedAt - a.updatedAt)
 					.slice(0, 15)
 					.map((p) => {
 						const scopeTag = p.scope === "global" ? "global" : `proj:${p.projectName ?? "?"}`;
-						const desc =
-							p.kind === "rule"
+						const desc = p.readPreference
+							? `${p.toolName} · ${p.userGoal} · ${p.action}`
+							: p.kind === "rule"
 								? `RULE: ${p.note}`
 								: p.learnedRule
 									? p.learnedRule
 									: `${p.toolName ?? "?"}: ${p.action ?? ""}`;
 						const category = p.categoryKey ? ` {${p.categoryKey}}` : "";
-						return `${p.id} [${p.decision.toUpperCase()} ×${p.count} ${scopeTag}]${category} ${truncateText(desc, 95)}`;
+						const use = p.readPreference ? (p.readKind ? `exact read, ${p.readKind} preference · /auto forget reads` : "exact read") : p.decision === "block" && (p.actionDigest || p.fileChangeDigest) ? "exact block" : "review context";
+						return `${p.id} [${p.decision.toUpperCase()} ×${p.count} ${scopeTag}, ${use}]${category} ${truncateText(desc, 95)}`;
 					});
 				ctx.ui.notify(lines.join("\n"), "info");
 				return;
@@ -440,13 +447,24 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 
 			if (sub === "forget") {
 				let target = (rest[0] || "").trim();
+				if (target === "reads") {
+					const cleared = persistMemory(ctx, latest => {
+						let count = 0;
+						for (const p of latest.precedents) {
+							if (p.readKind) { delete p.readKind; count++; }
+						}
+						return count;
+					});
+					if (cleared !== undefined) ctx.ui.notify("Cleared routine read preferences. Project decisions are unchanged.", "info");
+					return;
+				}
 				if (!target) {
-					if (!ctx.hasUI || memoryStore.precedents.length === 0) {
-						ctx.ui.notify("Usage: /auto forget <id|project|all>", "info");
+					if (!ctx.hasUI || visible.length === 0) {
+						ctx.ui.notify("Usage: /auto forget <id|project|reads|all>", "info");
 						return;
 					}
 					const options = [
-						...memoryStore.precedents
+						...visible
 							.slice()
 							.sort((a, b) => b.updatedAt - a.updatedAt)
 							.slice(0, 15)
@@ -466,7 +484,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 					latest.precedents = latest.precedents.filter((p) => {
 						if (target === "all") return false;
 						if (target === "project") return !(p.scope === "project" && p.projectCwd && resolve(p.projectCwd) === cwd);
-						return p.id !== target;
+						return p.id !== target || !inProject(p, project);
 					});
 					return before - latest.precedents.length;
 				});
@@ -484,7 +502,9 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				if (showAll && !await auditWriter.flush()) {
 					ctx.ui.notify("Some Guardian audit entries are still being written.", "warning");
 				}
-				const retained = showAll ? readPersistentAuditLog() : auditLog;
+				const key = projectKey(project);
+				const session = runtime.auditCoverage.get(key);
+				const retained = showAll ? readPersistentAuditLog(project) : auditLog.filter(e => e.projectKey === key);
 				const source = retained.slice(showAll ? -20 : -12);
 				if (source.length === 0) {
 					ctx.ui.notify(
@@ -497,7 +517,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				}
 				const complete = showAll ? retained.filter(e => typeof e.prompted === "boolean") : [];
 				const coverage = showAll ? formatAuditCoverage(complete.length, complete.filter(e => e.prompted).length, retained.length - complete.length)
-					: formatAuditCoverage(runtime.auditCompleted, runtime.auditPrompted);
+					: formatAuditCoverage(session?.completed ?? 0, session?.prompted ?? 0);
 				const lines = source.map((e) => {
 					const time = showAll
 						? new Date(e.timestamp).toLocaleString()
@@ -534,6 +554,11 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 				if (!isCurrent()) return;
 				if (isDirectSensitiveRead("bash", testInput, cwd)) {
 					ctx.ui.notify(`$ ${redactEvidence(testCmd)}\nVerdict: ASK (policy)\nDecision reason: ${SENSITIVE_READ_REASON}`, "warning");
+					return;
+				}
+				const blocked = exactActionBlock(memoryStore, "bash", testInput, cwd);
+				if (blocked) {
+					ctx.ui.notify(`Verdict: BLOCK (learned refusal). Revoke with /auto forget ${blocked.id}.`, "info");
 					return;
 				}
 				const embeddingLookup = awaitProvider(reviewSignal, () =>
@@ -615,7 +640,7 @@ export function registerAutoCommand(pi: ExtensionAPI, runtime: GuardianRuntime) 
 			}
 
 			ctx.ui.notify(
-				"Unknown /auto option. Use: status | health | on | off | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|all] | deny-confirm | deny-block | log [all] | test <cmd>",
+				"Unknown /auto option. Use: status | health | on | off | model [id] | stage2 [id|session|route <models>] | stage3 [on|off] | intent [refresh|clear] | trust [add|remove <glob>] | similarity [lexical|embeddings] | learn allow|block <rule> | memory | forget [id|project|reads|all] | deny-confirm | deny-block | log [all] | test <cmd>",
 				"warning",
 			);
 		},

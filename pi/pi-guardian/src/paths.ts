@@ -1,7 +1,8 @@
+import { legacySecretPaths } from "./pi-config.ts";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject } from "./review-context.ts";
 import { planReadOnlyBash } from "./bash-fast-path.ts";
 import { seesDirectSensitiveRead } from "./secret-read.ts";
 import { PROFILES, type ProfileName } from "./policy.ts";
@@ -63,7 +64,7 @@ export const READ_SENSITIVE_PATH_PATTERNS = [
 	/(^|\/)\.npmrc$/,
 	/(^|\/)\.pypirc$/,
 	/(^|\/)\.docker\/config\.json$/,
-	/(^|\/)\.omlx\/settings\.json$/,
+	...legacySecretPaths,
 	/(^|\/)auth\.json$/,
 	/(^|\/)mcp\.json$/,
 	/(^|\/)\.mcp\.json$/,

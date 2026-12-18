@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { getAgentDir } from "./pi-config.ts";
+export { getAgentDir };
 import { join } from "node:path";
 
 export const REJECTION_INSTRUCTIONS =
@@ -18,10 +19,6 @@ export const MAX_AUDIT_FILE_BYTES = 512 * 1024;
 export const MAX_MEMORY_RECORDS = 120;
 export const MAX_PRECEDENTS_PER_EVAL = 6;
 export const MAX_PRESCORE_CACHE = 24;
-export function getAgentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
-
 export function getSettingsPath(): string {
 	return join(getAgentDir(), "auto-mode.json");
 }

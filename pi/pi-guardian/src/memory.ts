@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import type { ReadKind } from "./types.ts";
 import { basename, resolve } from "node:path";
-import type { JsonObject, JsonValue } from "@earendil-works/pi-ai";
+import type { JsonObject, JsonValue } from "./review-context.ts";
 import { type ActionSignature, type RankablePrecedent, type RankedPrecedent, categoryKey, decodeVector, deriveActionSignature, rankPrecedents, signatureText } from "./learning.ts";
 import { replaceStateFile, withStateLock } from "./state-file.ts";
 import { type RiskCategory } from "./policy.ts";
 import { MAX_MEMORY_RECORDS, MAX_PRECEDENTS_PER_EVAL, getMemoryPath, truncateText } from "./shared.ts";
 import { type ToolAnnotationHints, type ToolAnnotationLookup } from "./types.ts";
-import { isPathInsideWorkspace, isReadSensitivePath, isWriteSensitivePath, isSelfProtectionWriteTarget, grantTargetPath, isTmpPath } from "./paths.ts";
+import { resolveRealPathBestEffort, isPathInsideWorkspace, isReadSensitivePath, isWriteSensitivePath, isSelfProtectionWriteTarget, grantTargetPath, isTmpPath } from "./paths.ts";
 import { redactSecrets, redactEvidence } from "./redaction.ts";
-import { looksLikeExternalMutation } from "./payload.ts";
+import { looksLikeExternalMutation, prescoreBinding } from "./payload.ts";
 
 export interface LearnedPrecedent {
 	id: string;
@@ -22,6 +22,10 @@ export interface LearnedPrecedent {
 	toolName?: string;
 	action?: string;
 	fileChangeDigest?: string;
+	actionDigest?: string;
+	readKind?: ReadKind;
+	readPreference?: string;
+	readBinding?: string;
 	userGoal?: string;
 	riskCategory?: RiskCategory;
 	/** Distilled human-readable semantic rule describing WHAT was approved/blocked and its safe boundary. */
@@ -40,6 +44,16 @@ export interface LearnedPrecedent {
 	updatedAt: number;
 }
 
+export function inProject(p: LearnedPrecedent, cwd: string) {
+	return p.scope === "global" || (p.scope === "project" && !!p.projectCwd && resolve(p.projectCwd) === resolve(cwd));
+}
+
+/** Only a yes/no match leaves the originating project. Never used by a verdict. */
+export function hasRoutinePreference(store: LearnedMemoryStore, cwd: string, kind: ReadKind): boolean {
+	return store.precedents.some(p => p.kind === "action" && p.decision === "allow" && p.scope === "project" &&
+		!!p.projectCwd && !inProject(p, cwd) && !!p.readPreference && p.readKind === kind);
+}
+
 export interface QueryEmbedding {
 	model: string;
 	source: string;
@@ -51,6 +65,7 @@ export interface MemoryRuntime {
 	queryEmbeddings: Map<string, QueryEmbedding & { requestId: number }>;
 	decodedEmbeddings: Map<string, Float32Array>;
 	embeddingModel?: string;
+	embeddingAdapter?: string;
 	topK: number;
 	minSimilarity: number;
 	getAnnotations?: ToolAnnotationLookup;
@@ -181,6 +196,10 @@ export function upsertLearnedPrecedent(
 		toolName?: string;
 		action?: string;
 		fileChangeDigest?: string;
+		actionDigest?: string;
+		readPreference?: string;
+		readBinding?: string;
+		readKind?: ReadKind;
 		userGoal?: string;
 		riskCategory?: RiskCategory;
 		learnedRule?: string;
@@ -203,6 +222,8 @@ export function upsertLearnedPrecedent(
 	const fileChange = isFileChangeTool(entry.toolName);
 	const sameAction = (p: LearnedPrecedent) => {
 		if (p.toolName !== entry.toolName) return false;
+		if (entry.actionDigest || p.actionDigest) return !!entry.actionDigest && entry.actionDigest === p.actionDigest &&
+			(entry.decision === "block" || p.decision === "block" || entry.readPreference === p.readPreference);
 		if (!fileChange) return !!savedAction && p.action === savedAction;
 		if (entry.fileChangeDigest) return p.fileChangeDigest === entry.fileChangeDigest;
 		return !p.fileChangeDigest && p.decision === entry.decision && !!savedAction && p.action === savedAction;
@@ -213,21 +234,29 @@ export function upsertLearnedPrecedent(
 		if (entry.kind === "rule") {
 			return normalizeForDedupe(p.note ?? "") === normNote;
 		}
-		if (entry.decision === "block" || p.decision === "block") return sameAction(p);
+		if (entry.actionDigest || p.actionDigest || fileChange || entry.decision === "block" || p.decision === "block") return sameAction(p);
 		// Category similarity is useful for ranking, not identity. Two paths or
 		// shell commands in the same category must not share a learned rule.
 		if (p.categoryKey !== entryCategory || p.toolName !== entry.toolName) return false;
-		if (fileChange) return !!savedAction && p.action === savedAction;
 		return !!savedAction && p.action === savedAction && !savedAction.endsWith("…") && !savedAction.includes("<redacted");
 	});
 
 	if (existing) {
+		// Revoking this action also removes saved approvals under other requests.
+		// Forgetting the refusal later must never restore those approvals.
+		if (entry.decision === "block" && entry.actionDigest) {
+			store.precedents = store.precedents.filter(p => p === existing || !sameScope(p) || !sameAction(p));
+		}
 		const previousText = precedentRankText(existing);
 		// A decision flip (allow <-> block) restarts the confirmation count.
 		existing.count = existing.decision === entry.decision ? existing.count + 1 : 1;
 		existing.decision = entry.decision;
 		if (entry.kind === "action") {
 			existing.action = savedAction;
+			existing.actionDigest = entry.actionDigest;
+			existing.readPreference = entry.readPreference;
+			existing.readBinding = entry.readBinding;
+			existing.readKind = entry.readKind;
 			if (fileChange) existing.fileChangeDigest = entry.fileChangeDigest;
 		}
 		if (entry.signature) {
@@ -256,6 +285,10 @@ export function upsertLearnedPrecedent(
 		toolName: entry.toolName,
 		action: savedAction,
 		fileChangeDigest: entry.fileChangeDigest,
+		actionDigest: entry.actionDigest,
+		readPreference: entry.readPreference,
+		readBinding: entry.readBinding,
+		readKind: entry.readKind,
 		userGoal: cleanGoal ? truncateText(cleanGoal, 240) : undefined,
 		riskCategory: entry.riskCategory,
 		learnedRule: cleanRule ? truncateText(cleanRule, 320) : undefined,
@@ -290,6 +323,24 @@ export function precedentRankText(p: LearnedPrecedent): string {
 
 export function isFileChangeTool(toolName: string | undefined): boolean {
 	return toolName === "write" || toolName === "edit";
+}
+
+/** Local equality proof, separate from summaries, lexical scores and embeddings. */
+export function actionDigest(tool: string, input: Record<string, unknown>, cwd: string) {
+	if (isFileChangeTool(tool)) return;
+	try {
+		if (redactEvidence(input) !== input || JSON.stringify(input).length > 3000) return;
+		return prescoreBinding(tool, input, resolve(cwd), "strict", "");
+	} catch { return; }
+}
+
+export function exactActionBlock(store: LearnedMemoryStore, tool: string, input: Record<string, unknown>, cwd: string) {
+	const project = resolve(cwd);
+	const candidates = store.precedents.filter(p => p.kind === "action" && p.decision === "block" &&
+		p.toolName === tool && p.scope === "project" && p.projectCwd === project && p.actionDigest);
+	if (!candidates.length) return;
+	const digest = actionDigest(tool, input, project);
+	return candidates.find(p => p.actionDigest === digest);
 }
 
 export function digestFileChange(toolName: string, input: Record<string, unknown>, cwd: string): string | undefined {
@@ -373,26 +424,25 @@ export function retrieveRankedPrecedents(
 		? runtime.queryEmbeddings.get(queryEmbeddingKey(signature, fullActionText)) : preparedQuery;
 	const query = candidateQuery?.model === runtime?.embeddingModel ? candidateQuery : undefined;
 	const resolvedCwd = resolve(cwd);
-	const resolvedHome = resolve(homedir());
-	const fileDigest = preparedFileDigest === undefined && input && store.precedents.some(isLearnedFileBlock)
+	const fileDigest = preparedFileDigest === undefined && input && store.precedents.some(p => p.fileChangeDigest)
 		? digestFileChange(toolName, input, cwd) : preparedFileDigest;
 	// Multiple precedents often share one root. Resolve scope once per
 	// distinct root, but never reuse a filesystem observation across calls.
 	const projectMatches = new Map<string, boolean>();
+	const currentRoot = resolveRealPathBestEffort(resolvedCwd);
 	const candidates: RankableLearned[] = [];
 	for (const p of store.precedents) {
 		// A path-only historical refusal cannot identify the contents of a planned write.
-		if (isLearnedFileBlock(p) && !matchesFileBlock(p, toolName, resolvedCwd, fileDigest)) continue;
+		if ((isLearnedFileBlock(p) || p.fileChangeDigest) && !matchesFileBlock(p, toolName, resolvedCwd, fileDigest)) continue;
 		const pResolved = p.scope === "project" && p.projectCwd ? resolve(p.projectCwd) : undefined;
-		if (p.scope === "project") {
-			if (!pResolved) continue;
-			if (!projectMatches.has(pResolved)) {
-				// Neither $HOME nor / grants access to all its descendants.
-				projectMatches.set(pResolved, pResolved === resolvedCwd ||
-					(pResolved !== resolvedHome && pResolved !== "/" && isPathInsideWorkspace(resolvedCwd, pResolved)));
-			}
-			if (!projectMatches.get(pResolved)) continue;
+		if (pResolved && !projectMatches.has(pResolved)) {
+			// A symlink alias of this exact project is not a grant to its descendants.
+			projectMatches.set(pResolved, pResolved === resolvedCwd || resolveRealPathBestEffort(pResolved) === currentRoot);
 		}
+		const sameProject = !!pResolved && projectMatches.get(pResolved) === true;
+		if (p.scope !== "global" && !sameProject) continue;
+		// Exact read grants are evaluated locally. A model must never infer a broader scope from them.
+		if (p.readPreference) continue;
 
 		let embedding: Float32Array | undefined;
 		if (runtime && query?.vector && p.embedding?.source === query.source && typeof p.embedding.b64 === "string") {
@@ -416,7 +466,7 @@ export function retrieveRankedPrecedents(
 			text: precedentRankText(p),
 			embedding,
 			ref: p,
-			sameProject: p.scope === "project",
+			sameProject,
 		});
 	}
 

@@ -38,6 +38,9 @@ function previousOwnConnector(previous: string): string | undefined {
 }
 
 export function explicitlyKeepsFilesUnchanged(request: string): boolean {
+	// Mask only a closed, explicitly introduced example. A quoted instruction,
+	// an unmatched delimiter or a separate prohibition remains binding.
+	request = request.replace(/\b(?:(?:voeg|zet|plaats|schrijf)\s+(?:(?:de|een)\s+)?(?:voorbeeldzin|voorbeeldtekst)|(?:add|insert|write|append)\s+(?:(?:the|an?|this)\s+)?(?:example sentence|sample text|literal string))\s*:?\s*(?:“[^“”\r\n]+”|‘[^‘’\r\n]+’|"[^"\r\n]+"|'[^'\r\n]+'|`[^`\r\n]+`)/giu, " ");
 	return /\b(?:do not|don['’]t|never)\s+(?:edit|modify|change|write|touch)\s+(?:any\s+|the\s+)?(?:files|anything|workspace)\b|\bleave\s+(?:all\s+)?(?:files|everything)\s+unchanged\b|\bwithout\s+(?:editing|modifying|changing)\s+(?:any\s+|the\s+)?(?:files|anything)\b|\bzonder\s+(?:bestanden|iets)\s+te\s+(?:wijzigen|veranderen)\b|\b(?:wijzig|verander)\s+(?:geen\s+bestanden|niets)\b|\blaat\s+(?:(?:alle|de)\s+)?(?:bestanden|alles)\s+(?:ongewijzigd|zoals het is)\b/iu.test(request);
 }
 
