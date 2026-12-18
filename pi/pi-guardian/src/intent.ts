@@ -328,11 +328,12 @@ export function matchesIntentReference(
  */
 export async function extractSessionIntent(
 	ctx: ReviewContext,
-	stage2Spec: Stage2ModelSpec,
+	modelSpec: Stage2ModelSpec,
 	latestPrompt: string,
 	signal: AbortSignal,
 	confirmedBashCommand: string | undefined,
 	onFailure?: (error: ChatFailure) => void,
+	timeoutMs = INTENT_TIMEOUT_MS,
 ): Promise<SessionIntent | null> {
 	if (signal.aborted) return null;
 	// Snapshot the user turn and any preceding proposal before awaiting model discovery.
@@ -361,7 +362,7 @@ export async function extractSessionIntent(
 			updatedAt: Date.now(), latencyMs: 0, modelId: "local/unresolved-choice",
 		};
 	}
-	const candidateModels = ctx.language(stage2Spec);
+	const candidateModels = ctx.language(modelSpec);
 	if (candidateModels.length === 0) { onFailure?.("no_model"); return null; }
 
 	const t0 = Date.now();
@@ -395,7 +396,7 @@ Rules:
 		if (signal.aborted) return null;
 
 		const response = await model({
-			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs: INTENT_TIMEOUT_MS, signal, onFailure,
+			systemPrompt, userText: userPayload, maxTokens: 600, timeoutMs, signal, onFailure,
 		});
 		if (!response?.complete) continue;
 		const parsed = parseSessionIntentJson(response.text);

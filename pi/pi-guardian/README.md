@@ -139,7 +139,9 @@ Use `/auto` commands to update `auto-mode.json` in your Pi agent directory (norm
 | `enabled` | `true` \| `false` | Toggle guardian globally |
 | `hardBlockDeny` | `false` \| `true` | `false`: prompt with Block default; `true`: hard-block `deny` without asking |
 | `classifier` | `"auto"` \| `"<provider>/<modelId>"` | Stage 1 classifier. `auto` works when exactly one classifier is available. |
-| `stage2Model` | `"auto"`, `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 and intent-extraction model selection |
+| `stage2Model` | `"auto"`, `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 model selection; also used for intent by default |
+| `intentRoute` | Array of `provider/modelId` or `session` | Optional ordered chat models for intent only. No implicit fallback. |
+| `intentTimeoutMs` | Integer 1000–30000 (default 6000) | Deadline per intent model in milliseconds |
 | `stage3Enabled` | `true` \| `false` | Ask the language model for rationale on ambiguous `ask` calls and verify via decision model |
 | `similarityBackend` | `"lexical"` \| `"embeddings"` | Precedent similarity: local BM25, optionally combined with embeddings |
 | `embeddingModel` | `"auto"` or `"<provider>/<modelId>"` | Explicit model or host embedding selector. Omission keeps similarity lexical. |
@@ -174,6 +176,16 @@ Local text matching (`lexical`) is the default. `/auto learn` creates a project 
 
 When enabled, embeddings send redacted action signatures and up to 2,000 characters per input to the selected provider. Guardian stores vectors with eligible precedents and falls back to lexical comparison when vectors are missing or incompatible. If an existing vector belongs to a different binding, automatic backfill skips it. Use `/auto similarity embeddings` to explicitly re-embed eligible project and global context at the selected binding. Inspect with `/auto similarity` and disable with `/auto similarity lexical`.
 
+To use a faster chat model for intent without changing verification, for example:
+
+```text
+/auto intent route openai-codex/gpt-6-luna session
+/auto intent timeout 8000
+/auto status
+```
+
+These settings apply across projects. Each selected chat provider can receive redacted user requests and workflow context and may charge for requests. Unavailable or duplicate models are skipped. A timeout, provider failure or invalid answer advances to the next model; a cancelled turn does not. An empty or malformed explicit route sends nothing. The example allows up to two 8-second attempts in the background. Manual `/auto intent refresh` waits for the route, but tool reviews keep their existing wait budgets. Use `/auto intent route default` to follow Stage 2 again and `/auto intent timeout default` to restore 6000 ms.
+
 ## Commands
 
 | Command | Description |
@@ -184,6 +196,8 @@ When enabled, embeddings send redacted action signatures and up to 2,000 charact
 | `/auto stage2 [id\|session\|route <models>]` | Pick the Stage 2 model or an explicit fallback route |
 | `/auto stage3 [on\|off]` | Toggle Stage 3 model-reason + decision-model verification |
 | `/auto intent [refresh\|clear]` | Inspect, refresh, or clear the active Session Intent Contract |
+| `/auto intent route <models...\|default>` | Choose an intent-only route or follow Stage 2 |
+| `/auto intent timeout <ms\|default>` | Set the per-model intent deadline |
 | `/auto trust [add\|remove <glob>]` | List or edit explicitly trusted tool globs |
 | `/auto similarity [lexical\|embeddings]` | Show or switch the precedent similarity backend |
 | `/auto learn allow\|block [--global] <rule>` | Teach an explicit project or global context rule |
