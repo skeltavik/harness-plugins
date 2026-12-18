@@ -12,7 +12,7 @@ Restart Pi or run `/reload`. If you already installed the whole harness-plugins 
 - Type a matching prefix to keep the rest visible. A mismatch hides the suggestion; deleting back to a matching prefix brings it back. **Esc** dismisses it.
 - Suggestions are **off by default**. Use `/next-prompt on` to opt in to extra prediction requests (to the active model by default), `/next-prompt off` to opt out, or `/next-prompt status` to check. The choice is saved in `next-prompt.json` in your Pi agent profile directory and applies to new Pi processes using that profile.
 
-The extension decorates Pi's existing editor (including the Nerd Footer editor), so its layout, history, and autocomplete continue to work. Custom editors that do not expose Pi's cursor and autocomplete methods or render the standard cursor/padding are left alone; their Tab and arrow bindings are not overridden.
+Works with Pi’s built-in editor and Nerd Footer. Unsupported custom editors are left alone.
 
 ## Context and usage
 
@@ -24,10 +24,4 @@ Ordinary requests have an eight-second deadline and a 140-token output budget. F
 
 A prediction receives excerpts from up to six recent user/assistant messages (1,000 characters each, 4,000 total text characters), prioritizing the latest user request and the area around the assistant's follow-up rather than always taking the end of the reply. It does not send raw tool results, tool arguments, images, or reasoning blocks. The text of a normal message may still contain pasted code, logs, or secrets. Common credential forms are redacted on a best-effort basis; leave suggestions off in profiles where no extra request is appropriate. No predictions are stored or submitted automatically, and no requests run in RPC or print mode.
 
-## Development
-
-```sh
-bun install --frozen-lockfile --ignore-scripts
-bun run typecheck
-bun test
-```
+For development checks, see [Contributing](../../CONTRIBUTING.md).
