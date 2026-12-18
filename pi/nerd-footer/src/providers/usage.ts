@@ -11,13 +11,8 @@ interface CachedUsageStats {
 
 export class UsageTracker {
 	private cachedUsage: CachedUsageStats | null = null;
-	private streamFirstDeltaAt: number | null = null;
-	private streamStartAt: number | null = null;
-	private streamDeltaChars = 0;
-	private streamPartialOutputTokens = 0;
-	private isStreamingAssistant = false;
-	private lastTps: number | null = null;
-	private lastTpsRenderAt = 0;
+	private stream: { startedAt: number; chars: number; output: number; lastRenderAt: number } | null = null;
+	private displayedTps: DisplayedTps | null = null;
 
 	private readonly onRender: () => void;
 	private readonly now: () => number;
@@ -33,13 +28,8 @@ export class UsageTracker {
 
 	reset(): void {
 		this.cachedUsage = null;
-		this.isStreamingAssistant = false;
-		this.streamStartAt = null;
-		this.streamFirstDeltaAt = null;
-		this.streamDeltaChars = 0;
-		this.streamPartialOutputTokens = 0;
-		this.lastTps = null;
-		this.lastTpsRenderAt = 0;
+		this.stream = null;
+		this.displayedTps = null;
 	}
 
 	computeUsageStats(ctx: ExtensionContext): UsageStats {
@@ -93,83 +83,54 @@ export class UsageTracker {
 		return stats;
 	}
 
-	onMessageStart(role: string): void {
+	onMessageStart(role: string, timestamp?: number): void {
 		if (role !== "assistant") return;
-		this.isStreamingAssistant = true;
-		this.streamStartAt = this.now();
-		this.streamFirstDeltaAt = null;
-		this.streamDeltaChars = 0;
-		this.streamPartialOutputTokens = 0;
+		this.stream = { startedAt: timestamp ?? this.now(), chars: 0, output: 0, lastRenderAt: 0 };
+		this.displayedTps = null;
 	}
 
 	onMessageUpdate(role: string, ev: AssistantMessageStreamEvent): void {
-		if (role !== "assistant") return;
+		const stream = this.stream;
+		if (role !== "assistant" || !stream) return;
+
+		const delta =
+			ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "toolcall_delta"
+				? ev.delta
+				: undefined;
+		const output = ev.partial?.usage?.output ?? 0;
+		stream.chars += delta?.length ?? 0;
+		// Once the provider reports counts, only a new count advances the sample.
+		if (output > stream.output) stream.output = output;
+		else if (stream.output || !delta) return;
+
 		const now = this.now();
-
-		if (
-			(ev.type === "text_delta" || ev.type === "thinking_delta" || ev.type === "toolcall_delta") &&
-			typeof ev.delta === "string"
-		) {
-			if (this.streamFirstDeltaAt === null) this.streamFirstDeltaAt = now;
-			this.streamDeltaChars += ev.delta.length;
-		}
-
-		if (ev.partial?.usage?.output && ev.partial.usage.output > 0) {
-			if (this.streamFirstDeltaAt === null) this.streamFirstDeltaAt = now;
-			this.streamPartialOutputTokens = ev.partial.usage.output;
-		}
-
-		if (now - this.lastTpsRenderAt >= 200) {
-			this.lastTpsRenderAt = now;
+		const elapsedMs = now - stream.startedAt;
+		if (elapsedMs < 250) return;
+		this.displayedTps = { tps: ((stream.output || stream.chars / 4) * 1000) / elapsedMs, live: true };
+		if (now - stream.lastRenderAt >= 200) {
+			stream.lastRenderAt = now;
 			this.onRender();
 		}
 	}
 
 	onMessageEnd(message: AssistantMessage | { role: string }): void {
-		if (message.role !== "assistant") return;
+		const stream = this.stream;
+		if (message.role !== "assistant" || !stream) return;
 		const m = message as AssistantMessage;
-		const now = this.now();
-		const startRef = this.streamFirstDeltaAt ?? this.streamStartAt;
-		const elapsedSec = startRef !== null ? (now - startRef) / 1000 : 0;
-		const outTokens =
-			m.usage?.output > 0
-				? m.usage.output
-				: this.streamPartialOutputTokens > 0
-					? this.streamPartialOutputTokens
-					: this.streamDeltaChars / 4;
-
-		if (elapsedSec >= 0.05 && outTokens > 0) {
-			this.lastTps = outTokens / elapsedSec;
-		}
-
-		this.isStreamingAssistant = false;
-		this.streamStartAt = null;
-		this.streamFirstDeltaAt = null;
-		this.streamDeltaChars = 0;
-		this.streamPartialOutputTokens = 0;
+		// Final usage includes hidden reasoning, which can precede the first visible delta by seconds.
+		const elapsedMs = m.durationMs ?? (this.now() - stream.startedAt);
+		const output = m.usage?.output || stream.output || stream.chars / 4;
+		this.displayedTps = elapsedMs >= 50 && output > 0 ? { tps: (output * 1000) / elapsedMs, live: false } : null;
+		this.stream = null;
 		this.onRender();
 	}
 
 	onAgentSettled(): void {
-		this.isStreamingAssistant = false;
+		this.stream = null;
+		if (this.displayedTps?.live) this.displayedTps = null;
 	}
 
 	getDisplayedTps(): DisplayedTps | null {
-		if (this.isStreamingAssistant && this.streamFirstDeltaAt !== null) {
-			const elapsedSec = (this.now() - this.streamFirstDeltaAt) / 1000;
-			if (elapsedSec >= 0.25) {
-				const estTokens =
-					this.streamPartialOutputTokens > 0
-						? this.streamPartialOutputTokens
-						: this.streamDeltaChars / 4;
-				if (estTokens > 0) {
-					return { tps: estTokens / elapsedSec, live: true };
-				}
-			}
-		}
-		if (this.lastTps !== null && this.lastTps > 0) {
-			return { tps: this.lastTps, live: false };
-		}
-		return null;
+		return this.displayedTps;
 	}
 }
