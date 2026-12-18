@@ -51,7 +51,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		settings = { ...next.settings, ...sessionOverrides };
 		health.resetWarnings();
 		if (previous.classifier !== settings.classifier) lastResolvedClassifierSpec = null;
-		if (!settings.enabled || JSON.stringify(previous.stage2Model) !== JSON.stringify(settings.stage2Model)) {
+		if (!settings.enabled || previous.intentTimeoutMs !== settings.intentTimeoutMs ||
+			JSON.stringify(previous.intentRoute) !== JSON.stringify(settings.intentRoute) ||
+			JSON.stringify(previous.stage2Model) !== JSON.stringify(settings.stage2Model)) {
 			clearSessionIntent();
 		}
 		syncMemoryRuntime();
@@ -330,7 +332,10 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		}
 		const finish = health.beginReview("intent", ctx);
 		let failure: ChatFailure | undefined;
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand, (error) => { failure = error; })
+		const promise = extractSessionIntent(
+			ctx, settings.intentRoute ?? settings.stage2Model, currentUserRequest, signal, confirmedBashCommand,
+			(error) => { failure = error; }, settings.intentTimeoutMs,
+		)
 			.catch(() => { failure = "provider_error"; return null; })
 			.then((intent) => {
 				if (pendingIntent?.controller !== controller) { finish({ success: false, reason: "aborted" }); return null; }

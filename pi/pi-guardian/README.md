@@ -128,7 +128,9 @@ Use `/auto` commands to update `auto-mode.json` in your Pi agent directory (norm
 | `enabled` | `true` \| `false` | Toggle guardian globally |
 | `hardBlockDeny` | `false` \| `true` | `false`: prompt with Block default; `true`: hard-block `deny` without asking |
 | `classifier` | `"auto"` \| `"<provider>/<modelId>"` | Stage 1 classifier. `auto` works when exactly one classifier is available. |
-| `stage2Model` | `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 and intent-extraction model selection |
+| `stage2Model` | `"session"`, `"<provider>/<modelId>"`, or an array of model IDs | Stage 2 model selection; also used for intent by default |
+| `intentRoute` | Array of `provider/modelId` or `session` | Optional ordered chat models for intent only. No implicit fallback. |
+| `intentTimeoutMs` | Integer 1000–30000 (default 6000) | Deadline per intent model in milliseconds |
 | `stage3Enabled` | `true` \| `false` | Ask active model for rationale on ambiguous `ask` calls and verify via decision model |
 | `similarityBackend` | `"lexical"` \| `"embeddings"` | Precedent similarity: local BM25, optionally combined with embeddings |
 | `embeddingModel` | `"<provider>/<modelId>"` | Embedding model selected in `auto-mode.json`. Omitting the model keeps similarity lexical. |
@@ -148,6 +150,16 @@ Precedents describe the kind of action, its operation and target, rather than me
 
 Local text matching (`lexical`) is the default. Optional embeddings use a Pi provider with an OpenAI-compatible endpoint. Set `similarityBackend` to `"embeddings"` and `embeddingModel` to a full model ID such as `"openai/text-embedding-3-large"`. This adds an embedding request for classified calls as needed and sends a redacted action signature and up to 2,000 characters of text to that provider. Guardian stores vectors with precedents and falls back to lexical matching if embeddings aren't available or comparable. Check the active backend with `/auto similarity`; switch back with `/auto similarity lexical`.
 
+To use a faster chat model for intent without changing verification, for example:
+
+```text
+/auto intent route openai-codex/gpt-6-luna session
+/auto intent timeout 8000
+/auto status
+```
+
+These settings apply across projects. Each selected chat provider can receive redacted user requests and workflow context and may charge for requests. Unavailable or duplicate models are skipped. A timeout, provider failure or invalid answer advances to the next model; a cancelled turn does not. An empty or malformed explicit route sends nothing. The example allows up to two 8-second attempts in the background. Manual `/auto intent refresh` waits for the route, but tool reviews keep their existing wait budgets. Use `/auto intent route default` to follow Stage 2 again and `/auto intent timeout default` to restore 6000 ms.
+
 For local oMLX embeddings, run oMLX at `127.0.0.1:8000`, then use `"embeddingModel": "omlx/<modelId>"` in `auto-mode.json`. Use the exact model ID shown by oMLX. Requests go only to `http://127.0.0.1:8000/v1/embeddings` without redirects. Guardian uses `OMLX_API_KEY` or the key from `~/.omlx/settings.json` if present. This setting changes the embedding provider, not the classifier.
 
 ## Commands
@@ -160,6 +172,8 @@ For local oMLX embeddings, run oMLX at `127.0.0.1:8000`, then use `"embeddingMod
 | `/auto stage2 [id\|session\|route <models>]` | Pick the Stage 2 model or an explicit fallback route |
 | `/auto stage3 [on\|off]` | Toggle Stage 3 model-reason + decision-model verification |
 | `/auto intent [refresh\|clear]` | Inspect, refresh, or clear the active Session Intent Contract |
+| `/auto intent route <models...\|default>` | Choose an intent-only route or follow Stage 2 |
+| `/auto intent timeout <ms\|default>` | Set the per-model intent deadline |
 | `/auto trust [add\|remove <glob>]` | List or edit explicitly trusted tool globs |
 | `/auto similarity [lexical\|embeddings]` | Show or switch the precedent similarity backend |
 | `/auto learn allow\|block [--global] <rule>` | Teach an explicit project or global context rule |
