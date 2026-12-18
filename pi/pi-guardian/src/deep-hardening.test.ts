@@ -1,3 +1,4 @@
+import { configuredEmbeddingModel } from "./pi-config.ts";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { __test } from "./index.ts";
 import { pickStage2Models, requestChatText } from "./pi-models.ts";
-import { configuredEmbeddingModel, loadSettings } from "./settings.ts";
+import { loadSettings } from "./settings.ts";
 import { conflictsWithStructuredScope } from "./structured-scope.ts";
 import { assessDestructiveAuthority } from "./intent-authority.ts";
 import { recognizesContextualAction } from "./action-context.ts";
@@ -62,7 +63,7 @@ test("auto model settings resolve host models without replacing explicit session
 	const small = { provider: "fixture", id: "small" };
 	const session = { provider: "fixture", id: "session" };
 	const ctx = { model: session, modelRegistry: { getAvailable: () => [small, session] } } as never;
-	expect(pickStage2Models(ctx, "auto").map(m => m.id)).toEqual(["small", "session"]);
+	expect(pickStage2Models(ctx, "auto").map(m => m.id)).toEqual(["small"]);
 	expect(pickStage2Models(ctx, "session").map(m => m.id)).toEqual(["session"]);
 }));
 

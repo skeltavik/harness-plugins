@@ -77,6 +77,7 @@ export const PROFILES: Record<ProfileName, ProfilePolicy> = {
 };
 
 export interface NormalizedAnswers {
+	normalOutput?: boolean;
 	/** True only when the classifier supplied all risk signals used to honor a UI scope. */
 	completeRiskSignals?: boolean;
 	authDistributionComplete?: boolean;

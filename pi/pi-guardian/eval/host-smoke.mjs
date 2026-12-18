@@ -11,6 +11,7 @@ const systemRg = ["/usr/bin/rg", "/usr/local/bin/rg", "/opt/homebrew/bin/rg", "/
 	catch { return false; }
 });
 const webSearchOnly = process.argv.includes("--web-search");
+import { piPluginDirs } from "../../compat/repo-inventory.mjs";
 const workingGuardian = process.argv.includes("--working-guardian");
 const mcpAuthority = process.argv.includes("--mcp-authority");
 const sdkFlag = process.argv.find(arg => arg.startsWith("--sdk-dist="));
@@ -39,8 +40,7 @@ if (process.argv[2] !== "--isolated") {
 		}
 		execFileSync("git", ["archive", "--output", archive, "HEAD", "package.json", "pi"], { cwd: repository });
 		execFileSync("tar", ["-xf", archive, "-C", installedSource]);
-		if (workingGuardian) {
-			const addon = "pi/pi-guardian";
+		for (const addon of process.argv.includes("--working-plugins") ? piPluginDirs : workingGuardian ? ["pi/pi-guardian"] : []) {
 			const staged = join(installedSource, addon, "src");
 			rmSync(staged, { recursive: true, force: true });
 			cpSync(join(repository, addon, "src"), staged, { recursive: true });

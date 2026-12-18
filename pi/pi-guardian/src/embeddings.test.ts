@@ -595,3 +595,35 @@ test("an embedding failure preserves a prescore with the same learned evidence",
 	await final;
 	expect(classified).toEqual([[]]);
 }));
+
+test("a split selector supports other registered providers and abstains without registry support", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "embedding-selector-"));
+	try {
+		writeFileSync(join(dir, "auto-mode.json"), JSON.stringify({ embeddingProvider: "gateway", embeddingModel: "family/vector" }));
+		const spec = loadSettings(join(dir, "auto-mode.json")).embeddingModel!;
+		expect(spec).toBe("gateway/family/vector");
+		expect((await resolveEmbeddingBackend(ctx, spec))?.model).toBe(spec);
+		expect(await resolveEmbeddingBackend({ modelRegistry: {} } as ExtensionContext, spec)).toBeNull();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("explicit Go adapter uses the provider key only at its dedicated embedding endpoint", async () => {
+	const model = "opencode-go/gemini-embedding-2";
+	const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: [{ embedding: [1, 2] }] }));
+	let baseUrl: string | undefined;
+	const context = { modelRegistry: {
+		getProviderAuth: async (id: string) => id === "opencode-go" ? { auth: { apiKey: "fixture", baseUrl } } : undefined,
+	} } as unknown as ExtensionContext;
+	try {
+		const backend = await resolveEmbeddingBackend(context, model, "opencode-go");
+		expect(await backend?.embed(["fixture"])).toEqual([[1, 2]]);
+		const [url, options] = fetch.mock.calls[0];
+		expect(String(url)).toBe("https://opencode.ai/inference/go/openai/v1/embeddings");
+		expect(options?.redirect).toBe("error");
+		baseUrl = "https://other.invalid";
+		expect(await resolveEmbeddingBackend(context, model, "opencode-go")).toBeNull();
+		expect(fetch).toHaveBeenCalledTimes(1);
+	} finally { fetch.mockRestore(); }
+});

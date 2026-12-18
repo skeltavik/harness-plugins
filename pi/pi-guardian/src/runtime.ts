@@ -1,5 +1,8 @@
+import { configuredEmbeddingModel } from "./pi-config.ts";
+import { readSelection } from "./lookup-consent.ts";
+import type { EmbeddingAdapters } from "./model-roles.ts";
 import { createHash } from "node:crypto";
-import type { JsonObject } from "@earendil-works/pi-ai";
+import type { JsonObject } from "./review-context.ts";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-works/pi-coding-agent";
 import { mayUseReadOnlyBash } from "./bash-fast-path.ts";
 import { type ActionSignature, encodeVector, isTrustedTool } from "./learning.ts";
@@ -7,8 +10,8 @@ import { AuditWriter } from "./audit-writer.ts";
 import { conflictsWithStructuredScope } from "./structured-scope.ts";
 import { explicitlyKeepsFilesUnchanged } from "./intent-authority.ts";
 import { recognizesContextualAction } from "./action-context.ts";
-import { configuredEmbeddingModel, loadSettings, updateSettings, type AutoSettings, type SettingsChange } from "./settings.ts";
-import { resolveEmbeddingBackend, type EmbeddingBackend } from "./embeddings.ts";
+import { loadSettings, updateSettings, type AutoSettings, type SettingsChange } from "./settings.ts";
+import { resolveEmbeddingBackend as resolveBackend, type EmbeddingBackend } from "./embeddings.ts";
 import { resolveActiveClassifier, type ChatFailure } from "./pi-models.ts";
 import { PROFILES } from "./policy.ts";
 import { awaitProvider } from "./provider-request.ts";
@@ -16,10 +19,10 @@ import { INTENT_AWAIT_BUDGET_MS, MAX_HISTORY_ENTRIES, MAX_AUDIT_FILE_BYTES, MAX_
 import { type DecisionEvaluation, type AuditEntry, type ToolAnnotationLookup } from "./types.ts";
 import { isDirectSensitiveRead, type TurnWriteScope, computeTurnWriteScope, checkFastPath } from "./paths.ts";
 import { loadLocalSecretValuesForScrubbing, redactEvidence, scrubToolResultEvent } from "./redaction.ts";
-import { type QueryEmbedding, type MemoryRuntime, type LearnedMemoryStore, loadMemory, updateMemory, precedentRankText, isFileChangeTool, queryEmbeddingKey, computeSignature } from "./memory.ts";
-import { actionTextForRanking, hasCompleteWritePreview, prescoreBinding } from "./payload.ts";
-import { type SessionIntent, extractUserText, type WorkflowStep, buildReasoningBlindSnapshot, looksLikeShortConfirmationOrReference, getConfirmedBashCommand, getLastAssistantProposalBeforeLatestUser, containsIntentTarget, matchesIntentTargets, extractSessionIntent } from "./intent.ts";
-import { evaluateStage1, runStage2VerifyAndExplain, runStage3ReasonAndVerify } from "./stages.ts";
+import { inProject, exactActionBlock, type QueryEmbedding, type MemoryRuntime, type LearnedMemoryStore, loadMemory, updateMemory, precedentRankText, isFileChangeTool, queryEmbeddingKey, computeSignature } from "./memory.ts";
+import { isDeclaredReadOnlyTool, actionTextForRanking, hasCompleteWritePreview, prescoreBinding } from "./payload.ts";
+import { type SessionIntent, extractUserText, type WorkflowStep, buildReasoningBlindSnapshot, looksLikeShortConfirmationOrReference, getConfirmedBashCommand, sameConfirmedCommand, getLastAssistantProposalBeforeLatestUser, containsIntentTarget, matchesIntentTargets } from "./intent.ts";
+import { extractSessionIntent, evaluateStage1, runStage2VerifyAndExplain, runStage3ReasonAndVerify } from "./pi-review.ts";
 import { SessionHealth, TrackedPrescoreCache, type EmbeddingStatus } from "./health.ts";
 
 interface PrescoreEntry {
@@ -31,7 +34,9 @@ interface PrescoreEntry {
 	intentUsed?: SessionIntent | null;
 }
 
-export function createGuardianRuntime(pi: ExtensionAPI) {
+export function createGuardianRuntime(pi: ExtensionAPI, adapters?: EmbeddingAdapters) {
+	const resolveEmbeddingBackend = (ctx: ExtensionContext, model: string) =>
+		resolveBackend(ctx, model, settings.embeddingAdapter, adapters);
 	let sessionOverrides: Partial<AutoSettings> = {};
 	let settings = loadSettings(getSettingsPath());
 	const health = new SessionHealth();
@@ -51,7 +56,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		settings = { ...next.settings, ...sessionOverrides };
 		health.resetWarnings();
 		if (previous.classifier !== settings.classifier) lastResolvedClassifierSpec = null;
-		if (!settings.enabled || JSON.stringify(previous.stage2Model) !== JSON.stringify(settings.stage2Model)) {
+		if (!settings.enabled || previous.intentTimeoutMs !== settings.intentTimeoutMs ||
+			JSON.stringify(previous.intentRoute) !== JSON.stringify(settings.intentRoute) ||
+			JSON.stringify(previous.stage2Model) !== JSON.stringify(settings.stage2Model)) {
 			clearSessionIntent();
 		}
 		syncMemoryRuntime();
@@ -89,13 +96,13 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	const syncMemoryRuntime = () => {
 		const previous = memoryStore.runtime;
 		const embeddingModel = configuredEmbeddingModel(settings);
-		if (previous && previous.embeddingModel === embeddingModel &&
+		if (previous && previous.embeddingModel === embeddingModel && previous.embeddingAdapter === settings.embeddingAdapter &&
 			previous.topK === settings.topK && previous.minSimilarity === settings.minSimilarity) return;
-		const matchingRuntime = previous?.embeddingModel === embeddingModel ? previous : undefined;
+		const matchingRuntime = previous?.embeddingModel === embeddingModel && previous?.embeddingAdapter === settings.embeddingAdapter ? previous : undefined;
 		memoryStore.runtime = {
 			queryEmbeddings: matchingRuntime?.queryEmbeddings ?? new Map(),
 			decodedEmbeddings: matchingRuntime?.decodedEmbeddings ?? new Map(),
-			embeddingModel,
+			embeddingModel, embeddingAdapter: settings.embeddingAdapter,
 			topK: settings.topK,
 			minSimilarity: settings.minSimilarity,
 			getAnnotations: getToolAnnotations,
@@ -108,20 +115,21 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		if (memoryStore.runtime !== rt) return;
 		observedEmbedding = backend ? { runtime: rt, source: backend.source } : undefined;
 	};
-	const embeddingStatus = (): EmbeddingStatus => {
+	const embeddingStatus = (cwd: string): EmbeddingStatus => {
+		const eligible = memoryStore.precedents.filter(p => !p.readPreference && inProject(p, cwd));
 		const rt = memoryStore.runtime;
 		const source = observedEmbedding?.runtime === rt ? observedEmbedding?.source : undefined;
 		return {
 			enabled: settings.similarityBackend === "embeddings",
 			model: rt?.embeddingModel ? truncateText(redactEvidence(rt.embeddingModel), 120) : undefined,
-			sourceKnown: !!source, total: memoryStore.precedents.length,
-			embedded: source ? memoryStore.precedents.filter(p => p.embedding?.source === source).length : 0,
+			sourceKnown: !!source, total: eligible.length,
+			embedded: source ? eligible.filter(p => p.embedding?.source === source).length : 0,
 		};
 	};
 	const refreshEmbeddingStatus = async (ctx: ExtensionContext) => {
 		const rt = memoryStore.runtime;
 		if (rt?.embeddingModel) observeEmbedding(rt, await resolveEmbeddingBackend(ctx, rt.embeddingModel));
-		return embeddingStatus();
+		return embeddingStatus(ctx.cwd);
 	};
 
 	let lastQueryRequestId = 0;
@@ -132,7 +140,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	}>();
 	const ensureQueryEmbedding = async (ctx: ExtensionContext, sig: ActionSignature, actionText: string): Promise<QueryEmbedding | null> => {
 		const rt = memoryStore.runtime;
-		if (!rt?.embeddingModel || memoryStore.precedents.length === 0) return null;
+		if (!rt?.embeddingModel || !memoryStore.precedents.some(p => !p.readPreference && inProject(p, ctx.cwd))) return null;
 		const finish = health.beginQuery();
 		const cache = rt.queryEmbeddings;
 		const signal = ctx.signal;
@@ -142,7 +150,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const backend = await resolveEmbeddingBackend(ctx, rt.embeddingModel);
 		if (!isActive()) { finish("error", "aborted"); return null; }
 		observeEmbedding(rt, backend);
-		if (!backend || !memoryStore.precedents.some((precedent) => precedent.embedding?.source === backend.source)) {
+		if (!backend || !memoryStore.precedents.some(p => !p.readPreference && inProject(p, ctx.cwd) && p.embedding?.source === backend.source)) {
 			if (backend) { finish("miss"); void embedMissingPrecedents(ctx, backend).catch(() => {}); }
 			else finish("error", "backend_unavailable");
 			return null;
@@ -183,7 +191,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	};
 
 	let embeddingBackfillRunning = false;
-	const embedMissingPrecedents = async (ctx: ExtensionContext, selectedBackend?: EmbeddingBackend) => {
+	const embedMissingPrecedents = async (ctx: ExtensionContext, selectedBackend?: EmbeddingBackend, rebind = false) => {
 		const rt = memoryStore.runtime;
 		const model = rt?.embeddingModel;
 		if (!model || embeddingBackfillRunning || memoryStore.precedents.length === 0) return;
@@ -191,16 +199,18 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const finish = health.beginBackfill(ctx);
 		try {
 			const backend = selectedBackend ?? await resolveEmbeddingBackend(ctx, model);
-			if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(), "aborted"); return; }
-			if (!backend || backend.model !== model) { observeEmbedding(rt, null); finish(false, embeddingStatus(), "backend_unavailable"); return; }
+			if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(ctx.cwd), "aborted"); return; }
+			if (!backend || backend.model !== model) { observeEmbedding(rt, null); finish(false, embeddingStatus(ctx.cwd), "backend_unavailable"); return; }
 			observeEmbedding(rt, backend);
-			const missing = memoryStore.precedents.filter((p) => p.embedding?.source !== backend.source).slice(0, MAX_MEMORY_RECORDS)
+			const missing = memoryStore.precedents.filter(p => !p.readPreference &&
+				inProject(p, ctx.cwd) && (!p.embedding || rebind) &&
+				p.embedding?.source !== backend.source).slice(0, MAX_MEMORY_RECORDS)
 				.map((p) => ({ id: p.id, text: precedentRankText(p), embedding: p.embedding }));
 			for (let i = 0; i < missing.length; i += 32) {
 				const batch = missing.slice(i, i + 32);
 				const vecs = await backend.embed(redactEvidence(batch.map((p) => p.text)).map((text) => truncateText(text, 2000)));
-				if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(), "aborted"); return; }
-				if (!vecs) { finish(false, embeddingStatus(), "request_failed"); return; }
+				if (memoryStore.runtime !== rt || ctx.signal?.aborted) { finish(false, embeddingStatus(ctx.cwd), "aborted"); return; }
+				if (!vecs) { finish(false, embeddingStatus(ctx.cwd), "request_failed"); return; }
 				if (!persistMemory(ctx, (latest) => {
 					batch.forEach(({ id, text, embedding }, j) => {
 						const current = latest.precedents.find((p) => p.id === id);
@@ -210,11 +220,11 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 						}
 					});
 					return true;
-				})) { finish(false, embeddingStatus(), "persist_failed"); return; }
+				})) { finish(false, embeddingStatus(ctx.cwd), "persist_failed"); return; }
 			}
-			finish(true, embeddingStatus());
+			finish(true, embeddingStatus(ctx.cwd));
 		} catch (error) {
-			finish(false, embeddingStatus(), ctx.signal?.aborted ? "aborted" : "request_failed");
+			finish(false, embeddingStatus(ctx.cwd), ctx.signal?.aborted ? "aborted" : "request_failed");
 			throw error;
 		} finally {
 			embeddingBackfillRunning = false;
@@ -227,8 +237,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	let currentUserRequest: string | undefined;
 	// Exact confirmations come from the transcript, not the asynchronous intent model.
 	let confirmedBashCommand: string | undefined;
+	let currentReadSelection: ReturnType<typeof readSelection>;
 	const conflictsWithConfirmedBash = (toolName: string, input: Record<string, unknown>) =>
-		toolName === "bash" && confirmedBashCommand !== undefined && input.command !== confirmedBashCommand;
+		toolName === "bash" && confirmedBashCommand !== undefined && !sameConfirmedCommand(confirmedBashCommand, input.command);
 	let awaitingInitialUserMessage = false;
 	let turnGeneration = 0;
 	let turnReviewController = new AbortController();
@@ -309,6 +320,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		pendingIntent = null;
 		currentUserRequest = undefined;
 		confirmedBashCommand = undefined;
+		currentReadSelection = undefined;
 		userTurnActive = false;
 		awaitingInitialUserMessage = false;
 		invalidateTurnReviews();
@@ -325,12 +337,16 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
 		if (signal.aborted) return;
 		const reply = currentUserRequest.trim().replace(/[,，](?= |$)/gu, "");
-		if (looksLikeShortConfirmationOrReference(reply)) {
-			confirmedBashCommand = getConfirmedBashCommand(reply, getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest));
-		}
+		const proposal = looksLikeShortConfirmationOrReference(reply)
+			? getLastAssistantProposalBeforeLatestUser(ctx, currentUserRequest) : "";
+		confirmedBashCommand = getConfirmedBashCommand(reply, proposal);
+		currentReadSelection = readSelection(currentUserRequest, proposal);
 		const finish = health.beginReview("intent", ctx);
 		let failure: ChatFailure | undefined;
-		const promise = extractSessionIntent(ctx, settings.stage2Model, currentUserRequest, signal, confirmedBashCommand, (error) => { failure = error; })
+		const promise = extractSessionIntent(
+			ctx, settings.intentRoute ?? settings.stage2Model, currentUserRequest, signal, confirmedBashCommand,
+			(error) => { failure = error; }, settings.intentTimeoutMs,
+		)
 			.catch(() => { failure = "provider_error"; return null; })
 			.then((intent) => {
 				if (pendingIntent?.controller !== controller) { finish({ success: false, reason: "aborted" }); return null; }
@@ -469,8 +485,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		emitState();
 	});
 
-	let auditCompleted = 0;
-	let auditPrompted = 0;
+	const auditCoverage = new Map<string, { completed: number; prompted: number }>();
 	let auditWriteFailed = false;
 	const auditWriter = new AuditWriter(() => {
 		auditWriteFailed = true;
@@ -483,15 +498,19 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		health.recordDecision(entry);
 		const healthDelta = health.takeDelta();
 		const sanitized = fast ? { ...entry, summary: "(arguments not retained)" } : redactEvidence(entry);
-		auditCompleted++;
-		if (sanitized.prompted) auditPrompted++;
+		if (entry.projectKey) {
+			const coverage = auditCoverage.get(entry.projectKey) ?? { completed: 0, prompted: 0 };
+			coverage.completed++;
+			if (sanitized.prompted) coverage.prompted++;
+			auditCoverage.set(entry.projectKey, coverage);
+		}
 		auditLog.push(sanitized);
 		// Keep no command text, paths, or arguments for an auto-allowed fast path.
 		if (auditLog.length > MAX_HISTORY_ENTRIES) {
 			auditLog.splice(0, auditLog.length - MAX_HISTORY_ENTRIES);
 		}
 		const persisted = fast ? {
-			timestamp: entry.timestamp, classifier: entry.classifier, toolName: entry.toolName,
+			projectKey: entry.projectKey, timestamp: entry.timestamp, classifier: entry.classifier, toolName: entry.toolName,
 			verdict: "allow", outcome: "fast_path", prompted: false,
 			...(entry.timings ? { timings: { decisionMs: entry.timings.decisionMs } } : {}),
 		} : sanitized;
@@ -530,7 +549,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		if (settings.enabled) void embedMissingPrecedents(ctx).catch(() => {});
 		stats = initialStats();
 		auditLog.length = 0;
-		auditCompleted = auditPrompted = 0;
+		auditCoverage.clear();
 		lastResolvedClassifierSpec = null;
 		updateStatus(ctx);
 		if (!settings.enabled) return;
@@ -580,8 +599,9 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 	const usesDefaultBash = (): boolean => {
 		try {
 			const host = pi.getSettings?.();
+			const tools = pi.getAllTools?.().filter(tool => tool.name === "bash");
 			return !!host && !host.shellPath && !host.shellCommandPrefix &&
-				pi.getAllTools?.().some((tool) => tool.name === "bash" && tool.sourceInfo?.source === "builtin") === true;
+				tools?.length === 1 && tools[0].sourceInfo?.source === "builtin";
 		} catch {
 			return false;
 		}
@@ -662,6 +682,8 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 
 		const request = currentUserRequest ?? buildReasoningBlindSnapshot(ctx).trustedUserMessages.at(-1) ?? "";
 		if ((isFileChangeTool(toolName) && explicitlyKeepsFilesUnchanged(request)) || conflictsWithStructuredScope(toolName, input, request)) return;
+		// Dispatch checks disk again. A stale refusal here can only skip speculation.
+		if (exactActionBlock(memoryStore, toolName, input, cwd)) return;
 		const hints = getToolAnnotations(toolName);
 		const workflowContext = getTaskWorkflowContext(ctx, toolName, request);
 		const binding = prescoreBinding(toolName, input, cwd, settings.profile, request, hints);
@@ -670,7 +692,10 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		const mayUseWriteFastPath = !matchingGrant && hasPendingWriteIntent(toolName);
 		const reviewSignal = signalForTurn(ctx);
 		const embedding = awaitProvider(reviewSignal, () => ensureQueryEmbedding(ctx, computeSignature(toolName, input, cwd, hints), actionTextForRanking(toolName, input))).catch(() => null);
-		const promise = getSessionIntentReady(600).then(async (intent) => {
+		// A verified lookup must wait for the same scope as foreground review.
+		// A shorter timeout would discard and repeat the decision on late intent.
+		const waitMs = isDeclaredReadOnlyTool(toolName, hints) && isBuiltinMcpSource(toolName) ? INTENT_AWAIT_BUDGET_MS : 600;
+		const promise = getSessionIntentReady(waitMs).then(async (intent) => {
 			const queryEmbedding = await embedding;
 			if (prescoreCache.get(id) !== entry || intent !== currentSessionIntent || reviewSignal.aborted) return;
 			if (mayUseWriteFastPath && allowsFileFastPath(toolName) && allowsFastPathForTurn(toolName, input, cwd) &&
@@ -763,12 +788,14 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		set lastUserDecline(value: typeof lastUserDecline) { lastUserDecline = value; },
 		resetBlockStreak,
 		getToolAnnotations,
+		resolveEmbeddingBackend,
 		ensureQueryEmbedding,
 		embedMissingPrecedents,
 		get currentSessionIntent() { return currentSessionIntent; },
 		get currentIntentError() { return currentIntentError; },
 		get pendingIntent() { return pendingIntent; },
 		get currentUserRequest() { return currentUserRequest; },
+		get currentReadSelection() { return currentReadSelection; },
 		conflictsWithConfirmedBash,
 		get turnGeneration() { return turnGeneration; },
 		get userTurnActive() { return userTurnActive; },
@@ -792,8 +819,7 @@ export function createGuardianRuntime(pi: ExtensionAPI) {
 		getSessionIntentReady,
 		get stats() { return stats; },
 		updateStatus,
-		get auditCompleted() { return auditCompleted; },
-		get auditPrompted() { return auditPrompted; },
+		auditCoverage,
 		get auditWriteFailed() { return auditWriteFailed; },
 		auditWriter,
 		recordAudit,
