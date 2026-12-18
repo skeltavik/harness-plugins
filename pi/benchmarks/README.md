@@ -31,7 +31,7 @@ sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- \
 | --- | --- | --- |
 | Auto-Learn calibration | 32, 128, **256**, 512 labeled examples (groups of eight) | 21.47 → 2.28 ms |
 | Reasoning-blind snapshot | 50, **500**, 2,000 user/tool/result triples | 1.57 → 0.094 ms |
-| Guardian lexical ranking | 30, **120**, 480 precedents sharing a parent workspace | 1.41 → 0.32 ms |
+| Guardian lexical ranking | 30, **120**, 480 precedents sharing a project (historical run: parent workspace) | 1.41 → 0.32 ms |
 
 The original PR does not include its exact microbenchmark input generator or
 batch implementation, so these are **comparable workloads, not a byte-for-byte
