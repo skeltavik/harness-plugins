@@ -1,0 +1,52 @@
+name: Offline performance comparison
+
+on:
+  pull_request:
+    paths:
+      - 'pi/benchmarks/**'
+      - 'pi/auto-learn/**'
+      - 'pi/pi-guardian/**'
+      - 'package.json'
+      - '.github/workflows/offline-benchmarks.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'pi/benchmarks/**'
+      - 'pi/auto-learn/**'
+      - 'pi/pi-guardian/**'
+      - 'package.json'
+      - '.github/workflows/offline-benchmarks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24.24.0'
+      - name: Benchmark harness tests (offline)
+        run: |
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- \
+            env "PATH=$PATH" "$(command -v node)" --test pi/benchmarks/metrics.test.mjs
+      - name: Compare baseline with checkout commit (offline)
+        run: |
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- \
+            env "PATH=$PATH" "$(command -v node)" pi/benchmarks/compare.mjs \
+            --output "$RUNNER_TEMP/benchmark-results.json"
+      - name: Save machine-readable comparison
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: offline-benchmark-results
+          path: ${{ runner.temp }}/benchmark-results.json
+          if-no-files-found: warn
+          retention-days: 30
