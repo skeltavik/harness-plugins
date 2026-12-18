@@ -89,6 +89,86 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
   }
 });
 
+test("the session writer follows the active model without transferring skill grants", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "autolearn-session-writer-"));
+  const host = fixtureHost(dir);
+  const a = host.context("alpha"), b = host.context("beta");
+  const store = host.openStore();
+  t.after(() => { a.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const primary = { provider: "fixture", id: "writer" };
+  const alternate = { provider: "fixture", id: "alternate" };
+  store.apply(makePlan("shared-runtime", {
+    action: "create", description: "Runtime guide", body: "Atlas runtime profile.",
+  }, new Map()));
+  a.start();
+  a.setEvidence("Which Atlas runtime profile applies?");
+  await a.command("on");
+  await a.command("classifier fixture/classifier");
+  await a.command("classifier session");
+  await a.command("model session");
+  await a.command("health");
+  assert.match(host.messages.at(-1), /Project writer: session \(no active model\)/);
+  assert.match(host.messages.at(-1), /Project classifier: fixture\/classifier/);
+  await a.command("now");
+  assert.equal(host.screened.length, 0);
+  await b.selectModel(primary);
+  await b.command("health");
+  assert.match(host.messages.at(-1), /Project writer: not configured/);
+
+  await a.selectModel(primary);
+  await a.command("writer-skills allow shared-runtime");
+  await a.command("now");
+  await a.selectModel(alternate);
+  await a.command("health");
+  assert.match(host.messages.at(-1), /Project writer: session \(fixture\/alternate\)/);
+  await a.command("writer-skills list");
+  assert.match(host.messages.at(-1), /No skills approved/);
+  await a.command("now");
+  await a.selectModel(primary);
+  await a.command("now");
+  await a.command("model fixture/alternate");
+  await a.command("now");
+  await a.command("model off");
+  await a.command("now");
+  assert.deepEqual(host.requests.map(r => [r.model, r.candidateFiles.map(s => s.name)]), [
+    ["writer", ["shared-runtime"]], ["alternate", []],
+    ["writer", ["shared-runtime"]], ["alternate", []],
+  ]);
+});
+
+test("switching session models during screening or writing discards stale capture", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "autolearn-switch-"));
+  let switchDuring;
+  const alternate = { provider: "fixture", id: "alternate" };
+  const host = fixtureHost(dir, {
+    model: { provider: "fixture", id: "writer" },
+    classify: () => { if (switchDuring === "screen") a.selectModel(alternate); },
+    write: () => {
+      if (switchDuring === "write") a.selectModel(alternate);
+      return { action: "fact", content: "The Atlas runtime uses Node." };
+    },
+  });
+  const a = host.context("alpha"), store = host.openStore();
+  t.after(() => { a.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  a.start();
+  a.setEvidence("Which Atlas runtime profile applies?");
+  await a.command("on");
+  await a.command("classifier fixture/classifier");
+  await a.command("model session");
+  switchDuring = "screen";
+  await a.command("now");
+  assert.equal(host.requests.length, 0);
+  await a.selectModel({ provider: "fixture", id: "writer" });
+  switchDuring = "write";
+  await a.command("now");
+  assert.equal(host.requests.length, 1);
+  assert.deepEqual(store.proposals(a.scope), []);
+  switchDuring = undefined;
+  await a.command("now");
+  assert.equal(host.requests.at(-1).model, "alternate");
+  assert.equal(store.proposals(a.scope).length, 1);
+});
+
 test("the writer receives only the approved project, provider and file snapshot", async () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "autolearn-sharing-"));
   const edit = { action: "update", name: "private-runtime", ops: [

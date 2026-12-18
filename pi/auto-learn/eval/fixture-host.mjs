@@ -55,6 +55,11 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
       };
       return {
         cwd, scope: "repo:" + hash(cwd),
+        selectModel(value) {
+          const previousModel = ctx.model;
+          ctx.model = value;
+          return handlers.get("model_select")({ model: value, previousModel, source: "set" }, ctx);
+        },
         setSkills: value => { skills = value; },
         setEvidence: text => { branch = [{ id: "user", type: "message", message: { role: "user", content: text } }]; },
         input: (text,source="interactive") => handlers.get("input")({text,source},ctx),
