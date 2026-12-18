@@ -99,8 +99,9 @@ export class Store {
   }
   recordRead(name){skillName(name);this.db.prepare("INSERT INTO skill_meta(name,reads,last_read_at) VALUES(?,1,?) ON CONFLICT(name) DO UPDATE SET reads=reads+1,last_read_at=excluded.last_read_at").run(name,Date.now());}
   stage(kind,payload){
-    if(deterministic(JSON.stringify(payload)).status!=="clean")throw Error("Blocked proposal");
-    const id=randomUUID();this.db.prepare("INSERT INTO proposals VALUES(?,?,?,?,?)").run(id,Date.now(),kind,"pending",JSON.stringify(payload));return id;
+    const encoded=JSON.stringify(payload);
+    if(deterministic(encoded).status!=="clean")throw Error("Blocked proposal");
+    const id=randomUUID();this.db.prepare("INSERT INTO proposals VALUES(?,?,?,?,?)").run(id,Date.now(),kind,"pending",encoded);return id;
   }
   /** @param {string | null} [scope] */
   proposals(scope){
@@ -115,7 +116,6 @@ export class Store {
     return this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM operations WHERE proposal_id=?)").run(id,id).changes===1;
   }
   pending(session,entry,digest,signals){this.db.prepare("INSERT OR IGNORE INTO pending_candidates VALUES(?,?,?,?,?,'pending')").run(session,entry,Date.now(),digest,JSON.stringify(signals));}
-  pendingFor(session){return this.db.prepare("SELECT * FROM pending_candidates WHERE session_id=? AND status='pending' ORDER BY created").all(session);}
   finish(session,entry,status){this.db.prepare("UPDATE pending_candidates SET status=? WHERE session_id=? AND entry_id=?").run(status,session,entry);}
   gitEnv(extra={}){return {PATH:process.env.PATH??"/usr/bin:/bin",HOME:this.stateDir,GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_AUTHOR_NAME:"Auto-Learn",GIT_AUTHOR_EMAIL:"autolearn@localhost",GIT_COMMITTER_NAME:"Auto-Learn",GIT_COMMITTER_EMAIL:"autolearn@localhost",...extra};}
   initGit(){
@@ -136,10 +136,14 @@ export class Store {
     try{
       const env={GIT_INDEX_FILE:path.join(tmp,"index")};
       if(head)this.git(["read-tree",head],undefined,env);
-      for(const f of plan.files){
-        if(f.after===null)this.git(["update-index","--force-remove","--",f.file],undefined,env);
-        else{const blob=this.git(["hash-object","-w","--stdin"],f.after);this.git(["update-index","--add","--cacheinfo","100644,"+blob+","+f.file],undefined,env);}
-      }
+      // --force-remove needs a working tree. Feed the entire patch to the
+      // private index instead, including mode-zero records for deletions.
+      const zero="0".repeat(head?.length??40);
+      const records=plan.files.map(f=>{
+        const entry=f.after===null?"0 "+zero:"100644 "+this.git(["hash-object","-w","--stdin"],f.after);
+        return entry+"\t"+f.file+"\0";
+      });
+      this.git(["update-index","-z","--index-info"],records.join(""),env);
       const tree=this.git(["write-tree"],undefined,env);
       const commit=this.git(["commit-tree",tree,...(head?["-p",head]:[])],"autolearn("+plan.action+"): "+plan.name+"\n\nOperation-ID: "+id+"\n");
       this.git(["update-ref","refs/heads/main",commit,head??"0".repeat(40)]);return commit;
@@ -187,8 +191,14 @@ export class Store {
     for(const row of this.db.prepare("SELECT * FROM operations WHERE phase='prepared' ORDER BY created,id").all()){
       const p=JSON.parse(row.payload);
       if(deterministic(planText(p)).status!=="clean")throw Error("Unsafe journal content; manual recovery required");
-      for(const f of p.files){const h=hash(this.read(f.file));if(h!==f.baseHash&&h!==f.afterHash)throw Error("Journal conflict; external change preserved");}
-      for(const f of p.files){const h=hash(this.read(f.file));if(h!==f.afterHash)this.write(f.file,f.after,h);}
+      // Preflight every file before writing any. A later edit must not
+      // become the expected base merely because recovery reread it.
+      const pending=p.files.filter(f=>{
+        const h=hash(this.read(f.file));
+        if(h!==f.baseHash&&h!==f.afterHash)throw Error("Journal conflict; external change preserved");
+        return h!==f.afterHash;
+      });
+      for(const f of pending)this.write(f.file,f.after,f.baseHash);
       const commit=this.commit(row.id,p);
       this.db.prepare("UPDATE operations SET phase='finalized',commit_sha=? WHERE id=?").run(commit,row.id);
       if(row.proposal_id)this.db.prepare("UPDATE proposals SET status='applied' WHERE id=?").run(row.proposal_id);
@@ -441,19 +451,23 @@ export class Store {
     const rows=this.db.prepare(`
       SELECT q.question,e.label,c.method,c.stamp FROM recall_questions q JOIN recall_examples e USING(scope,signature)
       LEFT JOIN recall_confirmations c USING(scope,signature)
-      WHERE q.scope=? AND q.grant_id=? ORDER BY q.rowid DESC LIMIT 24
-    `).all(scope,grant);
+      LEFT JOIN facts f ON f.id=e.label AND (f.scope=q.scope OR f.scope='global')
+        AND f.dismissed=0 AND (f.expires_at IS NULL OR f.expires_at>?)
+      WHERE q.scope=? AND q.grant_id=? AND (e.label IN ('none','disputed') OR f.id IS NOT NULL)
+      ORDER BY q.rowid DESC LIMIT 24
+    `).all(Date.now(),scope,grant).filter(row=>eligibleQuestion(row.question));
     const examples=[];
     for(const {question,label,method,stamp} of rows){
-      if(!eligibleQuestion(question))continue;
-      if(label!=="none"&&label!=="disputed"&&!this.activeFact(scope,label))continue;
       const confirmed=adaptive&&Boolean(stamp)&&(method==="feedback"||method==="suggestion")&&
         stamp===this.#stamp(scope,key,grant,question,label,method);
       examples.push({question,label,confirmed});
     }
     const support=this.thresholds(scope).support;
-    if(!examples.some(e=>e.confirmed||(e.label!=="none"&&e.label!=="disputed"&&
-      examples.filter(r=>r.label===e.label).length>=support)))return;
+    const counts=new Map();
+    for(const {label} of examples){
+      if(label!=="none"&&label!=="disputed")counts.set(label,(counts.get(label)??0)+1);
+    }
+    if(!examples.some(e=>e.confirmed)&&![...counts.values()].some(n=>n>=support))return;
     return {examples,support,exact:exact?.label};
   }
   thresholds(scope){

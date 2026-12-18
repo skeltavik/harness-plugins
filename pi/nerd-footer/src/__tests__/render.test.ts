@@ -69,7 +69,8 @@ describe("status bar rendering & module toggles", () => {
 		expect(line).toContain("+1");
 		expect(line).toContain("18%");
 		expect(line).toContain("200k");
-		expect(line).toContain("64 tk/s");
+		expect(line).toContain("avg 64 tk/s");
+		expect(renderStatusBar(baseInput({ width: 190, tps: { tps: 42, live: true } }))).toContain("~42 tk/s");
 		expect(line).toContain("↑2.0k ↓1.5k");
 		expect(line).toContain("88% R18k");
 		expect(line).toContain(`${SYMBOLS.quota}  200/1.0k`);

@@ -122,9 +122,10 @@ export async function judgeCorrection(ctx:ExtensionContext,selection:Helpers,sta
 
 export async function searchReviewed(ctx:ExtensionContext,selection:Helpers,query:string,candidates:Candidate[],current:Current,limits:Thresholds,adapters?:EmbeddingAdapters){
   try{
-    if(!selection.decision||!selection.embedding||!candidates.length||
-      [query,...candidates.map(f=>f.content)].some(t=>deterministic(t).status!=="clean"))return;
-    const batch=await vectors(ctx,selection,[query,...candidates.map(f=>f.content)],current,adapters);
+    if(!selection.decision||!selection.embedding||!candidates.length)return;
+    const input=[query,...candidates.map(f=>f.content)];
+    if(input.some(t=>deterministic(t).status!=="clean"))return;
+    const batch=await vectors(ctx,selection,input,current,adapters);
     if(!batch||!current())return;
     const top=candidates.map((fact,i)=>({
       fact,score:batch[0].reduce((sum,n,j)=>sum+n*batch[i+1][j],0),

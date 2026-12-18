@@ -39,21 +39,27 @@ export function signature(query, key, scope) {
 
 // A label must win on the original query AND after independently dropping each term.
 // Deduplication at ingestion prevents replaying the same example to manufacture votes.
-function indexExamples(examples) {
-  return examples.map(example => ({ ...example, stored: new Set(example.terms) }));
+function indexed(example) {
+  return { ...example, stored: new Set(example.terms) };
 }
 
-function neighborsFor(query, index) {
-  const vocabulary = new Set(query.terms);
-  return index.filter(e => {
-    if (e === query || e.order.length !== query.order.length) return false;
-    const shared = query.order.filter(term => e.stored.has(term));
-    const other = e.order.filter(term => vocabulary.has(term));
-    return shared.length === other.length && shared.every((term, i) => term === other[i]);
-  }).map(e => {
-    const hits = query.terms.filter(term => e.stored.has(term)).length;
-    return { label: e.label, stored: e.stored, hits, union: query.terms.length + e.stored.size - hits };
-  });
+// Overlap and shared-word order are symmetric. Compare each pair once
+// during calibration, retaining repetitions without allocating two arrays.
+function overlap(a, b, threshold) {
+  if (a.order.length !== b.order.length) return;
+  let hits = 0;
+  for (const term of a.terms) if (b.stored.has(term)) hits++;
+  const union = a.terms.length + b.terms.length - hits;
+  // Dropping one unmatched query word can decrease the union by at most one.
+  if (hits < 2 || hits < threshold * (union - 1)) return;
+  let j = 0;
+  for (const term of a.order) {
+    if (!b.stored.has(term)) continue;
+    while (j < b.order.length && !a.stored.has(b.order[j])) j++;
+    if (b.order[j++] !== term) return;
+  }
+  for (; j < b.order.length; j++) if (a.stored.has(b.order[j])) return;
+  return { hits, union };
 }
 
 function vote(query, neighbors, threshold, minimum=2) {
@@ -78,14 +84,34 @@ function vote(query, neighbors, threshold, minimum=2) {
 }
 
 export function decideRecall(query, examples, threshold, minimum=2) {
-  return query ? vote(query, neighborsFor(query,indexExamples(examples)),threshold,minimum) : undefined;
+  if (!query) return;
+  const input = indexed(query);
+  const neighbors = [];
+  for (const example of examples) {
+    if (query.order.length !== example.order.length) continue;
+    const other = indexed(example);
+    const match = overlap(input, other, threshold);
+    if (match) neighbors.push({ label: other.label, stored: other.stored, ...match });
+  }
+  return vote(query, neighbors, threshold, minimum);
 }
 
 export function calibrate(examples) {
   let best = { threshold: null, supported: 0, total: examples.length };
-  const index = indexExamples(examples);
-  const trials = index.map(example => ({ example, neighbors: neighborsFor(example,index) }));
-  for (const threshold of [0.75, 2 / 3, 0.5]) {
+  const thresholds = [0.75, 2 / 3, 0.5];
+  const minimum = Math.min(...thresholds);
+  const index = examples.map(indexed);
+  const trials = index.map(example => ({ example, neighbors: [] }));
+  for (let i = 0; i < index.length; i++) {
+    for (let j = 0; j < i; j++) {
+      const a = index[i], b = index[j];
+      const match = overlap(a, b, minimum);
+      if (!match) continue;
+      trials[i].neighbors.push({ label: b.label, stored: b.stored, ...match });
+      trials[j].neighbors.push({ label: a.label, stored: a.stored, ...match });
+    }
+  }
+  for (const threshold of thresholds) {
     let supported = 0, errors = 0;
     for (const { example: heldOut, neighbors } of trials) {
       const prediction = vote(heldOut, neighbors, threshold);

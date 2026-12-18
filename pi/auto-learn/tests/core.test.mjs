@@ -98,6 +98,50 @@ test("rejects symlinked skills and scopes facts with TTL",()=>{
     assert.throws(()=>s.addFact({scope:a,content:"expired runtime",expires_at:Date.now()-1,source:"test"}));
   }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
 });
+test("delete and undo survive reopening the bare audit repository",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-delete-"));
+  const open=()=>new Store(join(dir,"state"),join(dir,"skills"));
+  let s=open();
+  try{
+    s.apply(makePlan(name,create,s.originals(name)));
+    const file=name+"/SKILL.md",before=s.read(file);
+    s.apply(makePlan(name,{action:"delete"},s.originals(name)));
+    assert.equal(s.git(["ls-tree","-r","HEAD"]),"");
+    s.close();s=open();
+    assert.equal(s.read(file),null);
+    s.apply(s.undoPlan());
+    assert.equal(s.read(file),before);
+    assert.equal(s.git(["show","HEAD:"+file]),before.trim());
+    assert.equal(s.historyLog().split("\n").length,3);
+  }finally{s.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test("recovery preserves an external edit made after preflight",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"al-race-"));
+  const s=new Store(join(dir,"state"),join(dir,"skills"));
+  try{
+    s.apply(makePlan(name,create,s.originals(name)));
+    const plan=makePlan(name,{action:"delete"},s.originals(name));
+    s.db.prepare("INSERT INTO operations(id,created,phase,payload) VALUES(?,?,?,?)")
+      .run("race",Date.now(),"prepared",JSON.stringify(plan));
+    const read=s.read.bind(s);
+    s.read=file=>{
+      const value=read(file);
+      s.read=read;
+      writeFileSync(join(s.root,file),"External edit");
+      return value;
+    };
+    assert.throws(()=>s.recover(),/Stale|conflict/);
+    assert.equal(s.read(name+"/SKILL.md"),"External edit");
+  }finally{s.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test("description updates preserve literal dollar sequences",()=>{
+  const description="Use $& and $$ as placeholders";
+  const plan=makePlan(name,{action:"update",ops:[{op:"update_description",description}]},new Map([["SKILL.md",initial]]));
+  assert.equal(plan.files[0].after,initial.replace("Example",()=>JSON.stringify(description)));
+});
+
 test("a stale deletion preserves new references and invalid UTF-8 is never rewritten",()=>{
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"al-originals-"));let s;
   try{

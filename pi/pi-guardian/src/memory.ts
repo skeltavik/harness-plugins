@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
@@ -377,18 +376,23 @@ export function retrieveRankedPrecedents(
 	const resolvedHome = resolve(homedir());
 	const fileDigest = preparedFileDigest === undefined && input && store.precedents.some(isLearnedFileBlock)
 		? digestFileChange(toolName, input, cwd) : preparedFileDigest;
+	// Multiple precedents often share one root. Resolve scope once per
+	// distinct root, but never reuse a filesystem observation across calls.
+	const projectMatches = new Map<string, boolean>();
 	const candidates: RankableLearned[] = [];
 	for (const p of store.precedents) {
 		// A path-only historical refusal cannot identify the contents of a planned write.
 		if (isLearnedFileBlock(p) && !matchesFileBlock(p, toolName, resolvedCwd, fileDigest)) continue;
 		const pResolved = p.scope === "project" && p.projectCwd ? resolve(p.projectCwd) : undefined;
-		const sameProject = pResolved ? pResolved === resolvedCwd : false;
-		// Do NOT let precedents stored at `$HOME` automatically bleed into every sub-project directory.
-		const isParentDir =
-			pResolved && pResolved !== resolvedHome && pResolved !== "/"
-				? isPathInsideWorkspace(resolvedCwd, pResolved)
-				: false;
-		if (p.scope === "project" && !sameProject && !isParentDir) continue;
+		if (p.scope === "project") {
+			if (!pResolved) continue;
+			if (!projectMatches.has(pResolved)) {
+				// Neither $HOME nor / grants access to all its descendants.
+				projectMatches.set(pResolved, pResolved === resolvedCwd ||
+					(pResolved !== resolvedHome && pResolved !== "/" && isPathInsideWorkspace(resolvedCwd, pResolved)));
+			}
+			if (!projectMatches.get(pResolved)) continue;
+		}
 
 		let embedding: Float32Array | undefined;
 		if (runtime && query?.vector && p.embedding?.source === query.source && typeof p.embedding.b64 === "string") {
@@ -412,7 +416,7 @@ export function retrieveRankedPrecedents(
 			text: precedentRankText(p),
 			embedding,
 			ref: p,
-			sameProject: sameProject || isParentDir,
+			sameProject: p.scope === "project",
 		});
 	}
 
