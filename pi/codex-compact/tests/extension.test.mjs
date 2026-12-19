@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { buildSessionProjection, convertToLlm } from '@earendil-works/pi-coding-agent';
 import extension from '../src/index.ts';
 import { Capture, replay } from '../src/protocol.ts';
 
@@ -20,6 +21,7 @@ function fixture(branch = []) {
     registerCommand: (_, command) => { handlers.cmd = command.handler; },
     appendEntry: (customType, data) => branch.push({ type: 'custom', customType, data }) });
   return { ctx, notes, branch, command: cmd => handlers.cmd(cmd, ctx),
+    compact: event => handlers.session_before_compact(event, ctx),
     async request(input, extra = {}) {
       handlers.turn_start({}, ctx);
       return handlers.before_provider_request({payload: { ...body(input), ...extra }}, ctx);
@@ -153,4 +155,123 @@ test('V2 failure keeps original input; terminal-only checkpoint works', async ()
   const capture = new Capture();
   capture.observe({ type:'response.done', response:{ output:[checkpoint] } });
   assert.deepEqual(replay(capture.save(model.id,[user],'v2'),[user,next]),[checkpoint,next]);
+});
+
+const usage = { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25, reasoning: 2,
+  cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 } };
+function automaticEvent(reason = 'threshold', signal = new AbortController().signal) {
+  return { reason, signal, willRetry: reason === 'overflow', preparation: {
+    messagesToSummarize: [user], turnPrefixMessages: [{ role: 'user', content: 'Split prefix' }],
+    firstKeptEntryId: 'keep', tokensBefore: 260000, previousSummary: 'Earlier work',
+  } };
+}
+
+function wireUser(m) {
+  const text = typeof m.content === 'string' ? m.content : m.content[0].text;
+  return { role: 'user', content: [{type: 'input_text', text}] };
+}
+
+function maintenance(f, { events = [done(checkpoint), finish], stopReason = 'stop', text = 'Portable handoff' } = {}) {
+  const calls = [];
+  f.ctx.modelRegistry.complete = async (_model, context, options) => {
+    const input = context.messages.map(wireUser);
+    if (context.systemPrompt) input.unshift(header);
+    calls.push(options.onPayload(body(input)));
+    if (options.onProviderStreamEvent) {
+      for (const event of events) options.onProviderStreamEvent(event);
+      return { stopReason: 'stop', usage };
+    }
+    return { stopReason, content: [{type:'text', text}], usage };
+  };
+  return calls;
+}
+
+for (const reason of ['threshold', 'overflow']) {
+  test(reason + ': V2 returns a real Pi boundary, replays after reload and keeps portable text', async () => {
+    const f = fixture();
+    const calls = maintenance(f);
+    const { compaction } = await f.compact(automaticEvent(reason));
+    assert.equal(calls.length, 2);
+    const [prior, original, split, trigger] = calls[0].input;
+    assert.match(prior.content[0].text, /Earlier work/);
+    assert.deepEqual(original, wireUser(user));
+    assert.equal(split.content[0].text, 'Split prefix');
+    assert.deepEqual(trigger, {type: 'compaction_trigger'});
+    assert.deepEqual(calls[1].input.slice(0, -1), [header, checkpoint]);
+    assert(!JSON.stringify(calls[1]).includes(user.content));
+    assert.equal(compaction.firstKeptEntryId, 'keep');
+    assert.equal(compaction.tokensBefore, 260000);
+    assert.equal(compaction.usage.totalTokens, 50);
+    assert.equal(compaction.usage.cost.total, 6);
+    assert.equal(compaction.usage.reasoning, 4);
+    assert.equal(compaction.summary, 'Portable handoff');
+    const branch = [
+      { type: 'message', id: 'old', parentId: null, message: user },
+      { type: 'message', id: 'keep', parentId: 'old', message: next },
+      { type: 'compaction', id: 'cp', parentId: 'keep', fromHook: true, timestamp: new Date().toISOString(), ...compaction },
+    ];
+    const projected = convertToLlm(buildSessionProjection(branch).messages).map(wireUser);
+    assert.equal(projected.length, 2);
+    assert.match(projected[0].content[0].text, /Portable handoff/);
+    const g = fixture(JSON.parse(JSON.stringify(branch)));
+    const input = [header, ...projected];
+    assert.deepEqual((await g.request(input)).input, [header, checkpoint, wireUser(next)]);
+    const edited = [header, wireUser(user), wireUser(next)];
+    assert.deepEqual((await g.request(edited)).input, edited);
+    const again = automaticEvent();
+    again.preparation.previousSummary = compaction.summary;
+    const repeated = maintenance(g);
+    await g.compact(again);
+    assert.deepEqual(repeated[0].input[0], checkpoint);
+    g.ctx.model.id = 'other';
+    assert.deepEqual((await g.request(input, {model:'other'})).input, input);
+    g.ctx.model.id = model.id;
+    await g.command('reset');
+    assert.deepEqual((await g.request(input)).input, input);
+  });
+}
+
+test('invalid V2, provider errors and truncated or empty handoffs defer to native Pi without cancelling retry', async () => {
+  for (const failure of [{ events: [done(checkpoint)] }, { events: [done(answer), finish] },
+    { stopReason:'length' }, { stopReason:'error' }, { text:'  ' }, 'network']) {
+    const f = fixture();
+    if (failure === 'network') f.ctx.modelRegistry.complete = async () => { throw Error('unavailable'); };
+    else maintenance(f, failure);
+    assert.equal(await f.compact(automaticEvent('overflow')), undefined);
+    assert.match(f.notes.at(-1), /falling back to Pi/);
+    assert.equal(f.branch.length, 0);
+  }
+});
+
+test('manual, off, paused, cancelled and unsupported contexts bypass automatic V2', async () => {
+  const f = fixture();
+  const calls = maintenance(f);
+  assert.equal(await f.compact(automaticEvent('manual')), undefined);
+  assert.equal(await f.compact(automaticEvent('threshold', AbortSignal.abort())), undefined);
+  await f.command('off');
+  assert.equal(await f.compact(automaticEvent()), undefined);
+  await f.command('on');
+  await f.request([user]);
+  f.end([], 'error', {stopReason:'error', errorMessage:'unsupported context_management'});
+  assert.equal(await f.compact(automaticEvent()), undefined);
+  await f.command('reset');
+  f.ctx.modelRegistry.isUsingOAuth = () => false;
+  assert.equal(await f.compact(automaticEvent()), undefined);
+  assert.equal(calls.length, 0);
+});
+
+test('cancellation during V2 stops before the handoff and does not report a fallback', async () => {
+  const f = fixture(), controller = new AbortController();
+  let calls = 0;
+  f.ctx.modelRegistry.complete = async (_model, _context, options) => {
+    calls++;
+    controller.abort();
+    assert(options.signal.aborted);
+    options.onProviderStreamEvent(done(checkpoint));
+    options.onProviderStreamEvent(finish);
+    return { stopReason: 'stop', usage };
+  };
+  assert.equal(await f.compact(automaticEvent('threshold', controller.signal)), undefined);
+  assert.equal(calls, 1);
+  assert.deepEqual(f.notes, []);
 });

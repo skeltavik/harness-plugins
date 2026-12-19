@@ -75,8 +75,14 @@ export class Capture {
     } else if (['response.failed', 'response.incomplete', 'error'].includes(String(data.type))) this.invalid = true;
   }
 
+  remoteCheckpoint(): Item | undefined {
+    if (this.completed && !this.invalid && this.output.length === 1 && validCheckpoint(this.output[0])) {
+      return this.output[0];
+    }
+  }
+
   save(model: string, input: Item[], mode: Saved['mode']): Saved | undefined {
-    if (!this.completed || this.invalid || !input.length || (mode === 'v2' && this.output.length !== 1)) return;
+    if (!this.completed || this.invalid || !input.length || (mode === 'v2' && !this.remoteCheckpoint())) return;
     const last = this.output.findLastIndex(i => i.type === 'compaction');
     const checkpoint = this.output[last];
     if (!validCheckpoint(checkpoint)) return;

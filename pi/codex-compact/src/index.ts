@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Capture, items, object, replay, type Item, type Saved } from './protocol.ts';
+import { automatic, CHECKPOINT, replayBoundary, requestV2 } from './automatic.ts';
 
-const CHECKPOINT = 'codex-compact/checkpoint-v1';
 const SETTINGS = 'codex-compact/settings-v1';
 const WINDOW_FRACTION = 0.9;
 const MIN_THRESHOLD = 1024;
@@ -16,11 +16,16 @@ function eligible(ctx: ExtensionContext) {
 function state(ctx: ExtensionContext) {
   let settings: { enabled: boolean; threshold?: number } = { enabled: true };
   let saved: Saved | undefined;
+  let boundary: Saved | undefined;
   let gotSettings = false, gotCheckpoint = false;
   const branch = ctx.sessionManager.getBranch();
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
-    if (e.type === 'compaction') gotCheckpoint = true;
+    if (!gotCheckpoint && e.type === 'compaction') {
+      gotCheckpoint = true;
+      const cp = e.fromHook && object(e.details) && e.details[CHECKPOINT];
+      if (object(cp) && cp.model === ctx.model?.id && cp.mode === 'v2') boundary = cp as Saved;
+    }
     if (e.type !== 'custom') continue;
     if (!gotSettings && e.customType === SETTINGS && object(e.data)) {
       const { enabled, threshold } = e.data;
@@ -40,22 +45,7 @@ function state(ctx: ExtensionContext) {
   const window = ctx.model?.contextWindow;
   const limit = window && Number.isSafeInteger(window) ? Math.floor(window * WINDOW_FRACTION) : 0;
   const threshold = Math.min(settings.threshold ?? limit, limit);
-  return { settings, threshold: threshold >= MIN_THRESHOLD ? threshold : undefined, saved };
-}
-
-// Remote V2: a separate, non-agentic Responses request. No tool dispatcher,
-// no credentials on disk outside Pi, and no trigger in the persisted history.
-async function remote(ctx: ExtensionContext, payload: Item, prefix: Item[], original: Item[]) {
-  const model = ctx.model!;
-  const capture = new Capture();
-  const timeout = AbortSignal.timeout(120_000);
-  const result = await ctx.modelRegistry.complete(model, { messages: [] }, {
-    transport: 'sse', maxRetries: 0, cacheRetention: 'none',
-    signal: ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout,
-    onPayload: () => ({ ...payload, input: [...prefix, { type: 'compaction_trigger' }] }),
-    onProviderStreamEvent: (data: unknown) => capture.observe(data),
-  });
-  if (result.stopReason === 'stop') return capture.save(model.id, original, 'v2');
+  return { settings, threshold: threshold >= MIN_THRESHOLD ? threshold : undefined, saved, boundary };
 }
 
 type Pending = { model: string; input: Item[]; capture: Capture; v2?: Saved };
@@ -97,7 +87,7 @@ export default function codexCompact(pi: ExtensionAPI) {
       const status = !eligible(ctx) ? 'unavailable on this provider' : !s.settings.enabled ? 'off' : paused ? 'paused' : 'on';
       const mode = s.settings.threshold === undefined ? `auto, ${WINDOW_FRACTION * 100}%` : 'manual cap';
       const threshold = s.threshold ? `${s.threshold} tokens (${mode})` : 'unavailable context window';
-      ctx.ui.notify(`OpenAI inline: ${status} · ${threshold} · checkpoint: ${s.saved?.mode ?? 'none'}${nextV2 ? ' · V2 scheduled' : ''}\n${last}`, 'info');
+      ctx.ui.notify(`OpenAI inline: ${status} · ${threshold} · checkpoint: ${s.saved?.mode ?? (s.boundary ? 'automatic V2' : 'none')}${nextV2 ? ' · V2 scheduled' : ''}\n${last}`, 'info');
     },
   });
 
@@ -111,25 +101,47 @@ export default function codexCompact(pi: ExtensionAPI) {
   pi.on('model_select', () => { pending = undefined; nextV2 = false; });
   pi.on('session_tree', () => { pending = undefined; nextV2 = false; });
 
+  pi.on('session_before_compact', async (event, ctx) => {
+    if (event.reason === 'manual' || event.signal.aborted || paused || !eligible(ctx)) return;
+    const { settings, boundary } = state(ctx);
+    if (!settings.enabled) return;
+    try {
+      const compaction = await automatic(event, ctx, boundary);
+      if (compaction) {
+        last = 'Automatic V2 handoff prepared';
+        return { compaction };
+      }
+    } catch {
+      // A provider error must not suppress Pi's own recovery path.
+    }
+    if (!event.signal.aborted) {
+      last = 'Automatic V2 unavailable; falling back to Pi';
+      ctx.ui.notify(last, 'warning');
+    }
+  });
+
   pi.on('before_provider_request', async ({ payload }, ctx) => {
     pending = undefined;
     if (!inTurn || paused || !eligible(ctx) || !object(payload) || payload.model !== ctx.model!.id ||
         payload.store !== false || payload.stream !== true || payload.previous_response_id || payload.context_management ||
         !items(payload.input) || payload.input.some(i => i.type === 'compaction' || i.type === 'compaction_trigger')) return;
-    const { saved, threshold, settings } = state(ctx);
+    const { saved, boundary, threshold, settings } = state(ctx);
     if (!settings.enabled || threshold === undefined) return;
     const input = payload.input;
-    const projected = saved && replay(saved, input);
+    const projected = saved ? replay(saved, input) : boundary && replayBoundary(boundary, input);
     let wire = projected ?? input;
     const current: Pending = { model: ctx.model!.id, input, capture: new Capture() };
     last = projected ? `Checkpoint reused (${input.length} → ${wire.length} items)` :
-      saved ? 'Prefix changed; using full Pi context' : 'Using full Pi context';
+      saved || boundary ? 'Prefix changed; using full Pi context' : 'Using full Pi context';
     if (nextV2) {
       nextV2 = false;
       // Do not swallow the new question or split a tool exchange.
       if (wire.at(-1)?.role === 'user' && wire.slice(0, -1).some(i => i.role === 'assistant' || i.type === 'function_call_output')) {
         try {
-          const cp = await remote(ctx, payload, wire.slice(0, -1), input.slice(0, -1));
+          const timeout = AbortSignal.timeout(120_000);
+          const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+          const remote = await requestV2(ctx, [], signal, () => ({ ...payload, input: wire.slice(0, -1) }));
+          const cp = remote?.capture.save(current.model, input.slice(0, -1), 'v2');
           const compact = cp && replay(cp, input);
           if (compact) {
             wire = compact;
