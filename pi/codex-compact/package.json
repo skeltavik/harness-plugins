@@ -1,0 +1,14 @@
+{
+  "name": "harness-codex-compact",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "scripts": { "typecheck": "tsc --noEmit", "test": "node --test tests/extension.test.mjs" },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.10.0" },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
+  },
+  "pi": { "extensions": ["./src/index.ts"] }
+}

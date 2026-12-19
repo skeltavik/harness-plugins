@@ -12,13 +12,14 @@ Review tool calls in context, see model and quota information in your terminal, 
 | See the active model, Git status, context usage, and more in a theme-aware footer | [Nerd Footer](pi/nerd-footer/README.md) | Pi |
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) | Pi |
 | Build a local, reviewed knowledge library | [Auto-Learn (draft)](pi/auto-learn/README.md) | Pi |
+| Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) | Pi |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) | Pi |
 | See remaining Codex quota in the status line | [Codex Usage Bar](omp/codex-usage-bar/) | OMP |
 | Use native Codex compaction in a dedicated preset | [Native Codex](dsh/native-codex-plugin/README.md) | DSH |
 
 ## Pi
 
-**Install the catalog** to get Guardian, Nerd Footer, Next Prompt, and Auto-Learn (off by default). Use `pi config` to choose which extensions load. Codex Web Search installs separately.
+**Install the catalog** to get Guardian, Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins
@@ -37,6 +38,10 @@ pi install "$HOME/src/harness-plugins/pi/next-prompt"
 ```
 
 Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
+
+### Codex Compact
+
+On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the configured context window. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
 
 ### Codex Web Search
 

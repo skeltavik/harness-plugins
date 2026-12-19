@@ -22,7 +22,8 @@
       "./pi/nerd-footer/src/index.ts",
       "./pi/pi-guardian/src/index.ts",
       "./pi/next-prompt/src/index.ts",
-      "./pi/auto-learn/src/index.ts"
+      "./pi/auto-learn/src/index.ts",
+      "./pi/codex-compact/src/index.ts"
     ]
   }
 }
