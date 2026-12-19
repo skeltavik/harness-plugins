@@ -36,7 +36,7 @@ jobs:
           node-version: '26'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: '1.4.5'
+          bun-version: '1.5.0'
       - name: Resolve and install newest stable Pi in the CI checkout
         shell: bash
         run: |
@@ -83,7 +83,7 @@ jobs:
           node-version: '26'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: '1.4.5'
+          bun-version: '1.5.0'
       - name: Install latest stable Pi
         run: |
           metadata="$(mktemp)"
