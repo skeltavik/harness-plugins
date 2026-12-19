@@ -1,4 +1,4 @@
-import { convertToLlm, type CompactionResult, type ExtensionContext, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
+import { buildSessionProjection, convertToLlm, type CompactionResult, type ExtensionContext, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import { Capture, items, object, replay, type Item, type Saved } from './protocol.ts';
 
 export const CHECKPOINT = 'codex-compact/checkpoint-v1';
@@ -47,16 +47,54 @@ export function replayBoundary(saved: Saved, input: Item[]) {
   if (tail) return [...input.slice(0, start), ...tail];
 }
 
-export async function automatic(event: SessionBeforeCompactEvent, ctx: ExtensionContext, boundary?: Saved) {
+// An inline checkpoint can already cover part of Pi's retained tail. Walk back
+// to the newest checkpoint before the cut, never through a reset or Pi boundary.
+function inlinePrefix(event: SessionBeforeCompactEvent, model: string, hidden: readonly string[]) {
+  const branch = event.branchEntries;
+  const cut = branch.findIndex(e => e.id === event.preparation.firstKeptEntryId);
+  if (cut < 1) return;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const e = branch[i];
+    if (e.type === 'compaction') return;
+    if (e.type !== 'custom' || e.customType !== CHECKPOINT) continue;
+    if (!object(e.data) || e.data.model !== model || e.data.mode !== 'inline') return;
+    if (i >= cut) continue;
+
+    // Pi omits system/tool history from preparation. Reconstruct the original
+    // wire prefix via the provider, applying context edits BEFORE slicing.
+    const { entries } = buildSessionProjection(branch);
+    const end = entries.findIndex(entry => entry.sourceEntry.id === event.preparation.firstKeptEntryId);
+    if (end < 1) return;
+    const messages = convertToLlm(entries.slice(0, end).flatMap(entry => entry.messages));
+    // Match Pi's foreground prepareLoadout filter, including mid-turn updates.
+    for (const [j, m] of messages.entries()) {
+      if (m.role !== 'system' || !hidden.length) continue;
+      messages[j] = { ...m, toolsAdded: m.toolsAdded?.filter(t => !hidden.includes(t.name)),
+        toolsRemoved: m.toolsRemoved?.filter(t => !hidden.includes(t.name)) };
+    }
+    return { saved: e.data as Saved, messages };
+  }
+}
+
+export async function automatic(event: SessionBeforeCompactEvent, ctx: ExtensionContext, boundary?: Saved,
+    hiddenTools: readonly string[] = []) {
   const model = ctx.model!;
   const signal = AbortSignal.any([event.signal, AbortSignal.timeout(120_000)]);
   const { previousSummary, messagesToSummarize, turnPrefixMessages, firstKeptEntryId, tokensBefore } = event.preparation;
   const messages = convertToLlm([...messagesToSummarize, ...turnPrefixMessages]);
   if (!messages.length) return;
   if (previousSummary) messages.unshift(summaryMessage(previousSummary));
-  const remote = await requestV2(ctx, messages, signal, payload => {
+  const inline = inlinePrefix(event, model.id, hiddenTools);
+  const remote = await requestV2(ctx, inline?.messages ?? messages, signal, payload => {
     if (!object(payload) || !items(payload.input) || payload.model !== model.id || payload.store !== false ||
         !payload.stream || payload.previous_response_id || payload.context_management) throw Error('Unexpected V2 payload');
+    if (inline) {
+      // Only a verified digest and matching covered assistant items may replace
+      // history. Never send the reconstructed transcript on a mismatch.
+      const input = replay(inline.saved, payload.input);
+      if (!input) throw Error('Inline checkpoint does not match the compaction prefix');
+      return { ...payload, input };
+    }
     const input = boundary && previousSummary && replayBoundary(boundary, payload.input);
     return input ? { ...payload, input } : payload;
   });

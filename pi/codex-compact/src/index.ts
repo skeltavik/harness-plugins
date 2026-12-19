@@ -52,6 +52,7 @@ type Pending = { model: string; input: Item[]; capture: Capture; v2?: Saved };
 
 export default function codexCompact(pi: ExtensionAPI) {
   let pending: Pending | undefined;
+  let hiddenTools: readonly string[] = [];
   let nextV2 = false;
   let paused = false;
   let inTurn = false;
@@ -91,7 +92,9 @@ export default function codexCompact(pi: ExtensionAPI) {
     },
   });
 
+  pi.on('before_agent_start', event => { hiddenTools = event.systemPromptOptions.hiddenTools; });
   pi.on('session_start', () => {
+    hiddenTools = [];
     pending = undefined;
     nextV2 = paused = inTurn = false;
     last = 'No requests yet';
@@ -106,7 +109,7 @@ export default function codexCompact(pi: ExtensionAPI) {
     const { settings, boundary } = state(ctx);
     if (!settings.enabled) return;
     try {
-      const compaction = await automatic(event, ctx, boundary);
+      const compaction = await automatic(event, ctx, boundary, hiddenTools);
       if (compaction) {
         last = 'Automatic V2 handoff prepared';
         return { compaction };

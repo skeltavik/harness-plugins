@@ -15,6 +15,8 @@ Pi 1.10.0+ extension for the official `openai-codex` ChatGPT OAuth route. Includ
 
 When Pi reaches its own threshold or tries to recover from overflow, the extension tries Remote V2 before Pi's built-in summarizer. This is separate from the inline threshold above. It sends only the history Pi selected for compaction, including any previous summary and split-turn prefix. Pi keeps the recent tail and controls retries.
 
+For a long session, automatic V2 uses the newest inline checkpoint recorded before Pi's retained tail. A newer checkpoint that overlaps that tail is skipped. The provider renders the edited session prefix locally, including the original tool declarations minus hidden tools. The extension verifies the same prefix digest and covered assistant output as foreground replay before sending the checkpoint and remaining items. A reset, model change or Pi compaction blocks reuse across that boundary. A failed prefix check stops the reconstructed request before transmission and defers to Pi.
+
 This path uses **two requests** on success: one to create the Codex checkpoint and one to write a short, readable handoff from it. Pi saves both in its compaction entry. On the same model the extension replaces the matching handoff with the checkpoint; other models, disabled extensions and changed inputs can still use the text. If either request fails, times out or returns incomplete output, Pi runs its ordinary summarizer instead. Cancelling compaction stops the operation.
 
 Manual `/compact` still uses Pi's summarizer. Disabled, paused and unsupported configurations also leave compaction to Pi. Pi's local context indicator does not measure the compacted wire request.

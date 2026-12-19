@@ -21,7 +21,8 @@ function fixture(branch = []) {
     registerCommand: (_, command) => { handlers.cmd = command.handler; },
     appendEntry: (customType, data) => branch.push({ type: 'custom', customType, data }) });
   return { ctx, notes, branch, command: cmd => handlers.cmd(cmd, ctx),
-    compact: event => handlers.session_before_compact(event, ctx),
+    start: hiddenTools => handlers.before_agent_start({systemPromptOptions: {hiddenTools}}, ctx),
+    compact: event => handlers.session_before_compact({branchEntries: branch, ...event}, ctx),
     async request(input, extra = {}) {
       handlers.turn_start({}, ctx);
       return handlers.before_provider_request({payload: { ...body(input), ...extra }}, ctx);
@@ -230,6 +231,83 @@ for (const reason of ['threshold', 'overflow']) {
     assert.deepEqual((await g.request(input)).input, input);
   });
 }
+
+function inlineBranch() {
+  const capture = new Capture();
+  for (const event of [done(answer), done(checkpoint), finish]) capture.observe(event);
+  const tools = {role:'developer', type:'additional_tools', tools:[{name:'read'}]};
+  const saved = capture.save(model.id, [tools, header, wireUser(user)], 'inline');
+  const message = (id, message) => ({type:'message', id, message});
+  const branch = [
+    message('system', {role:'system', content:header.content, toolsAdded:[...tools.tools, {name:'hidden'}]}),
+    message('question', user),
+    message('response', answer),
+    {type:'custom', id:'earlier', customType:'codex-compact/checkpoint-v1', data:saved},
+    message('split', {role:'user', content:'Split prefix'}),
+    message('keep', next),
+    {type:'custom', id:'latest', customType:'codex-compact/checkpoint-v1',
+      data:{...saved, checkpoint:{...checkpoint, encrypted_content:'overlaps kept tail'}}},
+  ];
+  return branch.map((e,i) => ({...e, parentId:branch[i-1]?.id ?? null}));
+}
+
+function inlineMaintenance(branch) {
+  const f = fixture(branch);
+  f.start(['hidden']);
+  const calls = [];
+  f.ctx.modelRegistry.complete = async (_model, context, options) => {
+    const input = context.messages.flatMap(m => m.role === 'system'
+      ? [{role:'developer', type:'additional_tools', tools:m.toolsAdded}, {role:'developer', content:m.content}]
+      : m.role === 'assistant' ? [m] : [wireUser(m)]);
+    if (context.systemPrompt) input.unshift(header);
+    calls.push(options.onPayload(body(input)).input);
+    if (options.onProviderStreamEvent) {
+      options.onProviderStreamEvent(done({...checkpoint, encrypted_content:'fresh'}));
+      options.onProviderStreamEvent(finish);
+    }
+    return {stopReason:'stop', usage, content:[{type:'text', text:'Portable handoff'}]};
+  };
+  return {...f, calls};
+}
+
+for (const reason of ['threshold','overflow']) {
+  test(reason + ': automatic V2 verifies an earlier inline prefix without replaying the kept tail', async () => {
+    const f = inlineMaintenance(JSON.parse(JSON.stringify(inlineBranch())));
+    const event = automaticEvent(reason);
+    event.preparation.previousSummary = undefined;
+    event.preparation.messagesToSummarize = [user,answer];
+    const { compaction } = await f.compact(event);
+    assert.deepEqual(f.calls[0], [header, checkpoint, wireUser(event.preparation.turnPrefixMessages[0]),
+      {type:'compaction_trigger'}]);
+    assert.equal(f.calls[1][1].encrypted_content, 'fresh');
+    assert.equal(compaction.firstKeptEntryId, 'keep');
+    assert.equal(compaction.summary, 'Portable handoff');
+    assert(!JSON.stringify(f.calls).includes(user.content));
+    assert(!JSON.stringify(f.calls).includes(next.content));
+  });
+}
+
+test('automatic inline replay rejects changed prefixes and covered output before sending', async () => {
+  for (const i of [1,2]) {
+    const branch = inlineBranch();
+    branch[i].message = i === 1 ? next : {...answer, content:[]};
+    const f = inlineMaintenance(branch);
+    assert.equal(await f.compact(automaticEvent()), undefined);
+    assert.deepEqual(f.calls, []);
+    assert.match(f.notes.at(-1), /falling back to Pi/);
+  }
+});
+
+test('reset, model mismatch and Pi boundaries stop the backward checkpoint search', async () => {
+  for (const barrier of [{type:'custom',customType:'codex-compact/checkpoint-v1',data:null},
+    {type:'custom',customType:'codex-compact/checkpoint-v1',data:{mode:'inline',model:'other'}},
+    {type:'compaction'}]) {
+    const f = inlineMaintenance([...inlineBranch(),barrier]);
+    await f.compact(automaticEvent());
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls[0].some(item => item.type === 'compaction'), false);
+  }
+});
 
 test('invalid V2, provider errors and truncated or empty handoffs defer to native Pi without cancelling retry', async () => {
   for (const failure of [{ events: [done(checkpoint)] }, { events: [done(answer), finish] },
