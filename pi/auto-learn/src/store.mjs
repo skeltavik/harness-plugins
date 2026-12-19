@@ -521,11 +521,27 @@ export class Store {
   }
   /** @param {string | string[]} [intent] */
   lookup(scope,query,intent="",withCues=true){
-    const rows=this.db.prepare("SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label FROM kv k JOIN recall_examples e ON e.scope=? WHERE k.key=? AND json_type(e.signature,'$.order')='array' AND json_extract(k.value,'$.threshold') IS NOT NULL").all(scope,"recall-order-model:"+scope);
-    if(rows.length){
+    const modelKey="recall-order-model:"+scope;
+    const model=this.db.prepare(`
+      SELECT 1 FROM kv
+      WHERE key=? AND json_extract(value,'$.threshold') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM recall_examples WHERE scope=? AND json_type(signature,'$.order')='array')
+    `).get(modelKey,scope);
+    if(model){
       const input=signature(query,this.get("recall-key",null),scope);
+      // decideRecall rejects a different complete order length before comparing terms.
+      // Keep that work in SQLite, and read the threshold with the examples so a
+      // concurrent recalibration or reset cannot pair old thresholds with new rows.
+      const rows=input?this.db.prepare(`
+        SELECT json_extract(k.value,'$.threshold') AS threshold,e.signature,e.label
+        FROM kv k JOIN recall_examples e ON e.scope=?
+        WHERE k.key=? AND json_extract(k.value,'$.threshold') IS NOT NULL
+          AND json_type(e.signature,'$.order')='array'
+          AND json_array_length(e.signature,'$.order')=?
+      `).all(scope,modelKey,input.order.length):[];
+      const support=this.fixedSupport(scope);
       const examples=rows.map(row=>({...JSON.parse(row.signature),label:row.label}));
-      const decision=decideRecall(input,examples,rows[0].threshold,this.fixedSupport(scope));
+      const decision=rows.length?decideRecall(input,examples,rows[0].threshold,support):undefined;
       if(decision==="none")return {facts:[],linked:false,abstained:true};
       if(decision!==undefined){
         const fact=this.activeFact(scope,decision);
