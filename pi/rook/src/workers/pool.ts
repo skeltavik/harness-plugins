@@ -49,7 +49,7 @@ export async function workers(
   if (pinned) {
     const patches = new Patches(scope.project, scope.dir, scope.run);
     const m = patches.stage(pinned, JSON.parse(completed[0].answer).content);
-    return 'Review with /rook diff ' + m.id;
+    return 'Review with the diff action, patchId: ' + m.id;
   }
   return JSON.stringify(completed);
 }

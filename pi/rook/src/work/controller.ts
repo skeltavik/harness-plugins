@@ -83,7 +83,14 @@ export class Controller {
     this.state = result.state;
     return result;
   }
-  async run(source: Job['source'], model: Job['model'], files: string[] = [], mode: Mode = 'solo') {
+  async run(
+    source: Job['source'],
+    model: Job['model'],
+    files: string[] = [],
+    mode: Mode = 'solo',
+    parent?: AbortSignal,
+  ) {
+    parent?.throwIfAborted();
     if (this.active) throw Error('A job is already active');
     const run = this.state,
       task = run && ready(run);
@@ -110,6 +117,7 @@ export class Controller {
       if (state.phase !== 'running') throw Error(state.reason);
       const signal = AbortSignal.any([
         controller.signal,
+        ...(parent ? [parent] : []),
         AbortSignal.timeout(Math.max(1, state.deadline - Date.now())),
       ]);
       const requestId = run.id + ':' + task.id + ':' + state.version;

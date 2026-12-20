@@ -141,15 +141,10 @@ if (process.argv[2] !== "--isolated") {
 			console.log(`Pi ${VERSION} clean-installed standalone Codex Web Search and validated its schema offline.`);
 		} else {
 			const commands = runner.getRegisteredCommands().map(({ name }) => name);
-			assert.equal(commands.filter((name) => name === "auto").length, 1, "Expected one Guardian /auto command");
-			assert.equal(commands.filter((name) => name === "footer").length, 1, "Expected one Nerd Footer /footer command");
-			assert.equal(commands.filter((name) => name === "next-prompt").length, 1, "Expected one /next-prompt command");
-			assert.equal(commands.filter((name) => name === "autolearn").length, 1, "Expected one /autolearn command");
-			assert.equal(commands.filter((name) => name === "rook").length, 1, "Expected one Rook command");
-			assert.equal(commands.includes("codex-compact"), false, "Two compaction owners");
+			assert.deepEqual(commands.filter(name => ['auto','footer','next-prompt','autolearn','rook','codex-compact'].includes(name)), [], "Rook must not publish custom commands");
 			assert.equal(manifest.pi.extensions.length, 1, "Expected one catalog entry point");
 			const learningTools = runner.getAllRegisteredTools().map(({ definition }) => definition.name);
-			for (const name of ["manage_skill", "recall_facts", "learn_from_feedback", "ask_user_question", "todo", "load_skill", "read_artifact"]) {
+			for (const name of ["manage_skill", "recall_facts", "learn_from_feedback", "ask_user_question", "todo", "rook", "load_skill", "read_artifact"]) {
 				assert.equal(learningTools.filter((tool) => tool === name).length, 1, "Expected one Rook tool: " + name);
 			}
 			for (const event of ["session_start", "agent_settled", "tool_call", "tool_result"]) {
@@ -337,34 +332,48 @@ if (process.argv[2] !== "--isolated") {
 				registry.classify = fixtureClassifier;
 				console.log("Real MCP provenance: exact request dispatched the synthetic fixture; unasked and vetoed requests did not.");
 			}
+			const health = [[{ type: "toolCall", id: "rook-health", name: "rook", arguments: { action: "health" } }], [{ type: "text", text: "Inspected." }]];
+			session.agent.streamFunction = syntheticStream(health);
+			await session.prompt("Inspect Rook health using its rook tool.");
+			const healthResult = session.agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "rook-health");
+			assert.match(healthResult?.content[0]?.text ?? "", /Rook generation 1 .*ready/, "Rook must be callable by the agent, not only registered");
+			assert.deepEqual(health, []);
 			const generations = [[{ type: "text", text: "One synthetic report" }]];
 			const previousStream = registry.streamSimple;
 			registry.streamSimple = syntheticStream(generations);
-			for (const cmd of ["goal Test installation", "add check Check installation", "run", "status"]) {
-				await runner.getCommand("rook").handler(cmd, runner.createCommandContext());
-			}
-			assert.match(notifications.at(-1)?.message, /waiting_user: Review evidence for check/, JSON.stringify(notifications.slice(-3)));
+			const control = runner.getAllRegisteredTools().find(({definition}) => definition.name === 'rook').definition;
+			const invoke = async (args,ctx=runner.createContext()) => {
+				const result=await control.execute("fixture",args,undefined,undefined,{...ctx,hasUI:true,ui:{...ctx.ui,confirm:async()=>true}});
+				return result.content[0].text;
+			};
+			await invoke({action:"goal",objective:"Test installation"});
+			await invoke({action:"add",taskId:"check",title:"Check installation"});
+			await invoke({action:"run"});
+			assert.match(await invoke({action:"status"}), /waiting_user: Review evidence for check/);
+			const auto = {handler:async (setting,ctx) => {
+				try{notifications.push({message:await invoke({action:"settings",component:"guardian",setting},ctx)});}
+				catch(error){notifications.push({message:error.message});}
+			}};
 			assert.equal(generations.length, 0);
 			registry.streamSimple = previousStream;
 			registry.getAvailable = realGetAvailable;
-			await runner.getCommand("auto").handler("stage2 session", runner.createCommandContext());
+			await auto.handler("stage2 session", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");
-			await runner.getCommand("auto").handler("stage2 auto", runner.createCommandContext());
+			await auto.handler("stage2 auto", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "auto");
-			await runner.getCommand("auto").handler("stage2 route gateway/vendor/verifier session", runner.createCommandContext());
-			await runner.getCommand("auto").handler("stage2 route auto", runner.createCommandContext());
+			await auto.handler("stage2 route gateway/vendor/verifier session", runner.createCommandContext());
+			await auto.handler("stage2 route auto", runner.createCommandContext());
 			assert.deepEqual(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, ["gateway/vendor/verifier", "session"]);
 			registry.getAvailableOfType = async () => [model, { ...model, provider: "second-fixture" }];
-			await runner.getCommand("auto").handler("model openai/offline-fixture", runner.createCommandContext());
+			await auto.handler("model openai/offline-fixture", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).classifier, "openai/offline-fixture");
-			await runner.getCommand("auto").handler("model auto", runner.createCommandContext());
-			await runner.getCommand("auto").handler("similarity embeddings", runner.createCommandContext());
+			await auto.handler("model auto", runner.createCommandContext());
+			await auto.handler("similarity embeddings", runner.createCommandContext());
 			const guardianSettings = JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8"));
 			assert.equal(guardianSettings.classifier, "openai/offline-fixture", "Ambiguous auto selection changed the configured classifier");
 			assert.equal(guardianSettings.embeddingModel, undefined);
 			assert.equal(guardianSettings.similarityBackend, "embeddings");
 			const guardianSettingsPath = join(agentDir, "auto-mode.json");
-			const auto = runner.getCommand("auto");
 			const commandCtx = runner.createCommandContext();
 			writeFileSync(guardianSettingsPath, JSON.stringify({
 				...guardianSettings, embeddingModel: "gateway/embedding-one", futureSetting: { keep: true },

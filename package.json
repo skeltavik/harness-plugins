@@ -16,6 +16,7 @@
     "@earendil-works/chord": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
+    "jiti": "2.7.0",
     "typebox": "1.4.10"
   },
   "peerDependencies": {

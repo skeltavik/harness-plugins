@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { VERSION } from '@earendil-works/pi-coding-agent';
 import { fixture } from '../fake-provider/index.mjs';
 import { fake } from '../fake-provider/durable.mjs';
-import { attach } from '../../src/pi/runtime.ts';
+import { bridge, call } from '../fixtures/control.mjs';
 
 // One continuing session, not a series of empty contexts. Never use a wall clock
 // override or count an unattended sleep as a day of exercised traffic.
@@ -51,16 +51,14 @@ transport.models.streamSimple = (model, ctx, options) => {
 const script = [],
   cleanup = [],
   seen = new Set();
-let api;
+const api = bridge(transport);
 try {
   const f = await fixture({ after: (fn) => cleanup.push(fn) }, script, {
-    extensions: [
-      (pi, dir) => {
-        api = attach(pi, dir, () => transport.models);
-      },
-    ],
+    extensions: [api.extension],
+    tools: ['rook'],
   });
-  const command = (name) => f.session.prompt('/rook ' + name);
+  const act = (action, args = {}) => call(f, { action, ...args });
+  assert.deepEqual(f.session.extensionRunner.getRegisteredCommands(), []);
   f.runtime.streamSimple = (_, ctx) => {
     assert.ok(Buffer.byteLength(ctx.messages[0].content) < 25000);
     report.summaries++;
@@ -81,19 +79,19 @@ try {
   };
   for (let i = 0; i < cycles; i++) {
     await waitUntil(i * interval);
-    await command('goal Synthetic cycle ' + i);
-    await command('add a Inspect');
-    await command('add b after:a Verify');
+    await act('goal', { objective: 'Synthetic cycle ' + i });
+    await act('add', { taskId: 'a', title: 'Inspect' });
+    await act('add', { taskId: 'b', title: 'Verify', after: ['a'] });
     const id = api.state().id;
     assert.ok(!seen.has(id));
     seen.add(id);
-    await command('run');
+    await act('run');
     assert.equal(api.state().phase, 'waiting_user');
     assert.ok(api.state().review?.result);
-    await command('pause');
-    await command('run'); // duplicate submission, even after a pause
+    await act('pause');
+    await assert.rejects(act('run'), /Accept or reject/); // duplicate submission, even after a pause
     assert.equal(transport.calls.length, 1);
-    await command('accept a synthetic first check');
+    await act('accept', { taskId: 'a', evidence: 'synthetic first check' });
     const previous = report.boundaries;
     for (let j = 0; j < 12; j++) {
       script.push('stop');
@@ -109,14 +107,15 @@ try {
     report.boundaries += f.trace.filter((x) => x === 'session_compact').length;
     f.trace.length = 0;
     assert.ok(report.boundaries > previous, 'Expected automatic Pi compaction');
-    await f.session.reload();
+    if (i % 12 === 0) await f.session.reload();
+    else await act('reload');
     assert.equal(api.state().id, id);
     assert.equal(api.state().tasks[0].evidence, 'synthetic first check');
     assert.equal(transport.calls.length, 1);
-    await command('resume');
+    await act('resume');
     assert.equal(api.state().review?.task, 'b');
-    await command('accept b synthetic second check');
-    await command('resume'); // completed task must not be sent again
+    await act('accept', { taskId: 'b', evidence: 'synthetic second check' });
+    await assert.rejects(act('resume'), /No executable task/); // completed task must not be sent again
     assert.equal(api.state().phase, 'completed');
     assert.deepEqual(transport.calls.splice(0), ['generate', 'generate']);
     assert.deepEqual(f.errors, []);

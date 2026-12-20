@@ -26,7 +26,7 @@ export function attach(
   pi: ExtensionAPI,
   profile = getAgentDir(),
   transport = source,
-  features: { questions?: boolean; aliases?: boolean } = {},
+  features: { questions?: boolean; agentControl?: boolean } = {},
 ) {
   const codex = new Codex();
   let metrics = new Diagnostics();
@@ -34,15 +34,10 @@ export function attach(
   let artifacts: Artifacts | undefined;
   let failed = false;
   let terminal: string | undefined;
-  const aliases = new Set<string>();
   const conflicts = () =>
     pi
       .getCommands()
-      .filter(
-        (x) =>
-          ['goal', 'codex-compact', 'subagent', 'context'].includes(x.name.split(':')[0]) &&
-          !aliases.has(x.name),
-      );
+      .filter((x) => ['goal', 'codex-compact', 'subagent', 'context'].includes(x.name.split(':')[0]));
   let hidden = new Set<string>();
   const current = () => {
     if (!controller) throw Error('Rook is not initialized');
@@ -109,7 +104,7 @@ export function attach(
       if (remote) return remote;
       return await compactText(e, ctx, controller?.state);
     } catch {
-      ctx.ui.notify('Rook could not produce a bounded handoff. Inspect /rook status.', 'warning');
+      ctx.ui.notify('Rook could not produce a bounded handoff. Inspect rook: status.', 'warning');
       return { cancel: true };
     }
   });
@@ -126,7 +121,7 @@ export function attach(
       if (controller?.state)
         controller.apply({
           type: 'block',
-          reason: 'Recovery blocked. Retry /compact or start a fresh session.',
+          reason: 'Recovery blocked. Retry the compact action or start a fresh session.',
         });
     } finally {
       pi.appendEntry(recoveryMarker, {});
@@ -162,7 +157,10 @@ export function attach(
     } catch {
       ctx.abort();
       blockRecovery(ctx);
-      ctx.ui.notify('Checkpoint mismatch or oversized request. Use /compact or a fresh session.', 'error');
+      ctx.ui.notify(
+        'Checkpoint mismatch or oversized request. Use the compact action or a fresh session.',
+        'error',
+      );
     }
   });
   pi.on('agent_settled', (event, ctx) => {
@@ -227,264 +225,233 @@ export function attach(
       };
     },
   });
-  const command: Parameters<ExtensionAPI['registerCommand']>[1] = {
-    description:
-      'Rook: goal, goals, open, add, run, resume, review, report, workers, inspected, propose, diff, integrate, discard, accept, reject, import, pause, stop, context, codex, status, doctor',
-    async handler(args, ctx) {
-      const c = current();
-      const [cmd = 'status', ...words] = args.trim().split(/\s+/);
-      const rest = words.join(' ');
-      try {
-        switch (cmd) {
-          case 'goals': {
-            ctx.ui.notify(
-              c.store
-                .recent()
-                .map((id) => {
-                  const r = c.store.get(id)!;
-                  return id + ' · ' + r.phase + ' · ' + r.objective.slice(0, 120);
-                })
-                .join('\n') || 'No Rook goals in this project',
-              'info',
-            );
-            return;
-          }
-          case 'open': {
-            if (c.state || !ctx.hasUI || !ctx.isIdle() || ctx.hasPendingMessages())
-              throw Error('Open from a clean idle conversation');
-            const r = c.store.get(rest);
-            if (
-              !r ||
-              !(await ctx.ui.confirm('Link existing project goal without starting work?', r.objective))
-            )
-              throw Error('Goal not found or not approved');
-            c.restore(rest);
-            pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id: rest });
-            break;
-          }
-          case 'report': {
-            const id = c.state?.review?.result;
-            if (!id) throw Error('No current report. Inspect /rook status and /rook workers.');
-            ctx.ui.notify('Untrusted worker report:\n' + c.reports.read(id, Number(rest || 0)), 'info');
-            return;
-          }
-          case 'inspected': {
-            if (
-              !ctx.hasUI ||
-              !ctx.isIdle() ||
-              !c.state ||
-              !c.store.pending(c.state.id).includes(words[0]) ||
-              !(await ctx.ui.confirm(
-                'Record manual inspection of uncertain execution? This is not a success receipt.',
-                rest,
-              ))
-            )
-              throw Error('Inspection requires a pending ID, review note and approval');
-            c.inspect(words[0], words.slice(1).join(' '));
-            break;
-          }
-          case 'workers': {
-            const rows = c.state ? c.store.workers(c.state.id) : [];
-            ctx.ui.notify(
-              rows
-                .map(
-                  (w) =>
-                    w.id +
-                    ': ' +
-                    (w.confirmed
-                      ? 'receipt recorded'
-                      : w.inspected
-                        ? 'manually inspected; no receipt'
-                        : 'in progress or interrupted'),
-                )
-                .join('\n') || 'No workers for this goal',
-              'info',
-            );
-            return;
-          }
-          case 'context':
-            ctx.ui.notify(metrics.view(ctx) + '\nCodex: ' + codex.status, 'info');
-            return;
-          case 'import': {
-            const confirm = words[0] === 'confirm';
-            const ids = confirm ? words.slice(1) : words;
-            const plan = legacyPlan(ctx.sessionManager.getBranch(), ids.length ? ids : undefined);
-            const preview = [
-              plan.objective,
-              plan.reason,
-              plan.used + ' of ' + plan.limits.tokens + ' tokens used',
-              ...plan.tasks.map(
-                (t) =>
-                  t.id +
-                  ' (' +
-                  t.importedStatus +
-                  '; requires ' +
-                  (t.after.join(',') || 'none') +
-                  '): ' +
-                  t.title,
-              ),
-            ].join('\n');
-            if (!confirm) {
-              ctx.ui.notify(preview, 'info');
-              return;
-            }
-            if (c.state || !ctx.hasUI || !(await ctx.ui.confirm('Import as paused?', preview)))
-              throw Error('Import requires a clean branch and approval');
-            c.store.save(plan);
-            c.restore(plan.id);
-            pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id: plan.id });
-            break;
-          }
-          case 'codex': {
-            if (!ctx.isIdle()) throw Error('Wait for the current turn');
-            if (rest === 'off') codex.reset();
-            else if (rest.startsWith('on ') && words.length === 2) codex.reset(words[1]);
-            else if (rest) throw Error('Use /rook codex on <non-secret-account-label> or /rook codex off');
-            ctx.ui.notify('Codex: ' + codex.status, 'info');
-            return;
-          }
-          case 'goal': {
-            const id = c.create(rest);
-            pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id });
-            break;
-          }
-          case 'add': {
-            const [id, ...title] = words;
-            const after = title[0]?.startsWith('after:') ? title.shift()!.slice(6).split(',') : [];
-            c.apply({ type: 'add', task: { id: id ?? '', title: title.join(' '), after } });
-            break;
-          }
-          case 'diff':
-          case 'integrate':
-          case 'discard': {
-            if (!c.state || !ctx.isIdle()) throw Error('Select an idle project first');
-            const patches = new Patches(c.project, c.folder, c.state.id);
-            const { m, patch } = patches.inspect(words[0]);
-            if (cmd === 'diff') {
-              ctx.ui.notify(patch + '\nDigest: ' + m.hash, 'info');
-              return;
-            }
-            if (
-              cmd === 'integrate' &&
-              (!ctx.hasUI ||
-                words[1] !== m.hash ||
-                !(await ctx.ui.confirm('Apply reviewed changes to ' + m.file + '?', patch)))
-            )
-              throw Error('Integration not approved');
-            c.withWorkspace(() => patches.finish(m.id, cmd === 'discard' ? 'discard' : words[1]));
-            break;
-          }
-          case 'review':
-          case 'propose':
-          case 'run':
-          case 'resume': {
-            if (failed || !ctx.model || !ctx.isIdle() || ctx.hasPendingMessages())
-              throw Error('Wait for a healthy idle session and select a model');
-            if (conflicts().length) throw Error('Disable competing extensions first. See /rook doctor.');
-            const result = await c.run(
-              transport(ctx),
-              ctx.model,
-              words,
-              cmd === 'review' || cmd === 'propose' ? cmd : 'solo',
-            );
-            ctx.ui.notify(
-              'Untrusted worker report:\n' +
-                result.slice(0, 2000) +
-                '\nUse /rook report [offset] to inspect.',
-              'info',
-            );
-            break;
-          }
-          case 'accept':
-          case 'reject':
-            c.apply({
-              type: 'verify',
-              id: words[0],
-              passed: cmd === 'accept',
-              evidence: words.slice(1).join(' '),
-            });
-            break;
-          case 'pause':
-          case 'stop':
-            c.apply({ type: cmd, reason: 'Operator ' + cmd });
-            break;
-          case 'doctor': {
-            const found = conflicts();
-            ctx.ui.notify(
-              'Rook · ' +
-                (found.length
-                  ? 'Disable conflicting extensions and reload: ' + found.map((c) => c.name).join(', ')
-                  : 'No known competing commands') +
-                (failed ? ' · Recovery blocked. Retry /compact or start a fresh session.' : ''),
-              'info',
-            );
-            return;
-          }
-          case '':
-          case 'status':
-            break;
-          default:
-            throw Error(
-              'Use /rook goal|goals|open|add|run|resume|review|report|workers|inspected|propose|diff|integrate|discard|accept|reject|import|pause|stop|context|codex|status|doctor',
-            );
+  async function handle(args: string, ctx: ExtensionContext) {
+    const c = current();
+    const [cmd = 'status', ...words] = args.trim().split(/\s+/);
+    const rest = words.join(' ');
+    try {
+      switch (cmd) {
+        case 'goals': {
+          ctx.ui.notify(
+            c.store
+              .recent()
+              .map((id) => {
+                const r = c.store.get(id)!;
+                return id + ' · ' + r.phase + ' · ' + r.objective.slice(0, 120);
+              })
+              .join('\n') || 'No Rook goals in this project',
+            'info',
+          );
+          return;
         }
-        const r = c.state;
-        ctx.ui.notify(
-          r
-            ? [
-                r.phase + ': ' + r.reason,
-                r.objective,
-                'Goal ID: ' + r.id,
-                ...(r.review
-                  ? [
-                      'Review ' +
-                        r.review.task +
-                        (r.review.result ? ': /rook report' : ': interrupted, inspect before retry'),
-                    ]
-                  : []),
-                ...c.store.pending(r.id).map((id) => 'Unconfirmed: ' + id),
-                ...r.tasks.map(
-                  (t) =>
-                    (t.evidence ? '✓ ' : '· ') +
-                    t.id +
-                    ' ' +
-                    t.title +
-                    (t.importedStatus ? ' (imported ' + t.importedStatus + ')' : ''),
-                ),
-              ].join('\n')
-            : 'No Rook goal',
-          'info',
-        );
-      } catch (error) {
-        ctx.ui.notify(error instanceof Error ? error.message : 'Rook command failed', 'error');
-      } finally {
-        render(ctx);
+        case 'open': {
+          if (c.state || !ctx.hasUI || (!features.agentControl && !ctx.isIdle()) || ctx.hasPendingMessages())
+            throw Error('Open from a clean idle conversation');
+          const r = c.store.get(rest);
+          if (!r || !(await ctx.ui.confirm('Link existing project goal without starting work?', r.objective)))
+            throw Error('Goal not found or not approved');
+          c.restore(rest);
+          pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id: rest });
+          break;
+        }
+        case 'report': {
+          const id = c.state?.review?.result;
+          if (!id) throw Error('No current report. Inspect rook: status and rook: workers.');
+          ctx.ui.notify('Untrusted worker report:\n' + c.reports.read(id, Number(rest || 0)), 'info');
+          return;
+        }
+        case 'inspected': {
+          if (
+            !ctx.hasUI ||
+            (!features.agentControl && !ctx.isIdle()) ||
+            !c.state ||
+            !c.store.pending(c.state.id).includes(words[0]) ||
+            !(await ctx.ui.confirm(
+              'Record manual inspection of uncertain execution? This is not a success receipt.',
+              rest,
+            ))
+          )
+            throw Error('Inspection requires a pending ID, review note and approval');
+          c.inspect(words[0], words.slice(1).join(' '));
+          break;
+        }
+        case 'workers': {
+          const rows = c.state ? c.store.workers(c.state.id) : [];
+          ctx.ui.notify(
+            rows
+              .map(
+                (w) =>
+                  w.id +
+                  ': ' +
+                  (w.confirmed
+                    ? 'receipt recorded'
+                    : w.inspected
+                      ? 'manually inspected; no receipt'
+                      : 'in progress or interrupted'),
+              )
+              .join('\n') || 'No workers for this goal',
+            'info',
+          );
+          return;
+        }
+        case 'context':
+          ctx.ui.notify(metrics.view(ctx) + '\nCodex: ' + codex.status, 'info');
+          return;
+        case 'import': {
+          const confirm = words[0] === 'confirm';
+          const ids = confirm ? words.slice(1) : words;
+          const plan = legacyPlan(ctx.sessionManager.getBranch(), ids.length ? ids : undefined);
+          const preview = [
+            plan.objective,
+            plan.reason,
+            plan.used + ' of ' + plan.limits.tokens + ' tokens used',
+            ...plan.tasks.map(
+              (t) =>
+                t.id +
+                ' (' +
+                t.importedStatus +
+                '; requires ' +
+                (t.after.join(',') || 'none') +
+                '): ' +
+                t.title,
+            ),
+          ].join('\n');
+          if (!confirm) {
+            ctx.ui.notify(preview, 'info');
+            return;
+          }
+          if (c.state || !ctx.hasUI || !(await ctx.ui.confirm('Import as paused?', preview)))
+            throw Error('Import requires a clean branch and approval');
+          c.store.save(plan);
+          c.restore(plan.id);
+          pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id: plan.id });
+          break;
+        }
+        case 'codex': {
+          if (!features.agentControl && !ctx.isIdle()) throw Error('Wait for the current turn');
+          if (rest === 'off') codex.reset();
+          else if (rest.startsWith('on ') && words.length === 2) codex.reset(words[1]);
+          else if (rest) throw Error('Use rook: codex on <non-secret-account-label> or rook: codex off');
+          ctx.ui.notify('Codex: ' + codex.status, 'info');
+          return;
+        }
+        case 'goal': {
+          const id = c.create(rest);
+          pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id });
+          break;
+        }
+        case 'add': {
+          const [id, ...title] = words;
+          const after = title[0]?.startsWith('after:') ? title.shift()!.slice(6).split(',') : [];
+          c.apply({ type: 'add', task: { id: id ?? '', title: title.join(' '), after } });
+          break;
+        }
+        case 'diff':
+        case 'integrate':
+        case 'discard': {
+          if (!c.state || (!features.agentControl && !ctx.isIdle()))
+            throw Error('Select an idle project first');
+          const patches = new Patches(c.project, c.folder, c.state.id);
+          const { m, patch } = patches.inspect(words[0]);
+          if (cmd === 'diff') {
+            ctx.ui.notify(patch + '\nDigest: ' + m.hash, 'info');
+            return;
+          }
+          if (
+            cmd === 'integrate' &&
+            (!ctx.hasUI ||
+              words[1] !== m.hash ||
+              !(await ctx.ui.confirm('Apply reviewed changes to ' + m.file + '?', patch)))
+          )
+            throw Error('Integration not approved');
+          c.withWorkspace(() => patches.finish(m.id, cmd === 'discard' ? 'discard' : words[1]));
+          break;
+        }
+        case 'review':
+        case 'propose':
+        case 'run':
+        case 'resume': {
+          if (failed || !ctx.model || (!features.agentControl && !ctx.isIdle()) || ctx.hasPendingMessages())
+            throw Error('Wait for a healthy idle session and select a model');
+          if (conflicts().length) throw Error('Disable competing extensions first. See rook: doctor.');
+          const result = await c.run(
+            transport(ctx),
+            ctx.model,
+            words,
+            cmd === 'review' || cmd === 'propose' ? cmd : 'solo',
+            ctx.signal,
+          );
+          ctx.ui.notify(
+            'Untrusted worker report:\n' + result.slice(0, 2000) + '\nUse rook: report [offset] to inspect.',
+            'info',
+          );
+          break;
+        }
+        case 'accept':
+        case 'reject':
+          c.apply({
+            type: 'verify',
+            id: words[0],
+            passed: cmd === 'accept',
+            evidence: words.slice(1).join(' '),
+          });
+          break;
+        case 'pause':
+        case 'stop':
+          c.apply({ type: cmd, reason: 'Operator ' + cmd });
+          break;
+        case 'doctor': {
+          const found = conflicts();
+          ctx.ui.notify(
+            'Rook · ' +
+              (found.length
+                ? 'Disable conflicting extensions and reload: ' + found.map((c) => c.name).join(', ')
+                : 'No known competing commands') +
+              (failed ? ' · Recovery blocked. Retry the compact action or start a fresh session.' : ''),
+            'info',
+          );
+          return;
+        }
+        case '':
+        case 'status':
+          break;
+        default:
+          throw Error(
+            'Use rook: goal|goals|open|add|run|resume|review|report|workers|inspected|propose|diff|integrate|discard|accept|reject|import|pause|stop|context|codex|status|doctor',
+          );
       }
-    },
-  };
-  pi.registerCommand('rook', command);
-  if (features.aliases)
-    pi.on('session_start', () => {
-      const occupied = new Set(pi.getCommands().map((x) => x.name.split(':')[0]));
-      for (const [name, target] of [
-        ['goal', 'goal'],
-        ['context', 'context'],
-        ['codex-compact', 'codex'],
-      ]) {
-        if (occupied.has(name)) continue;
-        aliases.add(name);
-        pi.registerCommand(name, {
-          description: 'Alias for /rook ' + target,
-          handler: async (args, ctx) => {
-            const value = args.trim();
-            const open = name === 'goal' && !value ? 'status' : target;
-            await command.handler(
-              open + ' ' + (name === 'codex-compact' && value === 'status' ? '' : value),
-              ctx,
-            );
-          },
-        });
-      }
-    });
-  return { state: () => controller?.state, blocked: () => failed };
+      const r = c.state;
+      ctx.ui.notify(
+        r
+          ? [
+              r.phase + ': ' + r.reason,
+              r.objective,
+              'Goal ID: ' + r.id,
+              ...(r.review
+                ? [
+                    'Review ' +
+                      r.review.task +
+                      (r.review.result ? ': rook: report' : ': interrupted, inspect before retry'),
+                  ]
+                : []),
+              ...c.store.pending(r.id).map((id) => 'Unconfirmed: ' + id),
+              ...r.tasks.map(
+                (t) =>
+                  (t.evidence ? '✓ ' : '· ') +
+                  t.id +
+                  ' ' +
+                  t.title +
+                  (t.importedStatus ? ' (imported ' + t.importedStatus + ')' : ''),
+              ),
+            ].join('\n')
+          : 'No Rook goal',
+        'info',
+      );
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : 'Rook command failed', 'error');
+    } finally {
+      render(ctx);
+    }
+  }
+  return { handle, state: () => controller?.state, blocked: () => failed };
 }

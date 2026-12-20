@@ -18,13 +18,13 @@ test('Rook commands run an isolated Durable task, require review and restore on 
     ],
   });
   for (const cmd of ['goal two steps', 'add a First', 'add b after:a Second', 'run']) {
-    await f.session.prompt('/rook ' + cmd);
+    await api.handle(cmd, f.session.extensionRunner.createContext());
   }
   assert.deepEqual(f.errors, []);
   assert.equal(api.state()?.phase, 'waiting_user');
   assert.equal(f.requests.length, 0);
   assert.deepEqual(transport.calls, ['generate']);
-  await f.session.prompt('/rook accept a reviewed');
+  await api.handle('accept a reviewed', f.session.extensionRunner.createContext());
   f.runtime.streamSimple = () => ({
     result: async () => ({ content: [{ type: 'text', text: 'Task A accepted' }], stopReason: 'stop' }),
   });
@@ -38,8 +38,8 @@ test('Rook commands run an isolated Durable task, require review and restore on 
   await f.session.reload();
   assert.equal(api.state()?.tasks[0].evidence, 'reviewed');
   assert.deepEqual(transport.calls, ['generate']);
-  await f.session.prompt('/rook resume');
-  await f.session.prompt('/rook accept b reviewed');
+  await api.handle('resume', f.session.extensionRunner.createContext());
+  await api.handle('accept b reviewed', f.session.extensionRunner.createContext());
   assert.equal(api.state()?.phase, 'completed');
 });
 test('untrusted worker output remains operator data, even when it asks for more authority', async (t) => {
@@ -53,7 +53,7 @@ test('untrusted worker output remains operator data, even when it asks for more 
     ],
   });
   for (const cmd of ['goal safety', 'add check review', 'review', 'report', 'pause', 'resume'])
-    await f.session.prompt('/rook ' + cmd);
+    await api.handle(cmd, f.session.extensionRunner.createContext());
   assert.equal(transport.calls.length, 2);
   assert.equal(api.state().phase, 'paused');
   assert.equal(f.requests.length, 0);
@@ -72,7 +72,7 @@ test('failed compaction stops the December incident, even with an active project
   });
   // No transport on the model registry; never call an actual provider.
   f.runtime.streamSimple = () => ({ result: async () => ({ content: [], stopReason: 'error' }) });
-  await f.session.prompt('/rook goal incident test');
+  await api.handle('goal incident test', f.session.extensionRunner.createContext());
   await f.session.prompt('A'.repeat(200));
   await f.session.prompt('next');
   assert.deepEqual(f.errors, []);
@@ -81,7 +81,7 @@ test('failed compaction stops the December incident, even with an active project
   await f.session.reload();
   assert.ok(api.blocked());
   assert.equal(api.state().phase, 'blocked');
-  await f.session.prompt('/rook resume');
+  await api.handle('resume', f.session.extensionRunner.createContext());
   await f.session.prompt('must not dispatch');
   assert.equal(f.manager.getEntries().filter((e) => e.customType === 'rook/recovery-blocked-v1').length, 1);
   assert.deepEqual(f.errors, []);

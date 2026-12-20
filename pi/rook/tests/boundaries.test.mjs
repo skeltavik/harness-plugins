@@ -22,14 +22,13 @@ test('explicit cross-conversation link requires approval and preserves evidence 
     ],
   });
   for (const cmd of ['goal existing', 'add a inspect', 'add b after:a verify', 'accept a checked'])
-    await f.session.prompt('/rook ' + cmd);
+    await api.handle(cmd, f.session.extensionRunner.createContext());
   const id = api.state().id;
   await f.session.extensionRunner.emit({ type: 'session_tree' });
   assert.equal(api.state(), undefined);
   const runner = f.session.extensionRunner;
   const ctx = runner.createCommandContext();
-  const open = (confirm) =>
-    runner.getCommand('rook').handler('open ' + id, { ...ctx, hasUI: true, ui: { ...ctx.ui, confirm } });
+  const open = (confirm) => api.handle('open ' + id, { ...ctx, hasUI: true, ui: { ...ctx.ui, confirm } });
   await open(async () => false);
   assert.equal(api.state(), undefined);
   await open(async () => true);
@@ -49,10 +48,10 @@ test('tree navigation severs the previous run marker across reload, with zero su
       },
     ],
   });
-  await f.session.prompt('/rook goal parent');
+  await api.handle('goal parent', f.session.extensionRunner.createContext());
   await f.session.prompt('first');
   const target = f.manager.getBranch().at(-1).id;
-  await f.session.prompt('/rook add a private');
+  await api.handle('add a private', f.session.extensionRunner.createContext());
   await f.session.prompt('second');
   await f.session.navigateTree(target, { summarize: false });
   assert.equal(api.state(), undefined);
@@ -66,15 +65,16 @@ test(
   { timeout: 5000 },
   async (t) => {
     const transport = fake();
+    let api;
     const f = await fixture(t, ['length', 'stop', 'stop'], {
       extensions: [
         (pi, dir) => {
-          attach(pi, dir, () => transport.models);
+          api = attach(pi, dir, () => transport.models);
         },
       ],
     });
-    await f.session.prompt('/rook goal test');
-    await f.session.prompt('/rook add t task');
+    await api.handle('goal test', f.session.extensionRunner.createContext());
+    await api.handle('add t task', f.session.extensionRunner.createContext());
     let queued = false;
     f.runtime.streamSimple = () => ({
       result: async () => {
@@ -129,17 +129,19 @@ test('Rook persists a bounded image preview, not the original tool output, throu
 });
 test('known duplicate owner prevents dispatch without invoking the competing command', async (t) => {
   const transport = fake();
+  let api;
   const f = await fixture(t, [], {
     extensions: [
       (pi) => {
         pi.registerCommand('goal', { description: 'conflict fixture', handler: async () => assert.fail() });
       },
       (pi, dir) => {
-        attach(pi, dir, () => transport.models);
+        api = attach(pi, dir, () => transport.models);
       },
     ],
   });
-  for (const cmd of ['goal fixture', 'add t task', 'doctor', 'run']) await f.session.prompt('/rook ' + cmd);
+  for (const cmd of ['goal fixture', 'add t task', 'doctor', 'run'])
+    await api.handle(cmd, f.session.extensionRunner.createContext());
   assert.deepEqual(transport.calls, []);
   assert.deepEqual(f.errors, []);
 });

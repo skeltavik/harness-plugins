@@ -131,7 +131,7 @@ test('direct Bad Request is terminal and does not create a goal prompt or dispat
       },
     ],
   });
-  await f.session.prompt('/rook goal direct failure');
+  await api.handle('goal direct failure', f.session.extensionRunner.createContext());
   await f.session.prompt('bad');
   await f.session.reload();
   assert.equal(f.requests.length, 1);

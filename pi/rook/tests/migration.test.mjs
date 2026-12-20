@@ -63,31 +63,6 @@ test('rotating diagnostics allow only event names, not prompts or arbitrary stri
   );
   for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ['event', 'time', 'version']);
 });
-test('opt-in aliases route to the same controller without taking an existing command', async (t) => {
-  const transport = [];
-  let api;
-  const f = await fixture(t, [], {
-    extensions: [
-      (pi) => {
-        pi.registerCommand('context', {
-          handler: async () => {
-            transport.push('existing');
-          },
-        });
-      },
-      (pi, dir) => {
-        api = attach(pi, dir, undefined, { aliases: true });
-      },
-    ],
-  });
-  await f.session.prompt('/goal alias goal');
-  assert.equal(api.state()?.objective, 'alias goal');
-  await f.session.prompt('/context');
-  await f.session.prompt('/codex-compact status');
-  assert.deepEqual(transport, ['existing']);
-  assert.equal(f.requests.length, 0);
-  assert.deepEqual(f.errors, []);
-});
 test('approved selection imports only prerequisites with no worker or goal prompt', async (t) => {
   let api;
   const f = await fixture(t, [], {
@@ -108,17 +83,15 @@ test('approved selection imports only prerequisites with no worker or goal promp
   const ctx = runner.createCommandContext();
   const notices = [];
   const apply = (args) =>
-    runner
-      .getCommand('rook')
-      .handler(args, {
-        ...ctx,
-        hasUI: true,
-        ui: {
-          ...ctx.ui,
-          notify: (s) => notices.push(s),
-          confirm: async (_, s) => s.includes('included') && !s.includes('unselected'),
-        },
-      });
+    api.handle(args, {
+      ...ctx,
+      hasUI: true,
+      ui: {
+        ...ctx.ui,
+        notify: (s) => notices.push(s),
+        confirm: async (_, s) => s.includes('included') && !s.includes('unselected'),
+      },
+    });
   await apply('import 1');
   assert.equal(api.state(), undefined);
   assert.match(notices[0], /completed/);
@@ -181,7 +154,7 @@ test('single-entry profile and separate legacy rollback profile load with no mod
   };
   const full = probe('full', { search: true });
   assert.equal(full.entries, 1);
-  assert.deepEqual(full.commands.sort(), ['auto', 'autolearn', 'footer', 'next-prompt', 'rook']);
+  assert.deepEqual(full.commands, []);
   assert.deepEqual(full.tools.sort(), [
     'ask_user_question',
     'learn_from_feedback',
@@ -189,6 +162,7 @@ test('single-entry profile and separate legacy rollback profile load with no mod
     'manage_skill',
     'read_artifact',
     'recall_facts',
+    'rook',
     'todo',
     'web_search',
   ]);
@@ -199,8 +173,8 @@ test('single-entry profile and separate legacy rollback profile load with no mod
     dynamicContext: false,
     questions: false,
   });
-  assert.deepEqual(small.tools.sort(), ['read_artifact', 'todo']);
-  assert.deepEqual(small.commands.sort(), ['auto', 'rook']);
+  assert.deepEqual(small.tools.sort(), ['read_artifact', 'rook', 'todo']);
+  assert.deepEqual(small.commands, []);
   const old = probe('rollback');
   assert.equal(old.entries, 5);
   assert.ok(old.commands.includes('codex-compact'));
