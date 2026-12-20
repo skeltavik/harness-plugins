@@ -64,7 +64,11 @@ const command = async (input, approve = true) => {
     const result = await tool.execute('fixture', args, undefined, undefined, {
       ...ctx,
       hasUI: true,
-      ui: { ...ctx.ui, theme: { fg: (_, x) => x }, confirm: async () => approve },
+      ui: {
+        ...ctx.ui,
+        theme: { fg: (_, x) => x },
+        confirm: typeof approve === 'function' ? approve : async () => approve,
+      },
     });
     return result.content[0].text;
   } catch (e) {
@@ -136,7 +140,8 @@ try {
   assert.match(await command('add a duplicate'), /Invalid task/);
   writeFileSync(settings, 'invalid');
   assert.match(await command('reload'), /rejected/);
-  assert.match(await command('rollback'), /generation 5 active/);
+  // No configuration change: a headless control agent can still recover.
+  assert.match(await command('rollback', false), /generation 5 active/);
   assert.match(await command('add a duplicate'), /new kernel active/);
   writeFileSync(settings, config);
   const runtime = join(src, 'pi/runtime.ts');
@@ -173,6 +178,10 @@ try {
   assert.equal(readFileSync(settings, 'utf8'), config);
   assert.equal(active('web_search'), false);
   await assert.rejects(stale.execute('old', { query: 'fixture' }), /Stale/);
+  assert.match(await command('rollback', false), /approval/);
+  assert.match(await command('health'), /generation 9 .*ready/);
+  assert.equal(JSON.parse(await command('modules')).search, false);
+  assert.equal(active('web_search'), false);
   assert.deepEqual(runner.getRegisteredCommands(), []);
   assert.equal(f.requests.length, 2);
   // Exercise the real component adapters, not just registration counts.
@@ -203,7 +212,11 @@ try {
       assert.match(await command('settings memory', false), /pending=0/);
     }
     assert.match(await command('modules ' + name + ' off'), /generation \d+ active/);
-    if (name === 'memory') assert.equal(active('recall_facts'), false);
+    if (name === 'memory') {
+      assert.match(await command('rollback', false), /approval/);
+      assert.equal(JSON.parse(await command('modules')).memory, false);
+      assert.equal(active('recall_facts'), false);
+    }
     assert.match(await command('settings ' + name), /unavailable/);
     assert.match(await command('status'), /✓ a/);
   }
@@ -233,6 +246,26 @@ try {
   }
   assert.equal(f.manager.getSessionId(), sessionId);
   assert.equal(runner, session.extensionRunner);
+  let prompt;
+  assert.match(
+    await command('rollback', async (_, message) => {
+      prompt = message;
+      return true;
+    }),
+    /generation \d+ active/,
+  );
+  assert.match(prompt, /diagnostics=true/);
+  assert.equal(JSON.parse(await command('modules')).diagnostics, true);
+  // A second agent's approved change supersedes an outstanding consent dialog.
+  assert.match(
+    await command('rollback', async () => {
+      assert.match(await command('modules search on'), /generation \d+ active/);
+      return true;
+    }),
+    /Session changed/,
+  );
+  assert.equal(JSON.parse(await command('modules')).search, true);
+  assert.match(await command('status'), /✓ a/);
   assert.equal(f.requests.length, 2);
   assert.equal(readFileSync(settings, 'utf8'), config);
   assert.deepEqual(runner.getRegisteredCommands(), []);

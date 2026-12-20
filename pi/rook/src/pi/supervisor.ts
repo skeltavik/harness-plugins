@@ -25,7 +25,7 @@ type Generation = {
 // A candidate cannot replace a live hook before all registrations have been checked.
 export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) {
   let current: Generation | undefined;
-  let previous: Factory | undefined;
+  let previous: { factory: Factory; modules: Record<string, unknown> } | undefined;
   let busy = false,
     fault = false,
     running = 0,
@@ -52,12 +52,7 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
       reply({ ok: false, error: 'Unsupported recovery action' });
       return;
     }
-    const ctx = host;
-    void (async () => {
-      if (action === 'compact') await approve(ctx, 'Request one bounded Pi compaction?');
-      if (ctx !== host) throw Error('Stale host');
-      return dispatch({ action }, ctx);
-    })()
+    void dispatch({ action }, host, undefined, 'bus')
       .then(
         (value) => reply({ ok: true, value }),
         () => reply({ ok: false, error: 'Recovery refused' }),
@@ -143,7 +138,12 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
       throw Error('Incomplete Rook generation');
     return g;
   }
-  async function dispatch(a: Request, ctx: ExtensionContext, signal?: AbortSignal) {
+  async function dispatch(
+    a: Request,
+    ctx: ExtensionContext,
+    signal?: AbortSignal,
+    source: 'tool' | 'bus' = 'tool',
+  ) {
     signal?.throwIfAborted();
     if (a.action === 'health')
       return (
@@ -164,16 +164,38 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
       a.action === 'compact' ||
       a.action === 'modules'
     ) {
+      const origin = host,
+        generation = revision;
       let prepared: Factory | undefined;
       if (a.action === 'modules') {
         if (!a.feature || a.enabled === undefined || !current?.runtime?.reconfigure || unavailable())
           throw Error('Choose a supported feature and enabled value');
         prepared = current.runtime.reconfigure(a.feature, a.enabled);
       }
-      if (busy || running || pending || ctx.hasPendingMessages())
+      // Only a model tool call belongs to the turn that will settle. In
+      // particular, manual compaction has no matching agent_settled event.
+      if (busy || running || pending || ctx.hasPendingMessages() || (source === 'bus' && !ctx.isIdle()))
         throw Error('Rook busy or user input pending');
-      if (a.action === 'rollback' && !previous) throw Error('No previous generation');
-      if (a.action === 'compact' && unavailable()) throw Error(advice);
+      if (a.action === 'rollback') {
+        if (!previous) throw Error('No previous generation');
+        // A disabled module may reinstall hooks even if its tools stay hidden.
+        // Leave headless rollback available only for identical module settings.
+        const from = current?.runtime?.modules ?? {};
+        const to = previous.modules;
+        const changes = Array.from(new Set([...Object.keys(from), ...Object.keys(to)]))
+          .filter((name) => from[name] !== to[name])
+          .map((name) => name + '=' + String(to[name] ?? 'default'));
+        if (changes.length)
+          await approve(
+            ctx,
+            'Roll back Rook and restore these module settings: ' + changes.join(', ') + '?',
+            signal,
+          );
+      }
+      if (a.action === 'compact') {
+        if (unavailable()) throw Error(advice);
+        if (source === 'bus') await approve(ctx, 'Request one bounded Pi compaction?', signal);
+      }
       if (prepared)
         await approve(
           ctx,
@@ -186,8 +208,18 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
           'Load trusted installed Rook code and settings. This runs local code; no Pi reload or job retry.',
           signal,
         );
-      if (busy || running || pending || !host || ctx.hasPendingMessages()) throw Error('Session changed');
+      if (
+        busy ||
+        running ||
+        pending ||
+        !host ||
+        host !== origin ||
+        revision !== generation ||
+        ctx.hasPendingMessages()
+      )
+        throw Error('Session changed');
       if (ctx.isIdle()) return await applyChange(a.action, ctx, prepared);
+      if (source === 'bus') throw Error('Session not idle');
       candidate = prepared;
       pending = a.action;
       return 'Queued ' + a.action + ' at settlement. Verify with rook health.';
@@ -302,7 +334,7 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
     busy = true;
     try {
       if (action === 'modules' && !prepared) throw Error('Missing configuration');
-      const next = stage(prepared ?? (rollback ? previous! : await load()));
+      const next = stage(prepared ?? (rollback ? previous!.factory : await load()));
       if (!host || running || !ctx.isIdle() || ctx.hasPendingMessages()) throw Error('Session changed');
       if (old) await stop(old, ctx, 'reload');
       try {
@@ -331,7 +363,7 @@ export async function supervise(pi: ExtensionAPI, load: () => Promise<Factory>) 
         }
         throw Error('Activation failed');
       }
-      previous = old?.factory;
+      previous = old ? { factory: old.factory, modules: { ...old.runtime?.modules } } : undefined;
       fault = false;
       revision++;
       outcome = action + ' applied';

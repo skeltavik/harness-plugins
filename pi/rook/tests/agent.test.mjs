@@ -105,6 +105,53 @@ test(
     assert.equal(f.requests.length, 0);
   },
 );
+test(
+  'a busy recovery bus cannot leave a rollback waiting for an unrelated future turn',
+  { timeout: 5000 },
+  async (t) => {
+    const api = bridge(fake());
+    let bus;
+    const f = await fixture(t, ['stop', 'stop'], {
+      tools: ['rook'],
+      extensions: [
+        api.extension,
+        (pi) => {
+          bus = pi.events;
+        },
+      ],
+    });
+    const send = (action) => new Promise((reply) => bus.emit('rook:control', { action, reply }));
+    await call(f, { action: 'reload' });
+    await f.session.prompt('A'.repeat(4096));
+    const entered = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    f.runtime.streamSimple = () => ({
+      result: async () => {
+        entered.resolve();
+        await release.promise;
+        return { stopReason: 'stop', content: [{ type: 'text', text: 'handoff' }] };
+      },
+    });
+    const compact = f.session.compact();
+    await entered.promise;
+    let response;
+    try {
+      assert.equal(f.session.isCompacting, true);
+      response = await send('rollback');
+    } finally {
+      release.resolve();
+      await compact;
+    }
+    assert.equal(response.ok, false);
+    assert.doesNotMatch((await send('health')).value, /pending/);
+    await f.session.prompt('unrelated');
+    assert.match((await send('health')).value, /generation 2 .*ready/);
+    assert.equal(f.requests.length, 2);
+    assert.equal((await send('rollback')).ok, true);
+    assert.match((await send('health')).value, /generation 3 .*ready/);
+    assert.deepEqual(f.errors, []);
+  },
+);
 test('agent cannot approve its own work or grant files; controls never widen permissions', async (t) => {
   const transport = fake(),
     api = bridge(transport),
