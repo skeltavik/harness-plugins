@@ -47,7 +47,6 @@ jobs:
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Testing upstream Pi %s\n' "$version"
-          npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
           dirs="$(node pi/compat/plugin-dirs.mjs)"
           for dir in $dirs; do
             bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
@@ -60,18 +59,16 @@ jobs:
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" typecheck
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" test
           done
-      - name: Deterministic synthetic replay (offline)
-        run: sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd pi/pi-guardian eval
       - name: Clean-install catalog and standalone search in the latest Pi host (offline)
         shell: bash
         run: |
           for mode in --catalog --web-search; do
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" \
-              pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION" "$mode"
+              pi/codex-compact/tests/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION" "$mode"
           done
 
-  guardian-macos:
-    name: Guardian dispatch / macOS / latest
+  catalog-macos:
+    name: Pi catalog / macOS / latest
     runs-on: macos-latest
     if: github.event_name != 'schedule'
     timeout-minutes: 10
@@ -93,7 +90,6 @@ jobs:
             'https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest'
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
-          bun install --cwd pi/pi-guardian --registry https://registry.npmjs.org --ignore-scripts
-      - name: Exercise the built-in Bash dispatch with a synthetic provider
-        run: node pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"
+          bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
+      - name: Check catalog in a disposable Pi profile
+        run: node pi/codex-compact/tests/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"

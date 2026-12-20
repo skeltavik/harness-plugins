@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Capture, items, object, replay, type Item, type Saved } from './protocol.ts';
-import { automatic, CHECKPOINT, replayBoundary, requestV2 } from './automatic.ts';
+import { Capture, fingerprint, items, object, replay, type Item, type Saved } from './protocol.ts';
+import { automatic, CHECKPOINT, MAX_INPUT, nativeFits, pin, replayBoundary, requestV2 } from './automatic.ts';
 
 const SETTINGS = 'codex-compact/settings-v1';
 const WINDOW_FRACTION = 0.9;
@@ -21,6 +21,7 @@ function state(ctx: ExtensionContext) {
   const branch = ctx.sessionManager.getBranch();
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
+    if (e.type === 'model_change') gotCheckpoint = true;
     if (!gotCheckpoint && e.type === 'compaction') {
       gotCheckpoint = true;
       const cp = e.fromHook && object(e.details) && e.details[CHECKPOINT];
@@ -108,16 +109,22 @@ export default function codexCompact(pi: ExtensionAPI) {
     if (event.reason === 'manual' || event.signal.aborted || paused || !eligible(ctx)) return;
     const { settings, boundary } = state(ctx);
     if (!settings.enabled) return;
+    const valid = pin(ctx);
     try {
-      const compaction = await automatic(event, ctx, boundary, hiddenTools);
+      const compaction = await automatic(event, ctx, boundary, hiddenTools, valid);
       if (compaction) {
         last = 'Automatic V2 handoff prepared';
         return { compaction };
       }
     } catch {
-      // A provider error must not suppress Pi's own recovery path.
+      // Pi can still recover if the original route and input are safe.
     }
     if (!event.signal.aborted) {
+      if (!valid() || !nativeFits(event, ctx)) {
+        last = 'Unsafe compaction fallback blocked. Check the model and start a fresh session with a short handoff.';
+        ctx.ui.notify(last, 'warning');
+        return { cancel: true };
+      }
       last = 'Automatic V2 unavailable; falling back to Pi';
       ctx.ui.notify(last, 'warning');
     }
@@ -131,22 +138,33 @@ export default function codexCompact(pi: ExtensionAPI) {
     const { saved, boundary, threshold, settings } = state(ctx);
     if (!settings.enabled || threshold === undefined) return;
     const input = payload.input;
-    const projected = saved ? replay(saved, input) : boundary && replayBoundary(boundary, input);
+    let projected: Item[] | undefined;
+    try {
+      projected = saved ? replay(saved, input) : boundary && replayBoundary(boundary, input);
+      fingerprint(projected ?? input, MAX_INPUT);
+    } catch {
+      ctx.abort();
+      last = 'Oversized Codex context blocked. Compact or start a fresh session.';
+      ctx.ui.notify(last, 'warning');
+      return;
+    }
     let wire = projected ?? input;
     const current: Pending = { model: ctx.model!.id, input, capture: new Capture() };
     last = projected ? `Checkpoint reused (${input.length} → ${wire.length} items)` :
       saved || boundary ? 'Prefix changed; using full Pi context' : 'Using full Pi context';
     if (nextV2) {
       nextV2 = false;
+      const valid = pin(ctx);
       // Do not swallow the new question or split a tool exchange.
       if (wire.at(-1)?.role === 'user' && wire.slice(0, -1).some(i => i.role === 'assistant' || i.type === 'function_call_output')) {
         try {
           const timeout = AbortSignal.timeout(120_000);
           const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-          const remote = await requestV2(ctx, [], signal, () => ({ ...payload, input: wire.slice(0, -1) }));
+          const remote = await requestV2(ctx, [], signal, () => ({ ...payload, input: wire.slice(0, -1) }), valid);
           const cp = remote?.capture.save(current.model, input.slice(0, -1), 'v2');
           const compact = cp && replay(cp, input);
           if (compact) {
+            fingerprint(compact, MAX_INPUT);
             wire = compact;
             current.v2 = cp;
             last = 'Remote V2 applied';
@@ -155,6 +173,7 @@ export default function codexCompact(pi: ExtensionAPI) {
           if (!ctx.signal?.aborted) ctx.ui.notify('V2 request failed. Keeping the current context.', 'warning');
         }
       } else ctx.ui.notify('No completed exchange for V2. Inline compaction remains active.', 'warning');
+      if (!valid()) { ctx.abort(); return; }
     }
     pending = current;
     return { ...payload, input: wire, context_management: [{ type: 'compaction', compact_threshold: threshold }] };

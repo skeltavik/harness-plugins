@@ -114,7 +114,7 @@ export async function searchCodex(
   return [...sources.values()];
 }
 
-export default function (pi: ExtensionAPI, requireApproval = false) {
+export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "web_search",
     label: "Codex Web Search",
@@ -123,10 +123,6 @@ export default function (pi: ExtensionAPI, requireApproval = false) {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: maxQueryLength }) }),
     async execute(_id, { query }, signal, _update, ctx) {
-      if (requireApproval && (!ctx.hasUI || !await ctx.ui.confirm("Send this query to Codex search?", query, { signal }))) {
-        throw new Error("Search requires operator approval");
-      }
-      signal?.throwIfAborted();
       const registry = ctx.modelRegistry;
       const providerUrl = registry.getProvider(provider)?.baseUrl;
       if (!isOfficialUrl(providerUrl)) throw new Error("Codex alpha search requires the official ChatGPT endpoint.");

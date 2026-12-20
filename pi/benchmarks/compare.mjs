@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,8 +28,6 @@ const git = (args, options = {}) => execFileSync("git", ["--no-replace-objects",
 const commit = ref => git(["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], { encoding: "utf8" }).trim();
 const workloads = [
   { name: "calibration", unit: "labeledExamples", sizes: [32, 128, 256, 512], batch: 1, prSize: 256, reportedMs: [21.47, 2.28] },
-  { name: "snapshot", unit: "userToolResultTriples", sizes: [50, 500, 2000], batch: 10, prSize: 500, reportedMs: [1.57, 0.094] },
-  { name: "ranking", unit: "precedents", sizes: [30, 120, 480], batch: 10, prSize: 120, reportedMs: [1.41, 0.32] },
 ];
 const report = {
   schemaVersion: 1, status: "running",
@@ -55,10 +53,10 @@ try {
   // Record modified tracked or added benchmark files as a reproducibility warning,
   // but benchmarked implementations always come from immutable Git objects.
   report.revisions.fixtureCheckoutDirty = Boolean(git(["status", "--porcelain", "--untracked-files=normal", "--",
-    "pi/benchmarks", "pi/auto-learn/eval/recall-fixture.mjs", "pi/pi-guardian/eval/cases.json"], { encoding: "utf8" }).trim());
+    "pi/benchmarks", "pi/auto-learn/eval/recall-fixture.mjs"], { encoding: "utf8" }).trim());
   report.fixtureSha256 = Object.fromEntries([
     "pi/benchmarks/compare.mjs", "pi/benchmarks/worker.mjs", "pi/benchmarks/metrics.mjs",
-    "pi/auto-learn/eval/recall-fixture.mjs", "pi/pi-guardian/eval/cases.json",
+    "pi/auto-learn/eval/recall-fixture.mjs",
   ].map(path => [path, createHash("sha256").update(readFileSync(join(root, path))).digest("hex")]));
   step = "export-commits";
   const sources = {};
@@ -66,20 +64,15 @@ try {
     const dir = sources[arm] = join(tmp, arm);
     mkdirSync(dir);
     const archive = git(["archive", "--format=tar", report.revisions[arm],
-      "pi/auto-learn/src", "pi/auto-learn/package.json", "pi/pi-guardian/src", "pi/pi-guardian/package.json"],
+      "pi/auto-learn/src", "pi/auto-learn/package.json"],
       { maxBuffer: 32 * 1024 * 1024 });
     execFileSync("tar", ["-xf", "-", "-C", dir], { input: archive });
   }
-  // Same real paths and synthetic canary for both arms; never use the caller's
-  // HOME, Pi auth/config, session traces, provider tokens, or NODE_OPTIONS.
   const fixture = join(tmp, "fixture"), home = join(fixture, "home"), agent = join(home, "agent");
-  for (const dir of [agent, join(home, "workspace", "nested"), join(home, "foreign")]) mkdirSync(dir, { recursive: true });
-  symlinkSync(join(home, "workspace", "nested"), join(fixture, "inside-link"), "dir");
-  symlinkSync(join(home, "foreign"), join(fixture, "outside-link"), "dir");
+  mkdirSync(agent, { recursive: true });
   const env = {
     HOME: home, USERPROFILE: home, TMPDIR: fixture,
     PI_CODING_AGENT_DIR: agent, PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1",
-    OMLX_API_KEY: "offline-fixture-canary-123456789",
   };
   function run(arm, w, size) {
     step = w.name + "/" + size + "/" + arm;
@@ -88,7 +81,6 @@ try {
       "--expose-gc", "--permission",
       "--allow-fs-read=" + join(root, "pi/benchmarks"),
       "--allow-fs-read=" + join(root, "pi/auto-learn/eval/recall-fixture.mjs"),
-      "--allow-fs-read=" + join(root, "pi/pi-guardian/eval/cases.json"),
       "--allow-fs-read=" + join(root, "package.json"),
       "--allow-fs-read=" + join(root, "pi/auto-learn/package.json"),
       "--allow-fs-read=" + sources[arm], "--allow-fs-read=" + fixture,

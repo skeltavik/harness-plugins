@@ -7,13 +7,11 @@ export const repoRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)
 const harnesses = ["pi", "omp", "dsh"];
 const piHostPackages = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
 export const packages = Object.freeze([
-	"pi/pi-guardian",
 	"pi/nerd-footer",
 	"pi/next-prompt",
 	"pi/auto-learn",
 	"pi/codex-web-search",
 	"pi/codex-compact",
-	"pi/rook",
 	"omp/codex-usage-bar",
 	"dsh/native-codex-plugin",
 ]);

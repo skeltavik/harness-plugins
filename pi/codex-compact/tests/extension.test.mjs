@@ -15,7 +15,7 @@ const finish = { type: 'response.completed', response: { status: 'completed', ou
 const body = input => ({ model: model.id, input, store: false, stream: true });
 function fixture(branch = []) {
   const handlers = {}, notes = [];
-  const ctx = { model: { ...model }, modelRegistry: { isUsingOAuth: () => true }, sessionManager: { getBranch: () => branch },
+  const ctx = { model: { ...model }, modelRegistry: { isUsingOAuth: () => true }, sessionManager: { getBranch: () => branch, getSessionId: () => 'fixture', getLeafId: () => branch.at(-1)?.id ?? null },
     isIdle: () => true, ui: { notify: text => { notes.push(text); } } };
   extension({ on: (name, handler) => { handlers[name] = handler; },
     registerCommand: (_, command) => { handlers.cmd = command.handler; },
@@ -135,7 +135,7 @@ test('V2 is single-use, keeps new question out of maintenance and never replays 
   const f = fixture(); let calls=0;
   f.ctx.modelRegistry.complete = async (_model,_context,options) => {
     calls++;
-    assert.deepEqual(options.onPayload().input,[header,user,answer,{type:'compaction_trigger'}]);
+    assert.deepEqual(options.onPayload(body([]), model).input,[header,user,answer,{type:'compaction_trigger'}]);
     options.onProviderStreamEvent(done(checkpoint)); options.onProviderStreamEvent(finish);
     return {stopReason:'stop'};
   };
@@ -177,7 +177,7 @@ function maintenance(f, { events = [done(checkpoint), finish], stopReason = 'sto
   f.ctx.modelRegistry.complete = async (_model, context, options) => {
     const input = context.messages.map(wireUser);
     if (context.systemPrompt) input.unshift(header);
-    calls.push(options.onPayload(body(input)));
+    calls.push(options.onPayload(body(input), _model));
     if (options.onProviderStreamEvent) {
       for (const event of events) options.onProviderStreamEvent(event);
       return { stopReason: 'stop', usage };
@@ -260,7 +260,7 @@ function inlineMaintenance(branch) {
       ? [{role:'developer', type:'additional_tools', tools:m.toolsAdded}, {role:'developer', content:m.content}]
       : m.role === 'assistant' ? [m] : [wireUser(m)]);
     if (context.systemPrompt) input.unshift(header);
-    calls.push(options.onPayload(body(input)).input);
+    calls.push(options.onPayload(body(input), _model).input);
     if (options.onProviderStreamEvent) {
       options.onProviderStreamEvent(done({...checkpoint, encrypted_content:'fresh'}));
       options.onProviderStreamEvent(finish);
@@ -286,6 +286,67 @@ for (const reason of ['threshold','overflow']) {
     assert(!JSON.stringify(f.calls).includes(next.content));
   });
 }
+
+test('V2 reproduces nine subagent notices and a goal event before validating the inline prefix', async () => {
+  const branch = inlineBranch();
+  const notices = Array.from({ length: 9 }, (_, i) => ({
+    type: 'custom_message', id: 'notice' + i,
+    customType: i % 2 ? 'subagent-notify' : 'subagent-incremental-child-notify',
+    content: 'worker ' + i, display: true,
+  }));
+  const goal = { type: 'custom_message', id: 'goal', customType: 'pi-goal-event', content: 'continue', display: true };
+  const view = { type: 'custom_message', id: 'view', customType: 'subagent-slash-text-result',
+    content: 'not model visible', details: { viewOnly: true }, display: true };
+  branch.splice(2, 0, ...notices, view, goal);
+  branch.forEach((e, i) => { e.parentId = branch[i - 1]?.id ?? null; });
+  const input = [{role:'developer', type:'additional_tools', tools:[{name:'read'}]}, header, wireUser(user),
+    ...notices.map(m => wireUser({content: '<pi_subagents_notice type="' + m.customType +
+      '" origin="automated message from the pi-subagents extension, not typed by the user">\n' +
+      m.content + '\n</pi_subagents_notice>'})), wireUser(goal)];
+  const capture = new Capture();
+  for (const event of [done(answer), done(checkpoint), finish]) capture.observe(event);
+  branch.find(e => e.id === 'earlier').data = capture.save(model.id, input, 'inline');
+  const f = inlineMaintenance(branch);
+  const {compaction} = await f.compact(automaticEvent());
+  assert.equal(compaction.firstKeptEntryId, 'keep');
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls[0][1], checkpoint);
+  assert.doesNotMatch(JSON.stringify(f.calls), /worker|not model visible|continue/);
+  notices[0].content = 'changed';
+  const changed = inlineMaintenance(branch);
+  assert.equal(await changed.compact(automaticEvent()), undefined);
+  assert.equal(changed.calls.length, 0);
+});
+
+test('V2 never falls back to a multi-million token native request or a different provider', async () => {
+  const f = fixture();
+  f.ctx.modelRegistry.complete = async () => { throw Error('unavailable'); };
+  const event = automaticEvent('overflow');
+  event.preparation.tokensBefore = 3440000;
+  assert.deepEqual(await f.compact(event), {cancel:true});
+  for (const phase of [1,2]) {
+    const g = fixture();
+    let sends = 0;
+    g.ctx.modelRegistry.complete = async (m, context, o) => {
+      const resolved = sends + 1 === phase ? {...m, baseUrl:'https://other.invalid'} : m;
+      o.onPayload(body(context.messages.map(wireUser)), resolved);
+      sends++;
+      o.onProviderStreamEvent?.(done(checkpoint));
+      o.onProviderStreamEvent?.(finish);
+      return {stopReason:'stop', usage, content:[{type:'text',text:'handoff'}]};
+    };
+    assert.deepEqual(await g.compact(automaticEvent()), {cancel:true});
+    assert.equal(sends, phase-1);
+  }
+});
+
+test('an oversized foreground item aborts rather than falling through to the raw request', async () => {
+  const f = fixture(); let aborts=0;
+  f.ctx.abort = () => { aborts++; };
+  assert.equal(await f.request([{role:'user',content:'x'.repeat(33*1024*1024)}]), undefined);
+  assert.equal(aborts, 1);
+  assert.match(f.notes.at(-1), /Oversized/);
+});
 
 test('automatic inline replay rejects changed prefixes and covered output before sending', async () => {
   for (const i of [1,2]) {

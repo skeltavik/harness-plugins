@@ -1,16 +1,13 @@
 # Harness plugins
 
-**Migration branch: Rook for Pi, plus independent OMP and DSH packages.**
+**Small extensions for the coding agents I use every day.**
 
-Review tool calls in context, see model and quota information in your terminal, or pick up the conversation with an editable follow-up. This private collection covers [Pi](#pi), [Oh My Pi](#omp), and [DeepSeek Harness](#dsh).
+See model and quota information in your terminal, or pick up the conversation with an editable follow-up. This private collection covers [Pi](#pi), [Oh My Pi](#omp), and [DeepSeek Harness](#dsh).
 
-## Components
-
-The Pi rows below document individual modules or their standalone predecessors. On this branch, install only the root package for [Rook](pi/rook/README.md).
+## Pick a plugin
 
 | If you want to… | Plugin | Harness |
 | --- | --- | --- |
-| Review tool calls against what you actually asked the agent to do | [Pi Guardian](pi/pi-guardian/README.md) | Pi |
 | See the active model, Git status, context usage, and more in a theme-aware footer | [Nerd Footer](pi/nerd-footer/README.md) | Pi |
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) | Pi |
 | Build a local, reviewed knowledge library | [Auto-Learn (draft)](pi/auto-learn/README.md) | Pi |
@@ -21,22 +18,45 @@ The Pi rows below document individual modules or their standalone predecessors. 
 
 ## Pi
 
-The root manifest registers **one extension**, [Rook](pi/rook/README.md). This is an experimental migration, not an update instruction for an existing profile. The branch targets Pi 1.10.0 and Node 26. Rook uses Pi Durable for explicitly started tasks and keeps interactive Pi in charge of its own conversation. Never layer another scheduler or compactor over the same session.
-
-Check out the migration separately. From a clean directory:
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
 
 ```sh
-git clone --branch feat/rook-harness --single-branch https://github.com/skeltavik/harness-plugins.git
-cd harness-plugins
-npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
-bun install --cwd pi/rook --frozen-lockfile --ignore-scripts
+pi install git:github.com/skeltavik/harness-plugins@feat/rook-harness
 ```
 
-See [offline tests, agent actions and rollback](pi/rook/README.md) and [the acceptance matrix](pi/rook/docs/acceptance.md) before trying the package. Keep production credentials and sessions out of trials. Optional Codex checkpoints, web search, learning and suggestions are not required for solo operation. Do not separately install the components listed above with Rook.
+**Prefer a local checkout or a single plugin?** Clone the repository outside your harnesses' extension directories. Then install the catalog or only the plugin you want:
+
+```sh
+gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins" -- --branch feat/rook-harness
+
+# Install the local catalog:
+pi install "$HOME/src/harness-plugins"
+
+# Or install just one plugin:
+pi install "$HOME/src/harness-plugins/pi/next-prompt"
+```
+
+Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
+
+### Codex Compact
+
+On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the configured context window. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Automatic Pi compaction tries Codex V2 first and only falls back to Pi when the input fits. See the optional Pi Goal adapter and Subagents compatibility notes below the installation instructions in the plugin README. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
+
+### Codex Web Search
+
+From the repository checkout, install the search extension and sign in inside Pi with `/login openai-codex`:
+
+```sh
+pi install ./pi/codex-web-search
+```
+
+The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint. Searches may count toward your Codex quota.
+
+On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` in your Pi user settings so the bundled search extension does not register a second `web_search` tool.
 
 ## OMP
 
-Codex Usage Bar shows remaining quota in the **OMP 19.2** status line. From a checkout at `$HOME/src/harness-plugins`, link only the plugin directory:
+Codex Usage Bar shows remaining quota in the **OMP 19.2** status line. Use the local checkout above and link only the plugin directory:
 
 ```sh
 omp plugin link "$HOME/src/harness-plugins/omp/codex-usage-bar"
