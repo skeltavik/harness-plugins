@@ -4,19 +4,14 @@ import { fileURLToPath } from "node:url";
 
 export const repoRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 
-const harnesses = ["pi", "omp", "dsh"];
 const piHostPackages = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
-export const packages = Object.freeze([
+export const piPluginDirs = Object.freeze([
 	"pi/nerd-footer",
 	"pi/next-prompt",
 	"pi/auto-learn",
 	"pi/codex-web-search",
 	"pi/codex-compact",
-	"omp/codex-usage-bar",
-	"dsh/native-codex-plugin",
 ]);
-
-export const piPluginDirs = Object.freeze(packages.filter(path => path.startsWith("pi/")));
 
 function packageFile(directory, entry) {
 	if (typeof entry !== "string" || !entry) return false;
@@ -51,12 +46,11 @@ export function verifyPiCatalog(manifest, packageEntries) {
 	verifyPiHostDependencies("Root Pi catalog", manifest, { catalog: true });
 }
 
-export function verifyInventory(harnessesToCheck = harnesses) {
-	const entries = packages.filter(path => harnessesToCheck.includes(path.split("/")[0]));
-	const discovered = harnessesToCheck.flatMap(harness =>
-		readdirSync(resolve(repoRoot, harness), { withFileTypes: true })
-			.filter(entry => entry.isDirectory() && existsSync(resolve(repoRoot, harness, entry.name, "package.json")))
-			.map(entry => `${harness}/${entry.name}`));
+export function verifyInventory() {
+	const entries = piPluginDirs;
+	const discovered = readdirSync(resolve(repoRoot, "pi"), { withFileTypes: true })
+		.filter(entry => entry.isDirectory() && existsSync(resolve(repoRoot, "pi", entry.name, "package.json")))
+		.map(entry => `pi/${entry.name}`);
 	const unlisted = discovered.filter(path => !entries.includes(path));
 	const absent = entries.filter(path => !discovered.includes(path));
 	if (unlisted.length || absent.length || new Set(entries).size !== entries.length) {
@@ -66,24 +60,17 @@ export function verifyInventory(harnessesToCheck = harnesses) {
 	for (const path of entries) {
 		const directory = resolve(repoRoot, path);
 		const manifest = readManifest(directory);
-		const harness = path.split("/")[0];
-		const entryPoints = harness === "dsh" ? [manifest.dsh?.bundle?.patch] : manifest[harness]?.extensions;
+		const entryPoints = manifest.pi?.extensions;
 		if (!manifest.name || !Array.isArray(entryPoints) || !entryPoints.length ||
 			!entryPoints.every(entry => packageFile(directory, entry))) {
-			throw new Error(`${path} needs a name and valid ${harness} entry points`);
+			throw new Error(`${path} needs a name and valid Pi entry points`);
 		}
-		if (harness === "pi" && (!manifest.scripts?.test || !manifest.scripts?.typecheck ||
-			!packageFile(directory, "bun.lock"))) {
+		if (!manifest.scripts?.test || !manifest.scripts?.typecheck || !packageFile(directory, "bun.lock")) {
 			throw new Error(`${path} needs test/typecheck scripts and a Bun lockfile`);
 		}
-		if (harness === "pi") {
-			verifyPiHostDependencies(path, manifest);
-			for (const entry of entryPoints) piEntries.add(resolve(directory, entry));
-		}
-		if (harness === "dsh" && !manifest.scripts?.test) {
-			throw new Error(`${path} needs a test script`);
-		}
+		verifyPiHostDependencies(path, manifest);
+		for (const entry of entryPoints) piEntries.add(resolve(directory, entry));
 	}
-	if (harnessesToCheck.includes("pi")) verifyPiCatalog(readManifest(repoRoot), piEntries);
+	verifyPiCatalog(readManifest(repoRoot), piEntries);
 	return entries;
 }

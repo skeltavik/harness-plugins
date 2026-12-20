@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "Native context routing",
-    "description": "Restores original structured history for incompatible routes using the public LLM service extension."
-  }
-}

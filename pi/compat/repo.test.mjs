@@ -16,15 +16,16 @@ test("lists the same Pi package paths as the CI entry point", () => {
 	assert(pi.includes("pi/codex-compact"));
 });
 
-test("distinguishes a runnable DSH package from an inventory-only OMP plugin", () => {
-	assert.match(run("list", "dsh"), /^dsh\/native-codex-plugin\ttest$/m);
-	assert.match(run("list", "omp/codex-usage-bar"), /^omp\/codex-usage-bar\tinventory only$/m);
-	assert.match(run("check", "omp"), /inventory only/);
+test("lists only Pi packages with typecheck and test coverage", () => {
+	assert.equal(run("list"), run("list", "pi"));
+	for (const line of run("list").trim().split("\n")) {
+		assert.match(line, /^pi\/[^/\t]+\ttypecheck, test$/);
+	}
+	assert.match(run("verify"), /Verified 5 plugin packages/);
 });
 
-test("lists all seven packages and validates their entries", () => {
-	assert.equal(run("list").trim().split("\n").length, 7);
-	assert.match(run("verify"), /Verified 7 plugin packages/);
+test("supports selecting one Pi package", () => {
+	assert.equal(run("list", "pi/codex-compact").trim(), "pi/codex-compact\ttypecheck, test");
 });
 
 test("keeps Pi host SDKs as peers, not bundled or runtime-installed SDKs", () => {

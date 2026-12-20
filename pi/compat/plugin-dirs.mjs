@@ -5,7 +5,7 @@ import { piPluginDirs, verifyInventory } from "./repo-inventory.mjs";
 export const pluginDirs = piPluginDirs;
 
 export function verifyPluginDirs() {
-	return verifyInventory(["pi"]);
+	return verifyInventory();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
