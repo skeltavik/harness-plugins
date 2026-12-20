@@ -75,7 +75,7 @@ export class Patches {
   private claim(file: string) {
     return join(this.dir, digest(file) + '.claim');
   }
-  stage(pinned: ReturnType<typeof pin>, content: string) {
+  stage(pinned: ReturnType<typeof pin>, content: string, checkOwner?: () => void) {
     const { file, base, before } = pinned;
     if (typeof content !== 'string' || content.includes('\0') || !content.trim() || content.length > 65536)
       throw Error('Invalid replacement');
@@ -83,6 +83,7 @@ export class Patches {
     if (base !== current.base || before !== current.before) throw Error('Source changed while worker ran');
     const id = randomUUID(),
       tree = join(this.dir, id);
+    checkOwner?.();
     writeFileSync(this.claim(file), id, { flag: 'wx', mode: 0o600 });
     let created = false;
     try {
@@ -103,6 +104,7 @@ export class Patches {
       if (!patch) throw Error('No changes proposed');
       git(this.root, ['apply', '--check', '-'], patch);
       const manifest: Manifest = { id, file, base, before, hash: digest(patch), run: this.run };
+      checkOwner?.();
       writeFileSync(tree + '.json', JSON.stringify(manifest), { flag: 'wx', mode: 0o600 });
       return manifest;
     } catch (error) {
@@ -122,7 +124,7 @@ export class Patches {
     if (digest(patch) !== m.hash) throw Error('Patch changed; approval invalid');
     return { m, tree, patch };
   }
-  finish(id: string, approval: string) {
+  finish(id: string, approval: string, checkOwner?: () => void) {
     const { m, tree, patch } = this.inspect(id);
     const extra = git(tree, ['status', '--porcelain', '--untracked-files=all']);
     if (extra.trim() !== 'M ' + m.file) throw Error('Additional worktree edits; manual cleanup required');
@@ -132,12 +134,15 @@ export class Patches {
       if (now.before !== m.before || now.base !== m.base) throw Error('Base changed');
       git(this.root, ['apply', '--check', '-'], patch);
       // Persist intent before touching the main worktree. A crash requires manual inspection.
+      checkOwner?.();
       writeFileSync(tree + '.intent', m.hash, { flag: 'wx', mode: 0o600 });
+      checkOwner?.();
       git(this.root, ['apply', '-'], patch);
     }
     if (existsSync(tree + '.intent') && approval === 'discard')
       throw Error('Inspect uncertain integration first');
     // Never force removal of a worktree after review.
+    checkOwner?.();
     git(tree, ['restore', '--worktree', '--', m.file]);
     git(this.root, ['worktree', 'remove', tree]);
     unlinkSync(this.claim(m.file));

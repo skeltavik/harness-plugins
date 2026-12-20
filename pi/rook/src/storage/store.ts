@@ -115,6 +115,15 @@ export class Store {
         .run(project, owner, now + ttl, now).changes === 1
     );
   }
+  // Renewal is not acquisition. A suspended process must not resurrect its lease
+  // even when a successor has already finished and released the project.
+  renew(project: string, owner: string, now: number, ttl: number) {
+    return (
+      this.db
+        .prepare('UPDATE leases SET expires=? WHERE project=? AND owner=? AND expires>?')
+        .run(now + ttl, project, owner, now).changes === 1
+    );
+  }
   release(project: string, owner: string) {
     this.db.prepare('DELETE FROM leases WHERE project=? AND owner=?').run(project, owner);
   }

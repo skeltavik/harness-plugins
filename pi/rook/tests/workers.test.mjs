@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -73,6 +74,151 @@ test(
     assert.equal(c.state.used, 60);
   },
 );
+// Simulate missed heartbeats by expiring only the disposable lease on a separate
+// SQLite connection. Never advance the deadline, mock the host clock or wait for a timer.
+function expire(profile, dir, takeover) {
+  const db = new DatabaseSync(join(profile, 'rook.sqlite'));
+  try {
+    assert.equal(db.prepare('UPDATE leases SET expires=0 WHERE project=?').run(dir).changes, 1);
+  } finally {
+    db.close();
+  }
+  if (takeover) assert.equal(takeover.store.lease(dir, 'successor', Date.now(), 60000), true);
+}
+
+for (const takeover of [false, true])
+  test(
+    'lost lease prevents a second generation ' + (takeover ? 'after takeover' : 'without a new owner'),
+    async (t) => {
+      const { c, profile, dir } = workspace(t);
+      const b = new Controller(profile, dir);
+      t.after(() => b.close());
+      const f = fake({
+        tools: [{ type: 'toolCall', id: 'read', name: 'read_source', arguments: { path: 'src.ts' } }],
+      });
+      const generate = f.models.streamSimple;
+      f.models.streamSimple = (...args) => {
+        const stream = generate(...args);
+        if (f.calls.length === 1) expire(profile, dir, takeover ? b : undefined);
+        return stream;
+      };
+      const outcome = await Promise.allSettled([c.run(f.models, f.models.getModel(), ['src.ts'])]);
+      assert.deepEqual(f.calls, ['generate']);
+      assert.equal(outcome[0].status, 'rejected');
+      assert.equal(c.state.phase, 'blocked');
+      assert.ok(c.state.review && !c.state.review.result);
+      assert.equal(c.state.actions, 1);
+      assert.equal(c.store.pending(c.state.id).length, 1);
+      if (takeover) assert.equal(b.store.lease(dir, 'third', Date.now(), 60000), false);
+      await assert.rejects(c.run(f.models, f.models.getModel()), /Unconfirmed/);
+      assert.deepEqual(f.calls, ['generate']);
+    },
+  );
+
+test('takeover during dispatch commit prevents the first transport call', async (t) => {
+  const { c, profile, dir } = workspace(t),
+    f = fake();
+  const b = new Controller(profile, dir);
+  t.after(() => b.close());
+  const save = c.store.save.bind(c.store);
+  let interrupted = false;
+  c.store.save = (state, intent) => {
+    save(state, intent);
+    if (!interrupted && state.actions === 1) {
+      interrupted = true;
+      expire(profile, dir, b);
+    }
+  };
+  await assert.rejects(c.run(f.models, f.models.getModel()));
+  assert.ok(interrupted);
+  assert.deepEqual(f.calls, []);
+  assert.equal(c.state.phase, 'blocked');
+  assert.equal(c.store.pending(c.state.id).length, 1);
+  assert.equal(b.store.lease(dir, 'third', Date.now(), 60000), false);
+});
+test('takeover during report storage preserves the receipt but cannot publish stale evidence', async (t) => {
+  const { c, profile, dir } = workspace(t),
+    f = fake();
+  const b = new Controller(profile, dir);
+  t.after(() => b.close());
+  const put = c.reports.put.bind(c.reports);
+  c.reports.put = (text) => {
+    const id = put(text);
+    expire(profile, dir, b);
+    return id;
+  };
+  await assert.rejects(c.run(f.models, f.models.getModel()), /lease expired or lost/);
+  assert.deepEqual(f.calls, ['generate']);
+  assert.equal(c.state.phase, 'blocked');
+  assert.equal(c.state.review.result, undefined);
+  assert.deepEqual(c.store.pending(c.state.id), []);
+  await assert.rejects(c.run(f.models, f.models.getModel()), /Accept or reject/);
+  assert.deepEqual(f.calls, ['generate']);
+});
+test('lease takeover after a writer receipt cannot stage a late proposal', async (t) => {
+  const { c, profile, dir, file, git } = workspace(t);
+  const b = new Controller(profile, dir);
+  t.after(() => b.close());
+  git('init', '-q');
+  git('add', 'src.ts');
+  git('commit', '-qm', 'base');
+  const f = fake({ text: JSON.stringify({ content: 'late replacement\n' }) });
+  const confirm = c.store.confirm.bind(c.store);
+  c.store.confirm = (...args) => {
+    confirm(...args);
+    expire(profile, dir, b);
+  };
+  const outcome = await Promise.allSettled([c.run(f.models, f.models.getModel(), ['src.ts'], 'propose')]);
+  assert.equal(existsSync(join(profile, 'patches')), false, 'stale writer created a worktree');
+  assert.equal(outcome[0].status, 'rejected');
+  assert.equal(c.state.phase, 'blocked');
+  assert.equal(c.store.workers(c.state.id)[0].confirmed, true);
+  assert.equal(c.state.review.result, undefined);
+  assert.equal(readFileSync(file, 'utf8'), 'initial\n');
+  assert.deepEqual(f.calls, ['generate']);
+  assert.equal(b.store.lease(dir, 'third', Date.now(), 60000), false);
+});
+
+test('writer losing the workspace lease after recording intent never applies or discards the patch', (t) => {
+  const { c, profile, dir, file, git } = workspace(t);
+  const successor = new Controller(profile, dir);
+  t.after(() => successor.close());
+  git('init', '-q');
+  git('add', 'src.ts');
+  git('commit', '-qm', 'base');
+  const repo = new Patches(dir, profile, c.state.id);
+  const m = repo.stage(pin(dir, 'src.ts'), 'synthetic replacement\n');
+  const intent = join(profile, 'patches', m.id + '.intent');
+  assert.throws(
+    () =>
+      c.withWorkspace((checkOwner) => {
+        repo.finish(m.id, m.hash, () => {
+          if (existsSync(intent)) expire(profile, dir, successor);
+          checkOwner();
+        });
+      }),
+    /lease expired or lost/,
+  );
+  assert.equal(readFileSync(file, 'utf8'), 'initial\n');
+  assert.equal(readFileSync(intent, 'utf8'), m.hash);
+  assert.ok(existsSync(repo.inspect(m.id).tree));
+  assert.equal(successor.store.lease(dir, 'third', Date.now(), 60000), false);
+  assert.throws(() => repo.finish(m.id, 'discard'), /uncertain/);
+});
+
+test('lease renewal cannot acquire a missing, released or expired lease', (t) => {
+  const { c, dir } = workspace(t);
+  const s = c.store;
+  assert.equal(s.renew(dir, 'a', 1, 10), false);
+  assert.equal(s.lease(dir, 'a', 1, 10), true);
+  assert.equal(s.renew(dir, 'a', 10, 10), true);
+  assert.equal(s.renew(dir, 'a', 20, 10), false);
+  assert.equal(s.lease(dir, 'b', 20, 10), true);
+  assert.equal(s.renew(dir, 'a', 21, 10), false);
+  s.release(dir, 'b');
+  assert.equal(s.renew(dir, 'a', 22, 10), false);
+});
+
 test('two isolated workers return distinct structured reports and charge the same budget', async (t) => {
   const { c } = workspace(t),
     f = fake(),

@@ -32,7 +32,7 @@ Run the following checks in a disposable environment. Use the physical temporary
       node pi/pi-guardian/eval/host-smoke.mjs --pi-version=1.10.0 \
         --sdk-dist="$PWD/pi/rook/node_modules/@earendil-works" --mcp-authority
       node pi/rook/tests/stress/rollback.mjs
-      node --test pi/rook/tests/stress/crash.mjs
+      node --test pi/rook/tests/stress/crash.mjs pi/rook/tests/stress/lease.mjs
       node --max-old-space-size=256 pi/rook/tests/stress/large.mjs
       node --max-old-space-size=384 pi/rook/tests/stress/soak.mjs --smoke
     '
@@ -81,6 +81,8 @@ The bootstrap, supervisor, control schema, SDK/native dependencies and Pi proces
 ## Persistence and rollback
 
 The selected Pi profile stores project state under `rook/<workspace-hash>/`. Protect it like a transcript. SQLite schema 3 migrates schemas 1 and 2; newer versions fail closed. Back up the stopped test profile before upgrading. A schema-2 generation cannot open a schema-3 database; use the matching code and snapshot together. Reports and session artifacts have checksums and quotas; do not prune live references. A large tool result can leave a preview and a session-scoped artifact ID in Pi's JSONL. The agent can request an 8,192-character excerpt with `read_artifact` using that ID and an offset. Excerpts become ordinary tool results and can be persisted or sent to the model. A different session cannot use the ID. Private tool `details` are checked separately: oversized or unsupported metadata is replaced with a bounded marker, not copied into a readable artifact. The conservative 64,000-byte metadata budget may remove optional renderer information. The default limits per goal are 30 minutes from creation, 60 generation/maintenance admissions, 500,000 reported tokens and two concurrent workers. Worker deadlines are 120 seconds. Ordinary Pi requests and independent plugin work are **not** charged to this counter.
+
+Rook renews a 30-second execution lease while work is active. A missed lease cannot be revived by the old heartbeat. If a stalled session loses ownership, inspect status and workers before deciding whether work can resume. A missing receipt is not a failed operation, and a receipt alone is not task evidence. Integration checks a separate, longer workspace lease around the intent and apply steps. If ownership is lost after intent, inspect the worktree and workspace instead of reapplying or discarding.
 
 Use separate profiles for old and new packages. Never copy credentials or edit old JSONL in place. Preview goal/task records only in an isolated copy. For knowledge, use settings with component memory and setting `migrate dry-run <absolute-export-path>`, then review only selected records. Never restore permissions or pending executions from an export. To roll back, ask the agent to pause or stop, inspect workers and unknown outcomes, preserve unmerged worktrees and private state, then return to the prior isolated profile. Verify old handlers and the workspace before resuming; never enable both catalogs together.
 

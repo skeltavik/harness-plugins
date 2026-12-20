@@ -47,14 +47,18 @@ export class Controller {
       }
     }
   }
-  withWorkspace(fn: () => void) {
+  private requireLease(ttl = 30000) {
+    if (!this.store.renew(this.project, this.owner, Date.now(), ttl))
+      throw Error('Project lease expired or lost; inspect before retry');
+  }
+  withWorkspace(fn: (requireLease: () => void) => void) {
     const run = this.state;
     if (!run || this.active || !this.store.lease(this.project, this.owner, Date.now(), 300000))
       throw Error('Project is busy');
     try {
       if (this.store.get(run.id)?.version !== run.version)
         throw Error('Reload stale project before integration');
-      fn();
+      fn(() => this.requireLease(300000));
     } finally {
       this.store.release(this.project, this.owner);
     }
@@ -107,7 +111,7 @@ export class Controller {
     this.active = controller;
     const renew = setInterval(() => {
       try {
-        if (!this.store.lease(this.project, this.owner, Date.now(), 30000)) controller.abort();
+        this.requireLease();
       } catch {
         controller.abort();
       }
@@ -120,6 +124,11 @@ export class Controller {
         ...(parent ? [parent] : []),
         AbortSignal.timeout(Math.max(1, state.deadline - Date.now())),
       ]);
+      const checkOwner = () => {
+        signal.throwIfAborted();
+        if (Date.now() >= state.deadline) throw Error('Time budget exhausted');
+        this.requireLease();
+      };
       const requestId = run.id + ':' + task.id + ':' + state.version;
       // Record the review barrier before Durable can commit any provider work.
       this.apply({ type: 'begin', task: task.id });
@@ -145,9 +154,13 @@ export class Controller {
             'Approved snapshots: ' + files.join(', '),
             'Use only granted tools. Report verifiable evidence or blockers.',
           ].join('\n'),
-          onIntent: (id) => this.apply({ type: 'confirmed' }, id),
+          onIntent: (id) => {
+            checkOwner();
+            this.apply({ type: 'confirmed' }, id);
+          },
           onReceipt: (receipt, id = requestId) => this.store.confirm(id, receipt),
           admit: (estimate) => {
+            checkOwner();
             const current = this.state!;
             if (current.phase !== 'running' || exhausted(current, Date.now()))
               throw Error('Run paused or over budget');
@@ -156,6 +169,8 @@ export class Controller {
             reserved += estimate;
             const dispatched = this.apply({ type: 'dispatch' }).state;
             if (dispatched.phase !== 'running') throw Error(dispatched.reason);
+            // The admission commit may itself have stalled. Never send on a stale reservation.
+            checkOwner();
           },
           charge: (tokens, estimate) => {
             reserved -= estimate;
@@ -168,11 +183,14 @@ export class Controller {
           run: run.id,
           files: snapshots,
           limit: state.limits.workers,
+          checkOwner,
         },
       );
       const result = await this.task;
-      signal.throwIfAborted();
-      this.apply({ type: 'report', result: this.reports.put(result) });
+      checkOwner();
+      const artifact = this.reports.put(result);
+      checkOwner();
+      this.apply({ type: 'report', result: artifact });
       return result;
     } catch (error) {
       if (this.state?.phase === 'running')

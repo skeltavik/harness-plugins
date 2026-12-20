@@ -378,7 +378,9 @@ export function attach(
               !(await ctx.ui.confirm('Apply reviewed changes to ' + m.file + '?', patch)))
           )
             throw Error('Integration not approved');
-          c.withWorkspace(() => patches.finish(m.id, cmd === 'discard' ? 'discard' : words[1]));
+          c.withWorkspace((checkOwner) =>
+            patches.finish(m.id, cmd === 'discard' ? 'discard' : words[1], checkOwner),
+          );
           break;
         }
         case 'review':

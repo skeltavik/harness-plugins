@@ -7,7 +7,14 @@ export type Mode = 'solo' | 'review' | 'propose';
 export async function workers(
   mode: Mode,
   job: Job,
-  scope: { dir: string; project: string; run: string; files: Map<string, string>; limit: number },
+  scope: {
+    dir: string;
+    project: string;
+    run: string;
+    files: Map<string, string>;
+    limit: number;
+    checkOwner: () => void;
+  },
 ) {
   if (mode === 'solo') return execute(job);
   if (scope.limit < 1 || (mode === 'review' && scope.limit < 2)) throw Error('Worker budget too small');
@@ -47,8 +54,9 @@ export async function workers(
   });
   job.signal.throwIfAborted();
   if (pinned) {
+    scope.checkOwner();
     const patches = new Patches(scope.project, scope.dir, scope.run);
-    const m = patches.stage(pinned, JSON.parse(completed[0].answer).content);
+    const m = patches.stage(pinned, JSON.parse(completed[0].answer).content, scope.checkOwner);
     return 'Review with the diff action, patchId: ' + m.id;
   }
   return JSON.stringify(completed);
