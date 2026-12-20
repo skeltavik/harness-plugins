@@ -1,10 +1,12 @@
 # Harness plugins
 
-**Small extensions for the coding agents I use every day.**
+**Migration branch: Rook for Pi, plus independent OMP and DSH packages.**
 
 Review tool calls in context, see model and quota information in your terminal, or pick up the conversation with an editable follow-up. This private collection covers [Pi](#pi), [Oh My Pi](#omp), and [DeepSeek Harness](#dsh).
 
-## Pick a plugin
+## Components
+
+The Pi rows below document individual modules or their standalone predecessors. On this branch, install only the root package for [Rook](pi/rook/README.md).
 
 | If you want to… | Plugin | Harness |
 | --- | --- | --- |
@@ -19,45 +21,22 @@ Review tool calls in context, see model and quota information in your terminal, 
 
 ## Pi
 
-**Install the catalog** to get Guardian, Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
+The root manifest registers **one extension**, [Rook](pi/rook/README.md). This is an experimental migration, not an update instruction for an existing profile. The branch targets Pi 1.10.0 and Node 26. Rook uses Pi Durable for explicitly started tasks and keeps interactive Pi in charge of its own conversation. Never layer another scheduler or compactor over the same session.
+
+Check out the migration separately. From a clean directory:
 
 ```sh
-pi install git:github.com/skeltavik/harness-plugins
+git clone --branch feat/rook-harness --single-branch https://github.com/skeltavik/harness-plugins.git
+cd harness-plugins
+npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
+bun install --cwd pi/rook --frozen-lockfile --ignore-scripts
 ```
 
-**Prefer a local checkout or a single plugin?** Clone the repository outside your harnesses' extension directories. Then install the catalog or only the plugin you want:
-
-```sh
-gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins"
-
-# Install the local catalog:
-pi install "$HOME/src/harness-plugins"
-
-# Or install just one plugin:
-pi install "$HOME/src/harness-plugins/pi/next-prompt"
-```
-
-Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
-
-### Codex Compact
-
-On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the configured context window. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Automatic Pi compaction tries Codex V2 first, then falls back to Pi. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
-
-### Codex Web Search
-
-From the repository checkout, install the search extension and sign in inside Pi with `/login openai-codex`:
-
-```sh
-pi install ./pi/codex-web-search
-```
-
-The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint. Searches may count toward your Codex quota.
-
-On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` in your Pi user settings so the bundled search extension does not register a second `web_search` tool.
+See [offline tests, agent actions and rollback](pi/rook/README.md) and [the acceptance matrix](pi/rook/docs/acceptance.md) before trying the package. Keep production credentials and sessions out of trials. Optional Codex checkpoints, web search, learning and suggestions are not required for solo operation. Do not separately install the components listed above with Rook.
 
 ## OMP
 
-Codex Usage Bar shows remaining quota in the **OMP 19.2** status line. Use the local checkout above and link only the plugin directory:
+Codex Usage Bar shows remaining quota in the **OMP 19.2** status line. From a checkout at `$HOME/src/harness-plugins`, link only the plugin directory:
 
 ```sh
 omp plugin link "$HOME/src/harness-plugins/omp/codex-usage-bar"
