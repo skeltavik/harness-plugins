@@ -1,6 +1,6 @@
 # Rook acceptance matrix
 
-**Decision: experimental migration, not daily-use acceptance.** Latest offline runtime: `d3cbfd82be86291939ebf81c1988bfa1e66202d4`, macOS, Node 26.15.1, Bun 1.4.4, Pi SDK and Pi Durable 1.10.0. References are relative to `pi/rook` unless noted. [Reproduction commands](../README.md) include all three stress modes and isolated environment setup. All request counts below use synthetic transports, not remote providers.
+**Decision: offline functional build verified, not daily-use acceptance.** Latest offline runtime: `d3cbfd82be86291939ebf81c1988bfa1e66202d4`, macOS, Node 26.15.1, Bun 1.4.4, Pi SDK and Pi Durable 1.10.0. References are relative to `pi/rook` unless noted. [Reproduction commands](../README.md) include all three stress modes and isolated environment setup. All request counts below use synthetic transports, not remote providers.
 
 ## Contract and scope
 
@@ -70,6 +70,16 @@ Baseline `7d250418d7212b9c96ef99b9e41a12f2055ac830` is the version identifier fo
 The isolated local suite on the runtime tree passed 996 tests: Guardian 655, Nerd Footer 33, Next Prompt 34, Auto-Learn 159, Codex Web Search 3, Codex Compact 18 and Rook 94. An earlier Guardian timeout and adjacent failure were rerun with the original limits: both targeted cases and subsequent full suites passed. All seven package type checks passed. Inventory verified nine packages and passed seven tests. Guardian's separate deterministic replay passed 25 cases with no missed blocks or interrupted benign actions. Inventory also checks OMP/DSH manifests. Host smoke, full tests and stress evidence cover different boundaries. None alone closes the open gates.
 
 ### Release decision
+
+The operator selected **offline functional build** after the interactive trial. This removes only the uninterrupted 24-hour gate from the current acceptance decision. The historical plan is unchanged. An accelerated run, the interrupted trial, and live-account acceptance are not interchangeable.
+
+| Functional requirement | Audit evidence |
+| --- | --- |
+| Existing repository, isolated branch, one installable catalog | Root `package.json` selects only `./pi/rook/src/index.ts`. GitHub branch `feat/rook-harness` matched local `73d82cb98d470a68d180f8a024eba6dd73cf98b7` at audit; only this matrix differed from the tested runtime. Remote main was still the baseline. No OMP/DSH diff. |
+| R01–R05: Pi boundary, context and solo recovery | Gate table, ADRs, request counts, disk-backed session and incident results above. No automatic Rook continuation after failure. |
+| R06–R08: optional Codex and isolated workers | Both synthetic V2 phases, oversized digest, read restrictions, budget, cancellation, lease takeover, reviewed patches and hard-exit checks above. |
+| R09: agent-only controls and hot recovery | Workflow inventory, live-process module swap, nested Guardian audit and isolated CLI trial above. Approval dialogs remain security boundaries, not slash commands. |
+| R10: offline migration, load and rollback | Independent Pi installs, selected import checks, 288 accelerated cycles, and pinned baseline rollback above. No switch of the active profile. Endurance remains unverified. |
 
 - The remote migration branch was compared to the runtime commit above. The clean Pi 1.10.0 catalog and separate legacy baseline both loaded; the synthetic MCP dispatch check passed. The root catalog has one entry and OMP/DSH have no diff. There is no PR or GitHub Actions run for this runtime commit.
 - The functional trial is complete. It is not approval for production cutover or a full-day stability claim. No persistent power setting was changed and no endurance process remains running.
