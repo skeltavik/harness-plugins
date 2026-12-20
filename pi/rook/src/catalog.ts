@@ -46,8 +46,8 @@ export default function configure(
     installGuardian(pi);
     if (config.footer !== false) footer(pi);
     if (config.memory !== false) {
-      if (process.env.AUTOLEARN_HOME)
-        throw Error('Unset AUTOLEARN_HOME or disable memory for profile isolation');
+      if (process.env.AUTOLEARN_HOME !== undefined || process.env.AUTOLEARN_SKILLS_DIR !== undefined)
+        throw Error('Unset AUTOLEARN_HOME and AUTOLEARN_SKILLS_DIR or disable memory for profile isolation');
       learn(pi, profile);
     }
     const runtime = attach(pi, profile, undefined, { ...config, agentControl: true });

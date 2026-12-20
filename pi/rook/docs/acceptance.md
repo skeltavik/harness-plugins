@@ -36,6 +36,8 @@ Baseline `7d250418d7212b9c96ef99b9e41a12f2055ac830` is the version identifier fo
 
 ## Workflows (§4, revised agent contract)
 
+[Version, license, specialist and UI inventory](compatibility.md). The full catalog hot fixture also exercises all seven optional switches and the four component status calls, confirms Pi's allowlist remains effective, and previews synthetic knowledge without staging it. The 24-hour fixture uses the controller and supervisor, not catalog UI or memory adapters.
+
 | Previous owner | Rook surface and evidence | Differences |
 | --- | --- | --- |
 | pi-goal, rpiv-todo | goal, add, import, accept/reject, todo. Migration tests preview without writing, preserve order, original status as metadata, dependencies and usage; require new proof. | No legacy continuation, no model self-approval. Only selected rows plus prerequisites; no arbitrary session file reader. |

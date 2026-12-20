@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
@@ -30,6 +30,9 @@ const entry = await import(pathToFileURL(join(src, 'index.ts')).href);
 const cleanup = [];
 const f = await fixture({ after: (fn) => cleanup.push(fn) }, ['stop', 'stop'], {
   extensions: [entry.default],
+  // Pi treats tools: [] as an explicit deny-all. Allow only these test tools;
+  // manage_skill must stay excluded even when the memory module is enabled.
+  tools: ['rook', 'ask_user_question', 'load_skill', 'web_search', 'recall_facts'],
 });
 const session = f.session,
   runner = session.extensionRunner,
@@ -41,6 +44,10 @@ const command = async (input, approve = true) => {
   if (action === 'modules' && first) {
     args.feature = first;
     args.enabled = tail[0] === 'on';
+  }
+  if (action === 'settings') {
+    args.component = first;
+    if (tail.length) args.setting = tail.join(' ');
   }
   if (action === 'goal') args.objective = first;
   if (action === 'add') {
@@ -146,13 +153,77 @@ try {
   assert.equal(JSON.parse(await command('modules')).search, false);
   assert.match(await command('modules search on'), /generation 8 active/);
   assert.equal(JSON.parse(await command('modules')).search, true);
+  const active = (name) => session.getActiveToolNames().includes(name);
+  assert.equal(active('web_search'), true);
   const stale = runner.getAllRegisteredTools().find((t) => t.definition.name === 'web_search').definition;
   assert.match(await command('modules search off'), /generation 9 active/);
   assert.equal(JSON.parse(await command('modules')).search, false);
   assert.equal(readFileSync(settings, 'utf8'), config);
+  assert.equal(active('web_search'), false);
   await assert.rejects(stale.execute('old', { query: 'fixture' }), /Stale/);
   assert.deepEqual(runner.getRegisteredCommands(), []);
   assert.equal(f.requests.length, 2);
+  // Exercise the real component adapters, not just registration counts.
+  assert.match(await command('settings guardian', false), /Auto Mode Safety Guardian\s+Status: ON/);
+  for (const [name, pattern] of [
+    ['footer', /Style: .*Context bar:/],
+    ['suggestions', /Next prompt: off/],
+    ['memory', /mode=off/],
+  ]) {
+    assert.match(await command('settings ' + name), /unavailable/);
+    assert.match(await command('modules ' + name + ' on'), /generation \d+ active/);
+    assert.match(await command('settings ' + name, false), pattern);
+    if (name === 'memory') {
+      assert.equal(active('recall_facts'), true);
+      assert.equal(active('manage_skill'), false);
+      const exportFile = join(profile, 'v2.json');
+      const data = JSON.stringify({
+        version: 2,
+        facts: ['Use test runner violet.', { scope: 'elsewhere', content: 'private row' }],
+      });
+      writeFileSync(exportFile, data);
+      const preview = 'settings memory migrate dry-run ' + exportFile;
+      assert.match(await command(preview, false), /approval/);
+      const output = await command(preview);
+      assert.match(output, /V2 dry-run[\s\S]*ready[\s\S]*foreign/);
+      assert.doesNotMatch(output, /violet|private row/);
+      assert.equal(readFileSync(exportFile, 'utf8'), data);
+      assert.match(await command('settings memory', false), /pending=0/);
+    }
+    assert.match(await command('modules ' + name + ' off'), /generation \d+ active/);
+    if (name === 'memory') assert.equal(active('recall_facts'), false);
+    assert.match(await command('settings ' + name), /unavailable/);
+    assert.match(await command('status'), /✓ a/);
+  }
+  for (const key of ['AUTOLEARN_HOME', 'AUTOLEARN_SKILLS_DIR']) {
+    process.env[key] = join(profile, 'unapproved-root');
+    try {
+      assert.match(await command('modules memory on'), /rejected/);
+      assert.equal(JSON.parse(await command('modules')).memory, false);
+      assert.equal(existsSync(process.env[key]), false);
+    } finally {
+      delete process.env[key];
+    }
+  }
+  for (const [name, initial] of [
+    ['questions', true],
+    ['dynamicContext', true],
+    ['diagnostics', false],
+  ]) {
+    for (const enabled of [!initial, initial]) {
+      assert.match(await command('modules ' + name + (enabled ? ' on' : ' off')), /generation \d+ active/);
+      assert.equal(JSON.parse(await command('modules'))[name], enabled);
+      if (name === 'questions') assert.equal(active('ask_user_question'), enabled);
+      if (name === 'dynamicContext') assert.equal(active('load_skill'), enabled);
+      assert.match(await command('health'), /ready/);
+      assert.match(await command('status'), /✓ a/);
+    }
+  }
+  assert.equal(f.manager.getSessionId(), sessionId);
+  assert.equal(runner, session.extensionRunner);
+  assert.equal(f.requests.length, 2);
+  assert.equal(readFileSync(settings, 'utf8'), config);
+  assert.deepEqual(runner.getRegisteredCommands(), []);
   assert.deepEqual(f.errors, []);
   console.log('HOT PASS');
 } finally {

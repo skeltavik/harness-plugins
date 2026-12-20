@@ -68,7 +68,7 @@ The public schema is [src/pi/actions.ts](src/pi/actions.ts). Values below are to
 | codex, compact | Inspect optional checkpoint acceleration, enable with a non-secret accountLabel on the supported OAuth route, or disable it. Explicit compact requests a bounded Pi boundary. No credentials in the label. |
 | reload, rollback | Stage trusted installed code and profile settings or return to the previous in-memory generation. These actions never restart Pi or replay a turn. |
 
-Other tools include `todo`, `ask_user_question`, `read_artifact`, `load_skill`, optional reviewed knowledge tools and a single opt-in `web_search`. Questions and sensitive actions fail closed without an approval surface. Learning and suggestions default to off. Module availability is not consent to learn. Search requires explicit query approval. These features may consume quota outside the offline tests.
+Other tools include `todo`, `ask_user_question`, `read_artifact`, `load_skill`, optional reviewed knowledge tools and a single opt-in `web_search`. Questions and sensitive actions fail closed without an approval surface. Learning and suggestions default to off. When memory is enabled, both `AUTOLEARN_HOME` and `AUTOLEARN_SKILLS_DIR` must be unset so the module uses only its selected profile. Module availability is not consent to learn. Search requires explicit query approval. These features may consume quota outside the offline tests.
 
 ## Hot recovery
 
@@ -84,4 +84,4 @@ The selected Pi profile stores project state under `rook/<workspace-hash>/`. Pro
 
 Use separate profiles for old and new packages. Never copy credentials or edit old JSONL in place. Preview goal/task records only in an isolated copy. For knowledge, use settings with component memory and setting `migrate dry-run <absolute-export-path>`, then review only selected records. Never restore permissions or pending executions from an export. To roll back, ask the agent to pause or stop, inspect workers and unknown outcomes, preserve unmerged worktrees and private state, then return to the prior isolated profile. Verify old handlers and the workspace before resuming; never enable both catalogs together.
 
-See [Pi boundaries](docs/adr/001-pi-boundary.md) and [Durable ownership](docs/adr/002-durable-pilot.md).
+See the [migration inventory](docs/compatibility.md), [Pi boundaries](docs/adr/001-pi-boundary.md) and [Durable ownership](docs/adr/002-durable-pilot.md).

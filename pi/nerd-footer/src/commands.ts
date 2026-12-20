@@ -100,7 +100,7 @@ export function registerFooterCommand(
 				return;
 			}
 
-			if (sub === "modules") {
+			if (sub === "modules" || sub === "status") {
 				const enabled = MODULE_KEYS.filter((k) => current.modules[k]);
 				const disabled = MODULE_KEYS.filter((k) => !current.modules[k]);
 				const lines = [
