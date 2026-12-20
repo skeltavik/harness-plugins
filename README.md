@@ -21,13 +21,13 @@ See model and quota information in your terminal, or pick up the conversation wi
 **Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
 
 ```sh
-pi install git:github.com/skeltavik/harness-plugins@feat/rook-harness
+pi install git:github.com/skeltavik/harness-plugins
 ```
 
 **Prefer a local checkout or a single plugin?** Clone the repository outside your harnesses' extension directories. Then install the catalog or only the plugin you want:
 
 ```sh
-gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins" -- --branch feat/rook-harness
+gh repo clone skeltavik/harness-plugins "$HOME/src/harness-plugins"
 
 # Install the local catalog:
 pi install "$HOME/src/harness-plugins"
