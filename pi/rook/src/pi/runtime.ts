@@ -102,9 +102,11 @@ export function attach(
   pi.on('context_with_system', (e) => ({ messages: project(e.messages, hidden) }));
   pi.on('session_before_compact', async (e, ctx) => {
     try {
-      const remote = await codex.compact(e, ctx, hidden).catch(() => undefined);
+      const valid = codex.pin(ctx);
+      const remote = await codex.compact(e, ctx, hidden, valid).catch(() => undefined);
+      if (!valid()) return { cancel: true };
       if (remote) return remote;
-      return await compactText(e, ctx, controller?.state, hidden);
+      return await compactText(e, ctx, controller?.state, hidden, valid);
     } catch {
       ctx.ui.notify('Rook could not produce a bounded handoff. Inspect rook: status.', 'warning');
       return { cancel: true };

@@ -41,15 +41,42 @@ export function project(messages: ContextWithSystemEvent['messages'], hidden: Re
     };
   });
 }
+// Model resolution and transport preparation may await configuration or auth.
+// Snapshot values, not the mutable model object. Once invalid, the same
+// maintenance operation must not send its old history via another fallback.
+export function maintenanceScope(ctx: ExtensionContext) {
+  const session = ctx.sessionManager.getSessionId();
+  const leaf = ctx.sessionManager.getLeafId();
+  const selected = ctx.model;
+  const { provider, api, id, baseUrl } = selected ?? {};
+  const oauth = selected && ctx.modelRegistry.isUsingOAuth(selected);
+  const matches = (m: ExtensionContext['model']) =>
+    !!m && m.provider === provider && m.api === api && m.id === id && m.baseUrl === baseUrl;
+  let valid = !!selected;
+  return (resolved?: ExtensionContext['model']) => {
+    const m = ctx.model;
+    valid =
+      valid &&
+      !!m &&
+      matches(m) &&
+      (!resolved || matches(resolved)) &&
+      ctx.sessionManager.getSessionId() === session &&
+      ctx.sessionManager.getLeafId() === leaf &&
+      ctx.modelRegistry.isUsingOAuth(m) === oauth;
+    return valid;
+  };
+}
+
 export async function compactText(
   event: SessionBeforeCompactEvent,
   ctx: ExtensionContext,
   state?: Run,
   hidden: ReadonlySet<string> = hiddenTools,
+  valid = maintenanceScope(ctx),
 ) {
   const p = event.preparation,
     m = ctx.model;
-  if (!m || event.signal.aborted) return { cancel: true as const };
+  if (!m || event.signal.aborted || !valid()) return { cancel: true as const };
   const chunks: string[] = [];
   let size = 0;
   // Never send an unlimited native summary prompt or silently discard a prefix.
@@ -92,7 +119,15 @@ export async function compactText(
             },
           ],
         },
-        { signal, cacheRetention: 'none', maxRetries: 0, maxTokens: 2048 },
+        {
+          signal,
+          cacheRetention: 'none',
+          maxRetries: 0,
+          maxTokens: 2048,
+          onPayload: (_payload, resolved) => {
+            if (signal.aborted || !resolved || !valid(resolved)) throw Error('Stale summary destination');
+          },
+        },
       )
       .result();
     const summary = result.content
@@ -100,7 +135,7 @@ export async function compactText(
       .map((c) => c.text)
       .join('\n')
       .trim();
-    if (result.stopReason !== 'stop' || !summary || signal.aborted || ctx.model?.id !== m.id)
+    if (result.stopReason !== 'stop' || !summary || signal.aborted || !valid())
       return { cancel: true as const };
     summaries.push(summary);
   }

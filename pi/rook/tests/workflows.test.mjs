@@ -141,6 +141,42 @@ test('direct Bad Request is terminal and does not create a goal prompt or dispat
   assert.deepEqual(f.errors, []);
   assert.equal(f.manager.getEntries().filter((e) => e.type === 'custom_message').length, 0);
 });
+test('text compaction cancels between chunks if the provider or branch changes under the same model ID', async () => {
+  for (const change of ['provider', 'leaf', 'oauth']) {
+    const event = {
+      signal: new AbortController().signal,
+      preparation: {
+        firstKeptEntryId: 'cut',
+        tokensBefore: 32000,
+        turnPrefixMessages: [],
+        messagesToSummarize: [0, 1].map((timestamp) => ({
+          role: 'user',
+          content: 'a'.repeat(16000),
+          timestamp,
+        })),
+      },
+    };
+    let requests = 0;
+    const ctx = {
+      model: { id: 'fixture', provider: 'first', contextWindow: 32000 },
+      sessionManager: { getSessionId: () => 'session', getLeafId: () => 'cut' },
+      modelRegistry: {
+        isUsingOAuth: () => false,
+        streamSimple: () => ({
+          result: async () => {
+            requests++;
+            if (change === 'provider') ctx.model.provider = 'second';
+            if (change === 'leaf') ctx.sessionManager.getLeafId = () => 'other';
+            if (change === 'oauth') ctx.modelRegistry.isUsingOAuth = () => true;
+            return { stopReason: 'stop', content: [{ type: 'text', text: 'handoff' }] };
+          },
+        }),
+      },
+    };
+    assert.deepEqual(await compactText(event, ctx), { cancel: true }, change);
+    assert.equal(requests, 1);
+  }
+});
 test('bounded text recovery rejects invalid output, oversized input and disconnected maintenance', async () => {
   const event = {
     signal: new AbortController().signal,
@@ -151,7 +187,11 @@ test('bounded text recovery rejects invalid output, oversized input and disconne
       turnPrefixMessages: [],
     },
   };
-  const ctx = { model: { id: 'fixture', contextWindow: 32000 }, modelRegistry: {} };
+  const ctx = {
+    model: { id: 'fixture', contextWindow: 32000 },
+    sessionManager: { getSessionId: () => 'fixture', getLeafId: () => 'cut' },
+    modelRegistry: { isUsingOAuth: () => false },
+  };
   let requests = 0;
   const provide = (text) => {
     ctx.modelRegistry.streamSimple = () => {

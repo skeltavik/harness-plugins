@@ -14,7 +14,7 @@ import {
   type Saved,
   type Item,
 } from '../../../codex-compact/src/protocol.ts';
-import { project } from '../context/projection.ts';
+import { maintenanceScope, project } from '../context/projection.ts';
 import { measure } from '../context/bounds.ts';
 
 export const checkpoint = 'codex-compact/checkpoint-v1';
@@ -121,8 +121,18 @@ export class Codex {
       };
     }
   }
+  pin(ctx: ExtensionContext) {
+    const current = maintenanceScope(ctx);
+    const label = this.account;
+    return (resolved?: ExtensionContext['model']) => label === this.account && current(resolved);
+  }
   // V2 is maintenance only. Use its result for a portable text boundary, never replace Pi's kept tail.
-  async compact(event: SessionBeforeCompactEvent, ctx: ExtensionContext, hidden: ReadonlySet<string>) {
+  async compact(
+    event: SessionBeforeCompactEvent,
+    ctx: ExtensionContext,
+    hidden: ReadonlySet<string>,
+    valid = this.pin(ctx),
+  ) {
     const scope = this.scope(ctx),
       model = ctx.model,
       p = event.preparation;
@@ -140,6 +150,26 @@ export class Codex {
     );
     const signal = AbortSignal.any([event.signal, AbortSignal.timeout(90000)]);
     const capture = new Capture();
+    let triggered = false,
+      handedOff = false;
+    const checkedPayload = (raw: unknown, resolved: ExtensionContext['model']) => {
+      if (
+        signal.aborted ||
+        !resolved ||
+        !valid(resolved) ||
+        this.scope(ctx) !== scope ||
+        !object(raw) ||
+        !items(raw.input) ||
+        raw.model !== model.id ||
+        raw.store !== false ||
+        raw.stream !== true ||
+        raw.context_management ||
+        raw.previous_response_id ||
+        raw.input.some((item) => item.type === 'compaction' || item.type === 'compaction_trigger')
+      )
+        throw Error('Invalid V2 destination or input');
+      return { ...raw, input: raw.input };
+    };
     const result = await ctx.modelRegistry.complete(
       model,
       { messages },
@@ -148,27 +178,28 @@ export class Codex {
         transport: 'sse',
         maxRetries: 0,
         cacheRetention: 'none',
-        onPayload: (raw: unknown) => {
-          if (
-            !object(raw) ||
-            !items(raw.input) ||
-            raw.model !== model.id ||
-            raw.store !== false ||
-            !raw.stream ||
-            raw.context_management ||
-            raw.previous_response_id
-          )
-            throw Error('Unexpected V2 input');
-          const input = replay(saved, raw.input);
+        onPayload: (raw: unknown, resolved: ExtensionContext['model']) => {
+          const payload = checkedPayload(raw, resolved);
+          const input = replay(saved, payload.input);
           if (!input) throw Error('V2 prefix mismatch');
-          measure(input);
-          return { ...raw, input: [...input, trigger] };
+          payload.input = [...input, trigger];
+          measure(payload.input);
+          triggered = true;
+          return payload;
         },
         onProviderStreamEvent: (data: unknown) => capture.observe(data),
       },
     );
     const cp = capture.remoteCheckpoint();
-    if (signal.aborted || result.stopReason !== 'stop' || !cp || scope !== this.scope(ctx)) return;
+    if (
+      !triggered ||
+      signal.aborted ||
+      result.stopReason !== 'stop' ||
+      !cp ||
+      !valid() ||
+      scope !== this.scope(ctx)
+    )
+      return;
     const response = await ctx.modelRegistry.complete(
       model,
       {
@@ -187,12 +218,14 @@ export class Codex {
         maxRetries: 0,
         cacheRetention: 'none',
         maxTokens: 4096,
-        onPayload: (raw: unknown) => {
-          if (!object(raw) || !items(raw.input) || raw.input.at(-1)?.role !== 'user')
-            throw Error('Invalid handoff');
-          const input = [...raw.input.slice(0, -1), cp, raw.input.at(-1)];
-          measure(input);
-          return { ...raw, input };
+        onPayload: (raw: unknown, resolved: ExtensionContext['model']) => {
+          const payload = checkedPayload(raw, resolved);
+          const request = payload.input.at(-1);
+          if (request?.role !== 'user') throw Error('Invalid V2 handoff');
+          payload.input = [...payload.input.slice(0, -1), cp, request];
+          measure(payload.input);
+          handedOff = true;
+          return payload;
         },
       },
     );
@@ -202,6 +235,8 @@ export class Codex {
       .trim();
     if (
       signal.aborted ||
+      !valid() ||
+      !handedOff ||
       response.stopReason !== 'stop' ||
       !summary ||
       Buffer.byteLength(summary) > Math.min(24000, model.contextWindow - 8192) ||

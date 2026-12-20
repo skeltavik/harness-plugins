@@ -33,6 +33,39 @@ function pair(manager, id) {
   return { call, result };
 }
 
+test('Pi refuses a text summary routed elsewhere and persists no boundary or retry', async (t) => {
+  let api;
+  const f = await fixture(t, ['stop', 'stop'], {
+    extensions: [
+      (pi, dir) => {
+        api = attach(pi, dir);
+      },
+    ],
+  });
+  await f.session.prompt('A'.repeat(4096));
+  let attempts = 0,
+    sent = 0;
+  f.runtime.streamSimple = (m, _, options) => ({
+    result: async () => {
+      attempts++;
+      await options.onPayload({}, { ...m, baseUrl: 'https://other.invalid' });
+      sent++;
+      return { stopReason: 'stop', content: text('wrong route') };
+    },
+  });
+  await assert.rejects(f.session.compact());
+  assert.equal(attempts, 1);
+  assert.equal(sent, 0);
+  assert.equal(api.blocked(), true);
+  assert.equal(
+    f.manager.getBranch().some((e) => e.type === 'compaction'),
+    false,
+  );
+  await f.session.prompt('do not retry');
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(f.errors, []);
+});
+
 for (const timing of ['before', 'after'])
   test(
     'split turn keeps edited tool pairs and projected notices, edits ' + timing + ' the cut',

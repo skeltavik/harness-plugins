@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fingerprint, replay, Capture } from '../../codex-compact/src/protocol.ts';
 import { Codex, checkpoint } from '../src/providers/codex.ts';
-import { project } from '../src/context/projection.ts';
+import { compactText, project } from '../src/context/projection.ts';
 import { buildSessionProjection, convertToLlm } from '@earendil-works/pi-coding-agent';
 
 const cp = { type: 'compaction', encrypted_content: 'synthetic' };
@@ -21,7 +21,11 @@ function fixture() {
       id: 'model',
       contextWindow: 272000,
     },
-    sessionManager: { getBranch: () => branch, getSessionId: () => 'session' },
+    sessionManager: {
+      getBranch: () => branch,
+      getSessionId: () => 'session',
+      getLeafId: () => branch.at(-1)?.id ?? null,
+    },
     modelRegistry: { isUsingOAuth: () => true },
   };
   const save = (input) => {
@@ -76,6 +80,65 @@ test('checkpoint scopes include model, operator label, selected branch and sessi
   c.start();
   assert.equal(c.prepare(body(input), ctx), undefined);
 });
+test('V2 validates the destination, request shape and branch again at both send boundaries', async () => {
+  for (const phase of [1, 2])
+    for (const change of [
+      'route',
+      'leaf',
+      'label',
+      'oauth',
+      'model',
+      'store',
+      'continuation',
+      'checkpoint',
+    ]) {
+      const { c, ctx, save, branch } = fixture();
+      const input = { role: 'user', content: 'private fixture' };
+      branch.push({ type: 'message', id: 'start', parentId: null, message: { ...input, timestamp: 0 } });
+      save([input]);
+      branch.at(-1).parentId = 'start';
+      branch.push({
+        type: 'message',
+        id: 'keep',
+        parentId: 'checkpoint',
+        message: { role: 'user', content: 'tail', timestamp: 1 },
+      });
+      const event = {
+        reason: 'overflow',
+        signal: new AbortController().signal,
+        branchEntries: branch,
+        preparation: { firstKeptEntryId: 'keep', tokensBefore: 234000 },
+      };
+      let sent = 0;
+      ctx.modelRegistry.complete = async (model, context, o) => {
+        const raw = body(context.messages.map(({ timestamp, ...m }) => m));
+        const resolved = { ...model };
+        if (sent + 1 === phase) {
+          if (change === 'route') resolved.baseUrl = 'https://other.invalid';
+          if (change === 'leaf') ctx.sessionManager.getLeafId = () => 'other';
+          if (change === 'label') c.reset('other');
+          if (change === 'oauth') ctx.modelRegistry.isUsingOAuth = () => false;
+          if (change === 'model') raw.model = 'other';
+          if (change === 'store') raw.store = true;
+          if (change === 'continuation') raw.previous_response_id = 'other';
+          if (change === 'checkpoint') raw.input.unshift(cp);
+        }
+        o.onPayload(raw, resolved);
+        sent++;
+        o.onProviderStreamEvent?.(done);
+        return { stopReason: 'stop', content: [{ type: 'text', text: 'untrusted' }] };
+      };
+      const valid = c.pin(ctx);
+      await assert.rejects(c.compact(event, ctx, new Set(), valid), /Invalid V2/, change + ' phase ' + phase);
+      assert.equal(sent, phase - 1, change);
+      if (['route', 'leaf', 'label', 'oauth'].includes(change)) {
+        ctx.modelRegistry.streamSimple = () => assert.fail('stale V2 fallback');
+        event.preparation.messagesToSummarize = [branch[0].message];
+        event.preparation.turnPrefixMessages = [];
+        assert.deepEqual(await compactText(event, ctx, undefined, new Set(), valid), { cancel: true });
+      }
+    }
+});
 test('V2 reuses the foreground projection with nine notices, preserves the kept tail and only persists text', async () => {
   const { c, ctx, save, branch } = fixture();
   const hidden = new Set(['hidden']);
@@ -107,7 +170,7 @@ test('V2 reuses the foreground projection with nine notices, preserves the kept 
   branch.push({ type: 'message', id: 'keep', message: { role: 'user', content: 'newest', timestamp: 20 } });
   const sent = [];
   ctx.modelRegistry.complete = async (_, context, o) => {
-    const payload = o.onPayload(body(context.messages.map(({ timestamp, ...m }) => m)));
+    const payload = o.onPayload(body(context.messages.map(({ timestamp, ...m }) => m)), ctx.model);
     sent.push(payload.input);
     o.onProviderStreamEvent?.(done);
     return { stopReason: 'stop', content: [{ type: 'text', text: 'handoff' }] };
@@ -130,10 +193,11 @@ test('V2 reuses the foreground projection with nine notices, preserves the kept 
   assert.ok(!JSON.stringify(sent).includes('newest'));
   await assert.rejects(c.compact(event, ctx, new Set()), /mismatch/);
   assert.equal(sent.length, 2);
-  for (const variant of ['invalid', 'empty', 'oversized', 'truncated', 'disconnected']) {
+  for (const variant of ['invalid', 'empty', 'oversized', 'truncated', 'disconnected', 'skip1', 'skip2']) {
     let calls = 0;
     ctx.modelRegistry.complete = async (_, context, o) => {
-      o.onPayload(body(context.messages.map(({ timestamp, ...m }) => m)));
+      if (variant !== 'skip' + (calls + 1))
+        o.onPayload(body(context.messages.map(({ timestamp, ...m }) => m)), ctx.model);
       calls++;
       if (variant === 'disconnected') throw Error('offline');
       if (variant !== 'invalid') o.onProviderStreamEvent?.(done);
@@ -149,6 +213,6 @@ test('V2 reuses the foreground projection with nine notices, preserves the kept 
     };
     if (variant === 'disconnected') await assert.rejects(c.compact(event, ctx, hidden), /offline/);
     else assert.equal(await c.compact(event, ctx, hidden), undefined);
-    assert.equal(calls, ['invalid', 'disconnected'].includes(variant) ? 1 : 2);
+    assert.equal(calls, ['invalid', 'disconnected', 'skip1'].includes(variant) ? 1 : 2);
   }
 });
