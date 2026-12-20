@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Type } from 'typebox';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { Codex } from '../providers/codex.ts';
 import { Controller } from '../work/controller.ts';
 import { Artifacts } from '../context/bounds.ts';
 import { compactText, preview, project } from '../context/projection.ts';
@@ -16,6 +17,7 @@ export function source(ctx: ExtensionContext): Job['source'] {
   };
 }
 export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = source) {
+  const codex = new Codex();
   let controller: Controller | undefined;
   let artifacts: Artifacts | undefined;
   let failed = false;
@@ -47,6 +49,7 @@ export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = so
     await controller?.close();
     controller = undefined;
     const dir = join(profile, 'rook', key(ctx.cwd));
+    codex.reset();
     controller = new Controller(dir, ctx.cwd);
     artifacts = new Artifacts(join(dir, 'artifacts', key(ctx.sessionManager.getSessionId())));
     hidden = new Set();
@@ -74,6 +77,8 @@ export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = so
   pi.on('context_with_system', (e) => ({ messages: project(e.messages, hidden) }));
   pi.on('session_before_compact', async (e, ctx) => {
     try {
+      const remote = await codex.compact(e, ctx, hidden).catch(() => undefined);
+      if (remote) return remote;
       return await compactText(e, ctx, controller?.state);
     } catch {
       ctx.ui.notify('Rook could not produce a bounded handoff. Inspect /rook status.', 'warning');
@@ -90,8 +95,23 @@ export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = so
       controller.apply({ type: 'block', reason: 'Compaction failed' });
     render(ctx);
   });
-  pi.on('before_provider_request', (_, ctx) => {
-    if (failed) ctx.abort();
+  pi.on('turn_start', () => codex.start());
+  pi.on('turn_end', (e, ctx) => codex.finish(e, ctx));
+  pi.on('agent_end', () => codex.end());
+  pi.on('model_select', () => codex.reset());
+  pi.on('provider_stream_event', (e) => codex.observe(e.provider, e.model, e.data));
+  pi.on('before_provider_request', ({ payload }, ctx) => {
+    if (failed) {
+      ctx.abort();
+      return;
+    }
+    try {
+      return codex.prepare(payload, ctx);
+    } catch {
+      failed = true;
+      ctx.abort();
+      ctx.ui.notify('Checkpoint mismatch or oversized request. Use /compact or a fresh session.', 'error');
+    }
   });
   pi.on('agent_settled', (event, ctx) => {
     if (event.aborted && controller?.state?.phase === 'running')
@@ -183,6 +203,14 @@ export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = so
       const rest = words.join(' ');
       try {
         switch (cmd) {
+          case 'codex': {
+            if (!ctx.isIdle()) throw Error('Wait for the current turn');
+            if (rest === 'off') codex.reset();
+            else if (rest.startsWith('on ') && words.length === 2) codex.reset(words[1]);
+            else if (rest) throw Error('Use /rook codex on <non-secret-account-label> or /rook codex off');
+            ctx.ui.notify('Codex: ' + codex.status, 'info');
+            return;
+          }
           case 'goal': {
             const id = c.create(rest);
             pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id });

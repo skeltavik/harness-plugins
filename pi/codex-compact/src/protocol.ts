@@ -3,13 +3,41 @@ import { createHash } from 'node:crypto';
 export type Item = Record<string, unknown>;
 export const object = (x: unknown): x is Item => !!x && typeof x === 'object' && !Array.isArray(x);
 export const items = (x: unknown): x is Item[] => Array.isArray(x) && x.every(object);
-const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+// Same v1 digest as JSON.stringify(array), without allocating a transcript-sized string.
+// Only JSON data is accepted. Bound each item independently before serialization.
+export function fingerprint(input: readonly unknown[], limit = Infinity) {
+  const hash = createHash('sha256').update('[');
+  let bytes = 2;
+  for (let i = 0; i < input.length; i++) {
+    let remaining = 32 * 1024 * 1024;
+    const inspect = (v: unknown, depth: number) => {
+      if (depth > 64 || --remaining < 0) throw Error('Oversized provider item');
+      if (typeof v === 'string') remaining -= v.length;
+      else if (v && typeof v === 'object') {
+        for (const [k, child] of Object.entries(v)) {
+          remaining -= k.length;
+          inspect(child, depth + 1);
+        }
+      }
+      if (remaining < 0) throw Error('Oversized provider item');
+    };
+    inspect(input[i], 0);
+    const json = JSON.stringify(input[i]) ?? 'null';
+    if (i) { hash.update(','); bytes++; }
+    bytes += Buffer.byteLength(json);
+    if (bytes > limit) throw Error('Projected history exceeds byte budget');
+    hash.update(json);
+  }
+  return { bytes, hash: hash.update(']').digest('hex') };
+}
+const digest = (items: readonly unknown[]) => fingerprint(items).hash;
 const validCheckpoint = (x: unknown): x is Item => object(x) && x.type === 'compaction' &&
   typeof x.encrypted_content === 'string' && x.encrypted_content.trim().length > 0 && x.encrypted_content.length <= 8_388_608;
 
 // A checkpoint covers a prefix of Pi's *unmodified* wire input. The ordinary
 // transcript stays intact for branches, provider changes and recovery.
 export type Saved = {
+  scope?: string;
   model: string;
   mode: 'inline' | 'v2';
   count: number;

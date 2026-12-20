@@ -3,21 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Run } from '../kernel/run.ts';
 
-// Count in chunks: never create an array-sized JSON string. Items are plain provider data.
+import { fingerprint } from '../../../codex-compact/src/protocol.ts';
 export function measure(items: readonly unknown[], limit = 64 * 1024 * 1024) {
-  const hash = createHash('sha256').update('[');
-  let bytes = 2;
-  for (const [i, item] of items.entries()) {
-    if (i) {
-      hash.update(',');
-      bytes++;
-    }
-    const json = JSON.stringify(item) ?? 'null';
-    bytes += Buffer.byteLength(json);
-    if (bytes > limit) throw Error('Projected history exceeds byte budget');
-    hash.update(json);
-  }
-  return { bytes, hash: hash.update(']').digest('hex') };
+  return fingerprint(items, limit);
 }
 export function handoff(run: Run | undefined, history: string[], cap = 12000) {
   const header = [
