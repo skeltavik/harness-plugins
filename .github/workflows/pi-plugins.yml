@@ -66,6 +66,10 @@ jobs:
             sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" \
               pi/codex-compact/tests/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION" "$mode"
           done
+      - name: Check standalone Guardian in a disposable Pi profile (offline)
+        run: |
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- "$(command -v node)" \
+            pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"
 
   catalog-macos:
     name: Pi catalog / macOS / latest

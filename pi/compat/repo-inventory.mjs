@@ -6,6 +6,7 @@ export const repoRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)
 
 const piHostPackages = ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
 export const piPluginDirs = Object.freeze([
+	"pi/pi-guardian",
 	"pi/nerd-footer",
 	"pi/next-prompt",
 	"pi/auto-learn",

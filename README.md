@@ -12,11 +12,12 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) |
 | Build a local, reviewed knowledge library | [Auto-Learn (draft)](pi/auto-learn/README.md) |
 | Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) |
+| Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) |
 
 ## Pi
 
-**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Codex Web Search installs separately.
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), and Codex Compact. Use `pi config` to choose which extensions load. Pi Guardian and Codex Web Search install separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins
@@ -39,6 +40,10 @@ Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts 
 ### Codex Compact
 
 On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the configured context window. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Automatic Pi compaction tries Codex V2 first and only falls back to Pi when the input fits. See the optional Pi Goal adapter and Subagents compatibility notes below the installation instructions in the plugin README. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
+
+### Pi Guardian
+
+Guardian is opt-in. From the repository checkout, run `pi install ./pi/pi-guardian`. See [model setup and safety limits](pi/pi-guardian/README.md) before enabling it.
 
 ### Codex Web Search
 

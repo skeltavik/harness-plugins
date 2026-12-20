@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+*.log
+LOCAL.md
+.env
+.env.*
+auth.json
+mcp.json
+auto-mode*.json
+auto-mode*.jsonl
+auto-mode*.lock.sqlite*
