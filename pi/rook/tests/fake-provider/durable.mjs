@@ -18,7 +18,7 @@ const model = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 };
 export const request = { type: 'input', content: 'synthetic question', requestId: 'rook-1' };
-function response(reason, tokens = 20) {
+function response(reason, tokens = 20, text = 'synthetic answer') {
   return {
     role: 'assistant',
     api: model.api,
@@ -35,10 +35,10 @@ function response(reason, tokens = 20) {
     },
     stopReason: reason,
     ...(reason === 'error' ? { errorMessage: 'Bad Request' } : {}),
-    content: reason === 'stop' ? [{ type: 'text', text: 'synthetic answer' }] : [],
+    content: reason === 'stop' ? [{ type: 'text', text }] : [],
   };
 }
-export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop' } = {}) {
+export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop', text } = {}) {
   const calls = [],
     started = Promise.withResolvers();
   return {
@@ -51,7 +51,7 @@ export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop
         if (crash) process.exit(77); // child fixture only, after generation was durably admitted
         const stream = createAssistantMessageEventStream();
         const finish = (r) => {
-          const msg = response(r, tokens);
+          const msg = response(r, tokens, text);
           stream.push(
             ['error', 'aborted'].includes(r)
               ? { type: 'error', reason: r, error: msg }

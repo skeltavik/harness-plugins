@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { decide, createRun, ready, exhausted, type Run, type Event } from '../kernel/run.ts';
 import { Store } from '../storage/store.ts';
-import { execute, type Job } from './execution.ts';
+import type { Job } from './execution.ts';
+import { workers, type Mode } from '../workers/pool.ts';
 import { readRegistry, snapshot } from '../policy/access.ts';
 
 export class Controller {
@@ -53,7 +54,7 @@ export class Controller {
     this.state = result.state;
     return result;
   }
-  async run(source: Job['source'], model: Job['model'], files: string[] = []) {
+  async run(source: Job['source'], model: Job['model'], files: string[] = [], mode: Mode = 'solo') {
     if (this.active) throw Error('A job is already active');
     const run = this.state,
       task = run && ready(run);
@@ -61,7 +62,8 @@ export class Controller {
       throw Error('No executable task');
     if (this.store.pending(run.id).length)
       throw Error('Unconfirmed execution; inspect it before starting a new run');
-    const registry = readRegistry(snapshot(this.project, files));
+    const snapshots = snapshot(this.project, files);
+    const registry = readRegistry(snapshots);
     if (!this.store.lease(this.project, this.owner, Date.now(), 30000)) throw Error('Project is busy');
     const controller = new AbortController();
     this.active = controller;
@@ -80,31 +82,41 @@ export class Controller {
         AbortSignal.timeout(Math.max(1, state.deadline - Date.now())),
       ]);
       const requestId = run.id + ':' + task.id + ':' + state.version;
-      this.task = execute({
-        source,
-        model,
-        signal,
-        registry,
-        requestId,
-        database: join(this.folder, run.id + '.sqlite'),
-        prompt: [
-          'Goal: ' + run.objective,
-          'Current task: ' + task.title,
-          'Approved snapshots: ' + files.join(', '),
-          'Use only granted tools. Report verifiable evidence or blockers.',
-        ].join('\n'),
-        onIntent: (id) => this.apply({ type: 'confirmed' }, id),
-        onReceipt: (id) => this.store.confirm(requestId, id),
-        admit: () => {
-          const current = this.state!;
-          if (current.phase !== 'running' || exhausted(current, Date.now()))
-            throw Error('Run paused or over budget');
-          this.apply({ type: 'dispatch' });
+      this.task = workers(
+        mode,
+        {
+          source,
+          model,
+          signal,
+          registry,
+          requestId,
+          database: join(this.folder, run.id + '.sqlite'),
+          prompt: [
+            'Goal: ' + run.objective,
+            'Current task: ' + task.title,
+            'Approved snapshots: ' + files.join(', '),
+            'Use only granted tools. Report verifiable evidence or blockers.',
+          ].join('\n'),
+          onIntent: (id) => this.apply({ type: 'confirmed' }, id),
+          onReceipt: (receipt, id = requestId) => this.store.confirm(id, receipt),
+          admit: () => {
+            const current = this.state!;
+            if (current.phase !== 'running' || exhausted(current, Date.now()))
+              throw Error('Run paused or over budget');
+            this.apply({ type: 'dispatch' });
+          },
+          charge: (tokens) => {
+            this.apply({ type: 'usage', tokens });
+          },
         },
-        charge: (tokens) => {
-          this.apply({ type: 'usage', tokens });
+        {
+          dir: this.folder,
+          project: this.project,
+          run: run.id,
+          files: snapshots,
+          limit: state.limits.workers,
         },
-      });
+      );
       const result = await this.task;
       signal.throwIfAborted();
       this.apply({ type: 'wait', reason: 'Review evidence for ' + task.id });

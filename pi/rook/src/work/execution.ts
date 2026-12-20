@@ -17,7 +17,7 @@ export type Job = {
   charge: (usage: number) => void;
   admit: () => void;
   onIntent: (id: string) => void;
-  onReceipt: (id: string) => void;
+  onReceipt: (receipt: string, requestId?: string) => void;
 };
 
 // The provider is supplied by the interactive session, never rediscovered in the project.

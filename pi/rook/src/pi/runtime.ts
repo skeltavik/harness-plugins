@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Type } from 'typebox';
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Codex } from '../providers/codex.ts';
+import { Patches } from '../workers/patch.ts';
 import { Controller } from '../work/controller.ts';
 import { Artifacts } from '../context/bounds.ts';
 import { compactText, preview, project } from '../context/projection.ts';
@@ -222,11 +223,38 @@ export function attach(pi: ExtensionAPI, profile = getAgentDir(), transport = so
             c.apply({ type: 'add', task: { id: id ?? '', title: title.join(' '), after } });
             break;
           }
+          case 'diff':
+          case 'integrate':
+          case 'discard': {
+            if (!c.state || !ctx.isIdle()) throw Error('Select an idle project first');
+            const patches = new Patches(c.project, c.folder, c.state.id);
+            const { m, patch } = patches.inspect(words[0]);
+            if (cmd === 'diff') {
+              ctx.ui.notify(patch + '\\nDigest: ' + m.hash, 'info');
+              return;
+            }
+            if (
+              cmd === 'integrate' &&
+              (!ctx.hasUI ||
+                words[1] !== m.hash ||
+                !(await ctx.ui.confirm('Apply reviewed changes to ' + m.file + '?', patch)))
+            )
+              throw Error('Integration not approved');
+            patches.finish(m.id, cmd === 'discard' ? 'discard' : words[1]);
+            break;
+          }
+          case 'review':
+          case 'propose':
           case 'run':
           case 'resume': {
             if (failed || !ctx.model || !ctx.isIdle() || ctx.hasPendingMessages())
               throw Error('Wait for a healthy idle session and select a model');
-            const result = await c.run(transport(ctx), ctx.model, words);
+            const result = await c.run(
+              transport(ctx),
+              ctx.model,
+              words,
+              cmd === 'review' || cmd === 'propose' ? cmd : 'solo',
+            );
             const ref = artifacts?.put(result);
             ctx.ui.notify(result.slice(0, 2000) + '\nResult artifact: ' + ref, 'info');
             break;
