@@ -20,7 +20,11 @@ for (const [i, row] of rows.entries()) {
   assert.equal(row.mode, '--24h');
   assert.equal(row.version, '1.10.0');
   assert.equal(row.revision, revision);
-  assert.equal(Date.parse(row.started), start);
+  assert.equal(row.started, new Date(start).toISOString());
+  for (const field of ['elapsedMs', 'boundaries', 'summaries', 'maxInputBytes', 'maxJobBytes', 'peakKiB']) {
+    assert.ok(Number.isSafeInteger(row[field]) && row[field] >= 0, 'Invalid ' + field);
+    if (prior) assert.ok(row[field] >= prior[field], 'Decreasing ' + field);
+  }
   assert.equal(row.cycles, cycles);
   assert.equal(row.foreground, 12 * cycles);
   assert.equal(row.jobs, 2 * cycles);
@@ -32,6 +36,10 @@ for (const [i, row] of rows.entries()) {
     assert.equal(row.result, undefined);
     assert.ok(row.boundaries > (prior?.boundaries ?? 0));
     assert.ok(row.summaries > (prior?.summaries ?? 0));
+    const boundaries = row.boundaries - (prior?.boundaries ?? 0);
+    const summaries = row.summaries - (prior?.summaries ?? 0);
+    assert.ok(boundaries <= 12, 'More boundaries than successful foreground turns');
+    assert.ok(summaries >= boundaries && summaries <= 8 * boundaries, 'Unexpected text summary count');
   } else {
     assert.equal(row.result, '24h passed');
     assert.ok(row.elapsedMs >= 86400000);

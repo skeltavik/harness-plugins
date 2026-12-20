@@ -3,6 +3,8 @@ import {
   mkdirSync,
   readFileSync,
   writeFileSync,
+  constants,
+  fstatSync,
   readdirSync,
   lstatSync,
   unlinkSync,
@@ -37,6 +39,44 @@ export function handoff(run: Run | undefined, history: string[], cap = 12000) {
   }
   return [header, ...selected].join('\n');
 }
+// Pi also persists tool details, independently of model-visible content.
+// Inspect only plain data; never stringify the whole graph or call a custom serializer.
+export function detailsFit(value: unknown) {
+  let left = 64000;
+  function stringCost(s: string) {
+    return s.length > left ? left + 1 : Buffer.byteLength(JSON.stringify(s));
+  }
+  function visit(v: unknown, depth: number): boolean {
+    if (depth > 32 || --left < 0) return false;
+    if (v === null || v === undefined) return (left -= 4) >= 0;
+    if (typeof v === 'string') return (left -= stringCost(v)) >= 0;
+    if (typeof v === 'number' || typeof v === 'boolean') return (left -= JSON.stringify(v).length) >= 0;
+    if (typeof v !== 'object' || 'toJSON' in v || (left -= 2) < 0) return false;
+    if (Array.isArray(v)) {
+      if (v.length > left) return false;
+      for (let i = 0; i < v.length; i++) {
+        const d = Object.getOwnPropertyDescriptor(v, i);
+        if (!d || !('value' in d) || !visit(d.value, depth + 1)) return false;
+      }
+    } else {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== null && proto !== Object.prototype) return false;
+      for (const key in v) {
+        if (!Object.hasOwn(v, key)) continue;
+        if ((left -= stringCost(key) + 1) < 0) return false;
+        const d = Object.getOwnPropertyDescriptor(v, key);
+        if (!d || !('value' in d) || !visit(d.value, depth + 1)) return false;
+      }
+    }
+    return true;
+  }
+  try {
+    return visit(value, 0);
+  } catch {
+    return false;
+  }
+}
+
 export class Artifacts {
   readonly dir: string;
   private quota: number;
@@ -80,9 +120,24 @@ export class Artifacts {
   read(id: string, offset = 0) {
     if (!/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0)
       throw Error('Invalid artifact reference');
-    const info = lstatSync(join(this.dir, id));
-    if (!info.isFile() || info.size > 16 * 1024 * 1024) throw Error('Invalid artifact');
-    const data = readFileSync(join(this.dir, id), 'utf8');
+    let data: string;
+    try {
+      // Check and read the same file. Never forward a profile path in a tool error.
+      const fd = openSync(
+        join(this.dir, id),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.nlink !== 1 || info.size > 16 * 1024 * 1024)
+          throw Error('Invalid artifact');
+        data = readFileSync(fd, 'utf8');
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      throw Error('Invalid or unavailable artifact in this session');
+    }
     if (createHash('sha256').update(data).digest('hex') !== id) throw Error('Artifact checksum mismatch');
     return data.slice(offset, offset + 8192);
   }

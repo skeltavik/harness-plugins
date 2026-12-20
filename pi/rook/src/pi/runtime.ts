@@ -9,7 +9,7 @@ import { legacyPlan } from '../storage/import.ts';
 import { Codex } from '../providers/codex.ts';
 import { Patches } from '../workers/patch.ts';
 import { Controller } from '../work/controller.ts';
-import { Artifacts } from '../context/bounds.ts';
+import { Artifacts, detailsFit } from '../context/bounds.ts';
 import { compactText, preview, project } from '../context/projection.ts';
 import type { Job } from '../work/execution.ts';
 
@@ -182,6 +182,7 @@ export function attach(
     try {
       const content = preview(e.content, artifacts);
       if (content.some((c, i) => c !== e.content[i])) return { content, details: { bounded: true } };
+      if (!detailsFit(e.details)) return { details: { bounded: true } };
     } catch {
       return {
         content: [
