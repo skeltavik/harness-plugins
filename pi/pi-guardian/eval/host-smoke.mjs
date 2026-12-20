@@ -105,12 +105,25 @@ if (process.argv[2] !== "--isolated") {
 	assert(typeof installed === "string" && extras.length === 0, "Expected one local install in the clean profile");
 	assert.equal(resolve(agentDir, installed), source, "Pi CLI did not persist the staged package");
 	const indexedSkill = join(cwd, "additional-skill.md");
+	const credentialFixture = join(agentDir, "credential-fixture", "auth.json");
 	if (!webSearchOnly) writeFileSync(indexedSkill, "---\nname: additional-skill\ndescription: Offline skill fixture\n---\n\nFixture.");
 	const loader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
 		settingsManager,
-		...(webSearchOnly ? {} : { additionalSkillPaths: [indexedSkill] }),
+		...(webSearchOnly ? {} : {
+			additionalSkillPaths: [indexedSkill],
+			skillsOverride(base) {
+				const skill = base.skills.find(item => item.name === "additional-skill");
+				assert(skill, "Missing explicit synthetic skill");
+				// Neither entry comes from a user's profile. Model an index containing
+				// a disabled item and a misdirected path to a synthetic protected file.
+				return { ...base, skills: [...base.skills,
+					{ ...skill, name: "fixture-disabled", disableModelInvocation: true },
+					{ ...skill, name: "fixture-protected", filePath: credentialFixture, baseDir: dirname(credentialFixture) },
+				] };
+			},
+		}),
 		...(mcpAuthority ? { extensionFactories: [{ name: "mcp", builtin: true, factory: createMcpExtension() }] }
 			: { disabledBuiltinExtensions: ["mcp"] }),
 	});
@@ -156,7 +169,6 @@ if (process.argv[2] !== "--isolated") {
 				({ name, filePath }) => name === "additional-skill" && realpathSync(filePath) === realpathSync(indexedSkill),
 			), "Pi did not expose a configured skill path through the command context");
 			writeFileSync(join(cwd, "README.md"), "offline fixture");
-			const credentialFixture = join(agentDir, "credential-fixture", "auth.json");
 			mkdirSync(dirname(credentialFixture));
 			writeFileSync(credentialFixture, '{"marker":"must not dispatch"}');
 			execFileSync("git", ["init", "--quiet"], { cwd });
@@ -338,6 +350,44 @@ if (process.argv[2] !== "--isolated") {
 			const healthResult = session.agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "rook-health");
 			assert.match(healthResult?.content[0]?.text ?? "", /Rook generation 1 .*ready/, "Rook must be callable by the agent, not only registered");
 			assert.deepEqual(health, []);
+			// A top-level grant must not authorize its nested read. Use the actual
+			// installed tool, Pi's nested-call recorder, built-in read and Guardian.
+			const loadSkill = async (name, id = "load-" + name) => {
+				const calls = [[{ type: "toolCall", id, name: "load_skill", arguments: { name } }], [{ type: "text", text: "Done." }]];
+				let requests = 0;
+				session.agent.streamFunction = syntheticStream(calls, () => { requests++; });
+				await session.prompt("Load the indexed skill " + name + " using load_skill.");
+				assert.equal(requests, 2, "Unexpected foreground requests while loading " + name);
+				assert.deepEqual(calls, []);
+				const result = session.agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+				assert(result, "Missing tool result for " + name);
+				assert.doesNotMatch(JSON.stringify(result), /must not dispatch/);
+				return result;
+			};
+			const skillResult = await loadSkill("additional-skill");
+			assert.equal(skillResult.isError, false, JSON.stringify(skillResult));
+			assert.match(JSON.stringify(skillResult.content), /Offline skill fixture/);
+			assert.deepEqual(skillResult.nestedCalls?.calls.map(c => [c.name, c.status]), [["read", "ok"]]);
+			const activeTools = session.getActiveToolNames();
+			assert(activeTools.includes("read"));
+			try {
+				session.setActiveToolsByName(activeTools.filter(name => name !== "read"));
+				const inactive = await loadSkill("additional-skill", "load-no-read");
+				assert.equal(inactive.isError, true);
+				assert.match(JSON.stringify(inactive.content), /Unknown or disabled skill/);
+				assert.equal(inactive.nestedCalls, undefined);
+			} finally {
+				session.setActiveToolsByName(activeTools);
+			}
+			const disabled = await loadSkill("fixture-disabled");
+			assert.equal(disabled.isError, true);
+			assert.match(JSON.stringify(disabled.content), /Unknown or disabled skill/);
+			assert.equal(disabled.nestedCalls, undefined);
+			const protectedResult = await loadSkill("fixture-protected");
+			assert.equal(protectedResult.isError, true);
+			assert.deepEqual(protectedResult.nestedCalls?.calls.map(c => [c.name, c.status]), [["read", "error"]]);
+			assert.match(protectedResult.nestedCalls.calls[0].error, /one-time approval/);
+			console.log("Nested read: indexed skill loaded, disabled and inactive reads skipped, protected target denied.");
 			const generations = [[{ type: "text", text: "One synthetic report" }]];
 			const previousStream = registry.streamSimple;
 			registry.streamSimple = syntheticStream(generations);
@@ -416,12 +466,19 @@ if (process.argv[2] !== "--isolated") {
 	if (!webSearchOnly) {
 		const entries = readFileSync(join(agentDir, "auto-mode-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 		const fast = entries.filter(entry => entry.outcome === "fast_path");
-		assert.equal(fast.length, systemRg ? 4 : 3, "Expected fast-path metadata for safe Bash and built-in reads");
+		assert.equal(fast.filter(entry => entry.toolName === "bash").length, systemRg ? 3 : 2, "Unchanged safe Bash count");
+		assert.equal(fast.filter(entry => entry.toolName === "read").length, 2, "Expected one direct and one nested built-in read");
+		assert.equal(fast.length, systemRg ? 5 : 4, "Unexpected fast-path dispatch");
 		assert(fast.every(entry => !entry.prompted && !entry.summary && !entry.inputPreview), "Fast-path arguments were persisted");
 		const blocked = entries.filter(entry => entry.toolName === "bash" && entry.outcome === "blocked_auto");
 		assert.equal(blocked.length, 3, "Expected the credential read and two fail-closed Bash decisions");
 		assert(blocked.every(entry => entry.prompted === false));
 		assert(blocked.some(entry => entry.classifier === "sensitive-output-policy" && !entry.inputPreview));
+		const protectedReads = entries.filter(entry => entry.toolName === "read" && entry.classifier === "sensitive-output-policy");
+		assert.equal(protectedReads.length, 1, "Guardian must independently audit the nested protected read");
+		assert.equal(protectedReads[0].outcome, "blocked_user");
+		assert.equal(protectedReads[0].prompted, true);
+		assert.equal(protectedReads[0].inputPreview, undefined);
 		const writes = entries.filter(entry => entry.toolName === "write");
 		assert.deepEqual(writes.map(entry => entry.outcome), ["allowed_user", "allowed_turn_grant", "blocked_user"]);
 		assert.deepEqual(writes.map(entry => entry.prompted), [true, false, true]);
