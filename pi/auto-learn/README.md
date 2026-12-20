@@ -1,4 +1,4 @@
-# Auto-Learn (foundation / draft)
+# Auto-Learn
 
 A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional, local by default, and require separate consent for remote HTTPS.
 
@@ -20,7 +20,9 @@ Commands: `on`, `off`, `propose`, `passive`, `model`, `classifier`, `writer-skil
 
 ## Evidence-driven continual learning (opt in)
 
-[Live OpenCode Go study, 14 December 2026](research/go-trial-2026-12-14.md). Independent feedback review missed three natural corrections. Manually supplied training links yielded three exact answers in a separate diagnostic. The [paired repeat and post-trial changes](research/go-trial-repeat-2026-12-14.md) document three inconclusive conflict reviews and one wrong semantic match. In the [last live run](research/go-trial-final-2026-12-14.md) two links were approved but could not start comparison. The subsequent [adaptive evidence evaluation](research/adaptive.md) used offline model fixtures. Keep acquisition experimental. The optional live benchmark is pinned to Pi 1.10.0 and requires separate authorization. Offline tests use the package's frozen development dependencies.
+**Experimental: automatic learning from conversational corrections.** Auto-Learn can miss a correction or link it to the wrong fact. You can still review facts and skill changes without enabling automatic feedback detection.
+
+[Live OpenCode Go study, 14 December 2026](research/go-trial-2026-12-14.md). Independent feedback review missed three natural corrections. Manually supplied training links yielded three exact answers in a separate diagnostic. The [paired repeat and post-trial changes](research/go-trial-repeat-2026-12-14.md) document three inconclusive conflict reviews and one wrong semantic match. In the [last live run](research/go-trial-final-2026-12-14.md) two links were approved but could not start comparison. The subsequent [adaptive evidence evaluation](research/adaptive.md) used offline model fixtures. The optional live benchmark is pinned to Pi 1.10.0 and requires separate authorization. Offline tests use the package's frozen development dependencies.
 
 The following commands require no changes to existing projects. Feedback and skill replay are independent. See [protocol, examples, limits and offline results](research/continual.md).
 
