@@ -1,6 +1,8 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { AssistantMessageStreamEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { DisplayedTps, UsageStats } from "../types.ts";
+
+type AssistantMessageStreamEvent = { type: string; delta?: string; partial?: { usage?: { output?: number } } };
 
 interface CachedUsageStats {
 	sessionId: string;
@@ -33,7 +35,7 @@ export class UsageTracker {
 	}
 
 	computeUsageStats(ctx: ExtensionContext): UsageStats {
-		const sm = ctx.sessionManager;
+		const sm = ctx.sessionManager as ExtensionContext["sessionManager"] & { getEntryCount?(): number };
 		const sessionId = sm.getSessionId();
 		const leafId = sm.getLeafId();
 		const entryCount =

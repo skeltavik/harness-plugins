@@ -14,8 +14,8 @@ export type Job = {
   requestId: string;
   signal: AbortSignal;
   registry?: Registry;
-  charge: (usage: number) => void;
-  admit: () => void;
+  charge: (usage: number, reserved: number) => void;
+  admit: (reserved: number) => void;
   onIntent: (id: string) => void;
   onReceipt: (receipt: string, requestId?: string) => void;
 };
@@ -26,22 +26,27 @@ export function guarded(job: Job) {
   const { source, model, signal } = job;
   const models = createModels();
   models.getModel = (provider, id) => (provider === model.provider && id === model.id ? model : undefined);
-  const account = (m: AssistantMessage) => {
+  const account = (m: AssistantMessage, reserved: number) => {
     const u = m.usage;
-    job.charge(u.totalTokens || u.input + u.output + u.cacheRead + u.cacheWrite);
+    job.charge(u.totalTokens || u.input + u.output + u.cacheRead + u.cacheWrite, reserved);
     return m;
   };
-  function check(messages: readonly unknown[]) {
+  function check(
+    context: { messages: readonly unknown[]; systemPrompt?: string; tools?: readonly unknown[] },
+    requested?: number,
+  ) {
     signal.throwIfAborted();
-    const { bytes } = measure(messages);
+    const { bytes } = measure([context.systemPrompt ?? '', ...(context.tools ?? []), ...context.messages]);
     // Conservative UTF-8 upper estimate for text, including serialized tool data.
     const room = model.contextWindow - bytes - 4096;
     if (room < Math.min(8192, model.maxTokens)) throw Error('Insufficient context for a safe request');
-    job.admit();
-    return Math.min(room, model.maxTokens);
+    const cap = Math.min(room, model.maxTokens, requested ?? 8192, 8192);
+    const reserved = bytes + 4096 + cap;
+    job.admit(reserved);
+    return { cap, reserved };
   }
   models.streamSimple = (m, c, o) => {
-    const cap = check(c.messages);
+    const { cap, reserved } = check(c, o?.maxTokens);
     const stream = source.streamSimple(m, c, {
       ...o,
       maxRetries: 0,
@@ -51,11 +56,11 @@ export function guarded(job: Job) {
     // Durable awaits result() after reading the stream. Account exactly once.
     const result = stream.result.bind(stream);
     let pending: Promise<AssistantMessage> | undefined;
-    stream.result = () => (pending ??= result().then(account));
+    stream.result = () => (pending ??= result().then((m) => account(m, reserved)));
     return stream;
   };
   models.completeSimple = async (m, c, o) => {
-    const cap = check(c.messages);
+    const { cap, reserved } = check(c, o?.maxTokens);
     return account(
       await source.completeSimple(m, c, {
         ...o,
@@ -63,6 +68,7 @@ export function guarded(job: Job) {
         maxTokens: Math.min(cap, o?.maxTokens ?? cap),
         signal: o?.signal ? AbortSignal.any([signal, o.signal]) : signal,
       }),
+      reserved,
     );
   };
   return models;

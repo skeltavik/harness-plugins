@@ -116,6 +116,7 @@ export function preview(
   content: import('@earendil-works/pi-coding-agent').ToolResultEvent['content'],
   artifacts: Artifacts,
 ) {
+  if (content.length > 256) throw Error('Too many tool result blocks');
   let bytes = 0;
   const result = content.map((c) => {
     const value = c.type === 'text' ? c.text : c.data;
@@ -134,5 +135,7 @@ export function preview(
         ' bytes. Use read_artifact for a bounded excerpt.]',
     };
   });
+  if (result.reduce((n, c) => n + Buffer.byteLength(c.type === 'text' ? c.text : c.data), 0) > 192000)
+    throw Error('Combined preview too large');
   return result;
 }

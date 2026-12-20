@@ -62,7 +62,21 @@ test('two isolated workers return distinct structured reports and charge the sam
   );
   assert.equal(c.state.actions, 2);
   assert.equal(c.state.used, 40);
+  assert.deepEqual(
+    c.store.workers(c.state.id).map((w) => w.confirmed),
+    [true, true],
+  );
+  await assert.rejects(c.run(f.models, f.models.getModel(), [], 'review'), /Accept or reject/);
+  assert.equal(f.calls.length, 2);
   assert.deepEqual(c.store.pending(c.state.id), []);
+});
+test('an in-flight worker reserves its share of the parent token budget', { timeout: 5000 }, async (t) => {
+  const { c } = workspace(t);
+  c.state.limits.tokens = 14000;
+  const f = fake({ stall: true });
+  await assert.rejects(c.run(f.models, f.models.getModel(), [], 'review'));
+  assert.equal(f.calls.length, 1);
+  assert.equal(c.state.phase, 'blocked');
 });
 test('parent stop cancels both active workers with no extra generation', { timeout: 5000 }, async (t) => {
   const { c } = workspace(t),
@@ -85,6 +99,16 @@ test('non-Git projects cannot launch a writer', async (t) => {
   const { c } = workspace(t),
     f = fake();
   await assert.rejects(c.run(f.models, f.models.getModel(), ['src.ts'], 'propose'));
+  assert.deepEqual(f.calls, []);
+});
+test('an external Git filter blocks proposal creation without invoking a worker', async (t) => {
+  const { c, git } = workspace(t),
+    f = fake();
+  git('init', '-q');
+  git('add', 'src.ts');
+  git('commit', '-qm', 'base');
+  git('config', 'filter.synthetic.clean', 'false');
+  await assert.rejects(c.run(f.models, f.models.getModel(), ['src.ts'], 'propose'), /helpers/);
   assert.deepEqual(f.calls, []);
 });
 test('a Durable proposal stays out of the parent workspace until approved', async (t) => {

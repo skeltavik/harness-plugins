@@ -12,6 +12,12 @@
     "check": "node pi/compat/repo.mjs check",
     "bench:offline": "node pi/benchmarks/compare.mjs"
   },
+  "dependencies": {
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "typebox": "1.4.10"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
@@ -19,11 +25,7 @@
   },
   "pi": {
     "extensions": [
-      "./pi/nerd-footer/src/index.ts",
-      "./pi/pi-guardian/src/index.ts",
-      "./pi/next-prompt/src/index.ts",
-      "./pi/auto-learn/src/index.ts",
-      "./pi/codex-compact/src/index.ts"
+      "./pi/rook/src/index.ts"
     ]
   }
 }

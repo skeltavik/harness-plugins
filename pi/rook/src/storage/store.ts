@@ -11,7 +11,7 @@ export class Store {
     this.db = new DatabaseSync(file);
     chmodSync(file, 0o600);
     const schema = this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if (schema !== 0 && schema !== 1) {
+    if (schema !== 0 && schema !== 1 && schema !== 2) {
       this.close();
       throw Error('Incompatible Rook schema');
     }
@@ -20,7 +20,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, run TEXT NOT NULL, entry TEXT);
       CREATE TABLE IF NOT EXISTS leases(project TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
-      PRAGMA user_version=1; COMMIT;`);
+      CREATE TABLE IF NOT EXISTS inspections(action TEXT PRIMARY KEY, note TEXT NOT NULL);
+      PRAGMA user_version=2; COMMIT;`);
   }
   get(id: string): Run | undefined {
     const row = this.db.prepare('SELECT body FROM runs WHERE id=?').get(id);
@@ -44,11 +45,43 @@ export class Store {
     }
   }
   confirm(id: string, entry: string) {
-    this.db.prepare('UPDATE actions SET entry=? WHERE id=? AND entry IS NULL').run(entry, id);
+    const write = this.db.prepare('UPDATE actions SET entry=? WHERE id=? AND entry IS NULL').run(entry, id);
+    if (!write.changes && this.db.prepare('SELECT entry FROM actions WHERE id=?').get(id)?.entry !== entry)
+      throw Error('Unknown or conflicting receipt');
+  }
+  inspect(run: string, action: string, note: string) {
+    if (!note.trim() || note.length > 1024) throw Error('Provide an inspection note');
+    const result = this.db
+      .prepare(
+        `INSERT INTO inspections(action,note)
+      SELECT id,? FROM actions WHERE run=? AND id=? AND entry IS NULL`,
+      )
+      .run(note, run, action);
+    if (!result.changes) throw Error('Unknown or already confirmed execution');
+  }
+  recent() {
+    return this.db
+      .prepare('SELECT id FROM runs ORDER BY rowid DESC LIMIT 20')
+      .all()
+      .map((row) => String(row.id));
+  }
+  workers(run: string) {
+    return this.db
+      .prepare(
+        "SELECT id, entry IS NOT NULL AS confirmed, id IN (SELECT action FROM inspections) AS inspected FROM actions WHERE run=? AND id LIKE '%:worker:%' ORDER BY rowid",
+      )
+      .all(run)
+      .map((row) => ({
+        id: String(row.id),
+        confirmed: Boolean(row.confirmed),
+        inspected: Boolean(row.inspected),
+      }));
   }
   pending(run: string) {
     return this.db
-      .prepare('SELECT id FROM actions WHERE run=? AND entry IS NULL')
+      .prepare(
+        'SELECT id FROM actions WHERE run=? AND entry IS NULL AND id NOT IN (SELECT action FROM inspections)',
+      )
       .all(run)
       .map((r) => String(r.id));
   }

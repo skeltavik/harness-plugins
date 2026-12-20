@@ -33,11 +33,24 @@ function git(cwd: string, args: string[], input?: string) {
     },
   );
 }
+// Local Git attributes can invoke configured external programs even without a shell tool.
+function checkConfig(root: string) {
+  const keys = git(root, ['config', '--includes', '--name-only', '--list']).split('\n');
+  if (
+    keys.some((key) =>
+      /^(filter\.|diff\..*\.(command|textconv)$|diff\.external$|core\.sshcommand$|remote\..*\.promisor$|extensions\.partialclone$)/i.test(
+        key,
+      ),
+    )
+  )
+    throw Error('External Git helpers not permitted for proposals');
+}
 type Manifest = { id: string; file: string; base: string; before: string; hash: string; run: string };
 export function pin(root: string, file: string) {
   if (realpathSync(root) !== realpathSync(git(root, ['rev-parse', '--show-toplevel']).trim()))
     throw Error('Use the Git repository root');
   if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(file)) throw Error('Invalid source path');
+  checkConfig(root);
   const before = snapshot(root, [file]).get(file)!;
   const base = git(root, ['rev-parse', 'HEAD']).trim();
   if (
@@ -104,6 +117,7 @@ export class Patches {
     const m: Manifest = JSON.parse(readFileSync(tree + '.json', 'utf8'));
     if (m.id !== id || m.run !== this.run || readFileSync(this.claim(m.file), 'utf8') !== id)
       throw Error('Invalid claim');
+    checkConfig(tree);
     const patch = git(tree, ['diff', '--no-ext-diff', '--no-textconv', '--', m.file]);
     if (digest(patch) !== m.hash) throw Error('Patch changed; approval invalid');
     return { m, tree, patch };

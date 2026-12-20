@@ -98,7 +98,7 @@ function saveSettings(dir: string, path: string, enabled: boolean, model: ModelP
 	}
 }
 
-export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
+export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir(), allowed = () => true) {
 	const settingsPath = join(agentDir, "next-prompt.json");
 	let { enabled, model: preference } = loadSettings(settingsPath);
 	let suggestion: string | undefined;
@@ -143,7 +143,7 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	}
 
 	function canPredict(ctx: ExtensionContext): boolean {
-		return enabled && ctx.mode === "tui" && ctx.isIdle() && ctx.ui.getEditorText() === "";
+		return enabled && allowed() && ctx.mode === "tui" && ctx.isIdle() && ctx.ui.getEditorText() === "";
 	}
 
 	async function predict(ctx: ExtensionContext, activeModel: ChatModel, excerpt: string) {

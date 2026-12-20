@@ -46,6 +46,10 @@ if (process.argv[2] !== "--isolated") {
 			cpSync(join(repository, addon, "src"), staged, { recursive: true });
 			copyFileSync(join(repository, addon, "package.json"), join(installedSource, addon, "package.json"));
 		}
+		if (process.argv.includes("--working-plugins")) copyFileSync(join(repository, "package.json"), join(installedSource, "package.json"));
+		// Local Pi installs use the checkout's dependencies. Stage only the root npm ci tree,
+		// never a plugin's dev dependencies or the developer's Pi profile.
+		if (!webSearchOnly) cpSync(join(repository, "node_modules"), join(installedSource, "node_modules"), { recursive: true });
 		execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--isolated", ...argumentsForVersion, ...(webSearchOnly ? ["--web-search"] : []), ...(mcpAuthority ? ["--mcp-authority"] : [])], {
 			cwd,
 			env: {
@@ -141,10 +145,12 @@ if (process.argv[2] !== "--isolated") {
 			assert.equal(commands.filter((name) => name === "footer").length, 1, "Expected one Nerd Footer /footer command");
 			assert.equal(commands.filter((name) => name === "next-prompt").length, 1, "Expected one /next-prompt command");
 			assert.equal(commands.filter((name) => name === "autolearn").length, 1, "Expected one /autolearn command");
-			assert.equal(commands.filter((name) => name === "codex-compact").length, 1, "Expected one /codex-compact command");
+			assert.equal(commands.filter((name) => name === "rook").length, 1, "Expected one Rook command");
+			assert.equal(commands.includes("codex-compact"), false, "Two compaction owners");
+			assert.equal(manifest.pi.extensions.length, 1, "Expected one catalog entry point");
 			const learningTools = runner.getAllRegisteredTools().map(({ definition }) => definition.name);
-			for (const name of ["manage_skill", "recall_facts", "learn_from_feedback"]) {
-				assert.equal(learningTools.filter((tool) => tool === name).length, 1, "Expected one Auto-Learn tool: " + name);
+			for (const name of ["manage_skill", "recall_facts", "learn_from_feedback", "ask_user_question", "todo", "load_skill", "read_artifact"]) {
+				assert.equal(learningTools.filter((tool) => tool === name).length, 1, "Expected one Rook tool: " + name);
 			}
 			for (const event of ["session_start", "agent_settled", "tool_call", "tool_result"]) {
 				assert(runner.hasHandlers(event), `Guardian did not register ${event}`);
@@ -331,6 +337,15 @@ if (process.argv[2] !== "--isolated") {
 				registry.classify = fixtureClassifier;
 				console.log("Real MCP provenance: exact request dispatched the synthetic fixture; unasked and vetoed requests did not.");
 			}
+			const generations = [[{ type: "text", text: "One synthetic report" }]];
+			const previousStream = registry.streamSimple;
+			registry.streamSimple = syntheticStream(generations);
+			for (const cmd of ["goal Test installation", "add check Check installation", "run", "status"]) {
+				await runner.getCommand("rook").handler(cmd, runner.createCommandContext());
+			}
+			assert.match(notifications.at(-1)?.message, /waiting_user: Review evidence for check/, JSON.stringify(notifications.slice(-3)));
+			assert.equal(generations.length, 0);
+			registry.streamSimple = previousStream;
 			registry.getAvailable = realGetAvailable;
 			await runner.getCommand("auto").handler("stage2 session", runner.createCommandContext());
 			assert.equal(JSON.parse(readFileSync(join(agentDir, "auto-mode.json"), "utf8")).stage2Model, "session");

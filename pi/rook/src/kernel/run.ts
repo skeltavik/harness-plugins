@@ -24,6 +24,7 @@ export type Run = {
   actions: number;
   stalls: number;
   version: number;
+  review?: { task: string; result?: string };
   lastStep?: string;
   lastEvidence: number;
 };
@@ -61,6 +62,8 @@ export type Event =
   | { type: 'verify'; id: string; evidence: string; passed: boolean }
   | { type: 'pause' | 'block' | 'stop' | 'wait'; reason: string }
   | { type: 'resume' | 'compact' | 'recover' | 'confirmed' }
+  | { type: 'begin'; task: string }
+  | { type: 'report'; result: string }
   | { type: 'usage'; tokens: number }
   | { type: 'dispatch' }
   | { type: 'settle'; step: string; stop: string; queued: boolean };
@@ -96,10 +99,11 @@ export function decide(run: Run, event: Event, now: number): { state: Run; conti
     case 'verify': {
       if (!event.id || ready(r)?.id !== event.id || !event.evidence.trim() || event.evidence.length > 2048)
         throw Error('Expected evidence for the next eligible task');
+      delete r.review;
       if (!event.passed) return pause('Verification failed: ' + event.id, 'blocked');
       r.tasks = r.tasks.map((t) => (t.id === event.id ? { ...t, evidence: event.evidence } : t));
       if (r.tasks.every((t) => t.evidence)) return pause('All tasks verified', 'completed');
-      return done();
+      return pause('Evidence accepted. Ready for the next task.');
     }
     case 'pause':
       return pause(event.reason);
@@ -109,6 +113,15 @@ export function decide(run: Run, event: Event, now: number): { state: Run; conti
       return pause(event.reason, 'waiting_user');
     case 'stop':
       return pause(event.reason, 'cancelled');
+    case 'begin':
+      if (r.phase !== 'running' || r.review || ready(r)?.id !== event.task)
+        throw Error('Invalid task dispatch');
+      r.review = { task: event.task };
+      return done();
+    case 'report':
+      if (!r.review || r.phase !== 'running') throw Error('Unexpected report');
+      r.review = { ...r.review, result: event.result };
+      return pause('Review evidence for ' + r.review.task, 'waiting_user');
     case 'resume': {
       const reason = exhausted(r, now);
       if (reason) return pause(reason, 'blocked');

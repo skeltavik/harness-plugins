@@ -47,6 +47,7 @@ jobs:
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Testing upstream Pi %s\n' "$version"
+          npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
           dirs="$(node pi/compat/plugin-dirs.mjs)"
           for dir in $dirs; do
             bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
@@ -92,6 +93,7 @@ jobs:
             'https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest'
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
           bun install --cwd pi/pi-guardian --registry https://registry.npmjs.org --ignore-scripts
       - name: Exercise the built-in Bash dispatch with a synthetic provider
         run: node pi/pi-guardian/eval/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"

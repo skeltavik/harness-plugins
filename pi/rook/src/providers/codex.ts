@@ -190,7 +190,9 @@ export class Codex {
         onPayload: (raw: unknown) => {
           if (!object(raw) || !items(raw.input) || raw.input.at(-1)?.role !== 'user')
             throw Error('Invalid handoff');
-          return { ...raw, input: [...raw.input.slice(0, -1), cp, raw.input.at(-1)] };
+          const input = [...raw.input.slice(0, -1), cp, raw.input.at(-1)];
+          measure(input);
+          return { ...raw, input };
         },
       },
     );
@@ -198,7 +200,14 @@ export class Codex {
       .flatMap((c) => (c.type === 'text' ? [c.text] : []))
       .join('\n')
       .trim();
-    if (signal.aborted || response.stopReason !== 'stop' || !summary || scope !== this.scope(ctx)) return;
+    if (
+      signal.aborted ||
+      response.stopReason !== 'stop' ||
+      !summary ||
+      Buffer.byteLength(summary) > Math.min(24000, model.contextWindow - 8192) ||
+      scope !== this.scope(ctx)
+    )
+      return;
     this.status = 'V2 handoff prepared';
     return {
       compaction: {
