@@ -41,7 +41,12 @@ export function project(messages: ContextWithSystemEvent['messages'], hidden: Re
     };
   });
 }
-export async function compactText(event: SessionBeforeCompactEvent, ctx: ExtensionContext, state?: Run) {
+export async function compactText(
+  event: SessionBeforeCompactEvent,
+  ctx: ExtensionContext,
+  state?: Run,
+  hidden: ReadonlySet<string> = hiddenTools,
+) {
   const p = event.preparation,
     m = ctx.model;
   if (!m || event.signal.aborted) return { cancel: true as const };
@@ -64,7 +69,7 @@ export async function compactText(event: SessionBeforeCompactEvent, ctx: Extensi
   if (p.previousSummary) add(p.previousSummary);
   for (const list of [p.messagesToSummarize, p.turnPrefixMessages]) {
     for (const entry of list) {
-      const text = serializeConversation(convertToLlm([entry]));
+      const text = serializeConversation(convertToLlm(project([entry], hidden)));
       if (text) add(text);
     }
   }

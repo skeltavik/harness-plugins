@@ -107,17 +107,40 @@ test('artifact quota refuses new data, preserves references and rejects partial 
   assert.throws(() => store.read('a'.repeat(64)), /Invalid/);
   await c.close();
 });
+test('a recovery anchor affects only its own session and descendants until a strictly newer boundary', async (t) => {
+  const { c } = workspace(t);
+  const a = { id: 'a', type: 'message' },
+    b = { id: 'b', type: 'compaction' },
+    d = { id: 'd', type: 'compaction' };
+  c.store.blockRecovery('one', 'b');
+  c.store.blockRecovery('one', 'b');
+  assert.equal(c.store.recoveryBlocked('one', [a, b]), true);
+  assert.equal(c.store.recoveryBlocked('one', [a, b, d]), false);
+  assert.equal(c.store.recoveryBlocked('one', [a, b]), true);
+  assert.equal(c.store.recoveryBlocked('one', [a, d]), false);
+  assert.equal(c.store.recoveryBlocked('one', [a]), false);
+  assert.equal(c.store.recoveryBlocked('two', [a, b]), false);
+  c.store.blockRecovery('two', null);
+  assert.equal(c.store.recoveryBlocked('two', [a]), true);
+  assert.equal(c.store.recoveryBlocked('two', [a, b]), false);
+  await c.close();
+});
 test('schema migration preserves existing runs and incompatible snapshots fail closed', async (t) => {
   const { c, root, id } = workspace(t);
   await c.close();
   const path = join(root, 'rook.sqlite');
   const db = new DatabaseSync(path);
-  db.exec('DROP TABLE inspections; PRAGMA user_version=1');
-  const store = new Store(root);
-  assert.equal(store.get(id).objective, 'synthetic objective');
-  assert.deepEqual(store.pending(id), []);
-  store.close();
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
+  db.prepare('INSERT INTO actions VALUES(?,?,NULL)').run('pending', id);
+  for (const old of [1, 2]) {
+    if (old === 1) db.exec('DROP TABLE inspections');
+    db.exec('DROP TABLE recovery_blocks; PRAGMA user_version=' + old);
+    const store = new Store(root);
+    assert.equal(store.get(id).objective, 'synthetic objective');
+    assert.deepEqual(store.pending(id), ['pending']);
+    assert.equal(store.recoveryBlocked('session', []), false);
+    store.close();
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+  }
   db.exec('PRAGMA user_version=99');
   db.close();
   assert.throws(() => new Store(root), /Incompatible/);

@@ -27,13 +27,13 @@ export const model = {
 export async function fixture(
   t,
   script,
-  { extensions = [], tools = [], settings = {}, autoBind = true } = {},
+  { extensions = [], tools = [], settings = {}, autoBind = true, disk } = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'rook-test-'));
+  const root = disk?.root ?? mkdtempSync(join(tmpdir(), 'rook-test-'));
   const cwd = join(root, 'workspace'),
     agentDir = join(root, 'profile');
-  mkdirSync(cwd);
-  mkdirSync(agentDir);
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(agentDir, { recursive: true });
   const trace = [],
     requests = [],
     errors = [];
@@ -71,7 +71,12 @@ export async function fixture(
     },
     ...settings,
   });
-  const manager = SessionManager.inMemory(cwd);
+  const sessions = join(agentDir, 'sessions');
+  const manager = !disk
+    ? SessionManager.inMemory(cwd)
+    : disk.file
+      ? SessionManager.open(disk.file, sessions, cwd)
+      : SessionManager.create(cwd, sessions);
   const { session } = await createAgentSession({
     model,
     modelRuntime: runtime,
@@ -85,7 +90,8 @@ export async function fixture(
   });
   t.after(() => {
     session.dispose();
-    rmSync(root, { recursive: true, force: true });
+    // A disk fixture is owned by the parent test across process exits.
+    if (!disk) rmSync(root, { recursive: true, force: true });
   });
   const bind = () =>
     session.bindExtensions({

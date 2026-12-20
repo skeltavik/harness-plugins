@@ -11,7 +11,7 @@ export class Store {
     this.db = new DatabaseSync(file);
     chmodSync(file, 0o600);
     const schema = this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if (schema !== 0 && schema !== 1 && schema !== 2) {
+    if (schema !== 0 && schema !== 1 && schema !== 2 && schema !== 3) {
       this.close();
       throw Error('Incompatible Rook schema');
     }
@@ -21,7 +21,27 @@ export class Store {
       CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, run TEXT NOT NULL, entry TEXT);
       CREATE TABLE IF NOT EXISTS leases(project TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS inspections(action TEXT PRIMARY KEY, note TEXT NOT NULL);
-      PRAGMA user_version=2; COMMIT;`);
+      CREATE TABLE IF NOT EXISTS recovery_blocks(session TEXT NOT NULL, leaf TEXT NOT NULL, PRIMARY KEY(session,leaf));
+      PRAGMA user_version=3; COMMIT;`);
+  }
+  blockRecovery(session: string, leaf: string | null) {
+    this.db.prepare('INSERT OR IGNORE INTO recovery_blocks VALUES(?,?)').run(session, leaf ?? '');
+  }
+  recoveryBlocked(session: string, branch: readonly { id: string; type: string }[]) {
+    const anchors = new Set(
+      this.db
+        .prepare('SELECT leaf FROM recovery_blocks WHERE session=?')
+        .all(session)
+        .map((row) => String(row.leaf)),
+    );
+    if (!anchors.size) return false;
+    // Keep old anchors: switching back behind a repaired boundary must restore the block.
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i]!;
+      if (anchors.has(entry.id)) return true;
+      if (entry.type === 'compaction') return false;
+    }
+    return anchors.has('');
   }
   get(id: string): Run | undefined {
     const row = this.db.prepare('SELECT body FROM runs WHERE id=?').get(id);

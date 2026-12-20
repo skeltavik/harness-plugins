@@ -77,7 +77,9 @@ export function attach(
     const recovery = branch.findLast(
       (e) => e.type === 'compaction' || (e.type === 'custom' && e.customType === recoveryMarker),
     );
-    failed = recovery?.type === 'custom';
+    failed =
+      recovery?.type === 'custom' ||
+      controller.store.recoveryBlocked(ctx.sessionManager.getSessionId(), branch);
     metrics.boundary = branch.findLast((e) => e.type === 'compaction')?.id ?? 'none';
     const link = branch.findLast((e) => e.type === 'custom' && e.customType === marker);
     if (tree) pi.appendEntry(marker, { session: ctx.sessionManager.getSessionId(), id: null });
@@ -102,7 +104,7 @@ export function attach(
     try {
       const remote = await codex.compact(e, ctx, hidden).catch(() => undefined);
       if (remote) return remote;
-      return await compactText(e, ctx, controller?.state);
+      return await compactText(e, ctx, controller?.state, hidden);
     } catch {
       ctx.ui.notify('Rook could not produce a bounded handoff. Inspect rook: status.', 'warning');
       return { cancel: true };
@@ -116,8 +118,9 @@ export function attach(
   function blockRecovery(ctx: ExtensionContext) {
     if (failed) return;
     failed = true;
-    render(ctx);
     try {
+      // Pi JSONL and SQLite are separate commits. Guard this branch before changing the run.
+      current().store.blockRecovery(ctx.sessionManager.getSessionId(), ctx.sessionManager.getLeafId());
       if (controller?.state)
         controller.apply({
           type: 'block',
@@ -125,6 +128,7 @@ export function attach(
         });
     } finally {
       pi.appendEntry(recoveryMarker, {});
+      render(ctx);
     }
   }
   pi.on('session_compact_failed', (_, ctx) => blockRecovery(ctx));
