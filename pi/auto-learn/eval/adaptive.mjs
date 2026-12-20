@@ -46,7 +46,7 @@ export async function adaptiveTrial(){
   const scope=project=>"repo:"+hash(join(root,project));
   const model={provider:"openai",api:"openai-responses",id:"offline",name:"Offline",baseUrl:"https://fixture.invalid",
     input:["text"],reasoning:false,contextWindow:16384,maxTokens:1024,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
-  const setup=["on","memory compare on","feedback synthetic/decision"];
+  const setup=["on","feedback review","memory compare on","feedback synthetic/decision"];
   let replayed=0;
   async function session(project,commands,inputs,value,probe,record){
     const cwd=join(root,project);

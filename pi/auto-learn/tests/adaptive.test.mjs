@@ -35,6 +35,7 @@ async function setup(t,{compare=true,expires_at=null}={}){
   t.after(()=>{p.stop();s.close();rmSync(dir,{recursive:true,force:true});});
   p.start();
   await p.command("on");
+  await p.command("feedback review");
   await p.command("memory suggest on");
   if(compare)await p.command("memory compare on");
   const id=s.addFact({scope,content,source:"review:fixture",expires_at});

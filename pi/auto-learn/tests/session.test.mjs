@@ -72,7 +72,19 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     assert.deepEqual(turns,[]);
     assert.deepEqual(dialogs,[]);
 
-    // The session model abstains, then acknowledges the answer without using a tool.
+    // An ordinary enabled project: no extra tool turn, model, or permission dialog.
+    const extra=store.addFact({scope,content:"Redwood service team.",source:"review:fixture"});
+    turns.push({type:"text",text:"Unknown."},{type:"text",text:"Understood."});
+    const beforeCorrection=requests.length;
+    await session.prompt("Who handles parcel returns?");
+    await session.prompt("Correctie: Redwood service team.");
+    assert.equal(requests.length,beforeCorrection+2);
+    assert.deepEqual(dialogs,[]);
+    assert.ok(store.recallExamples(scope).some(row=>row.label===extra));
+    assert.equal(store.db.prepare("SELECT count(*) n FROM recall_confirmations").get().n,0);
+
+    // In optional review mode, the session model abstains and a person approves.
+    await session.prompt("/autolearn feedback review");
     await session.prompt("/autolearn memory suggest on");
     const route=store.addFact({scope,content:"Dispatch via Elm Grove.",source:"review:fixture"});
     turns.push({type:"text",text:"I don't know."},{type:"text",text:"Understood."});
@@ -82,7 +94,7 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
     assert.deepEqual(dialogs[0].options,["Skip","Link fact"]);
     assert.match(dialogs[0].title,/How should I send the parcels\?/);
     assert.match(dialogs[0].title,/Dispatch via Elm Grove\./);
-    assert.deepEqual(store.recallExamples(scope).map(example=>example.label).sort(),[id,route].sort());
+    assert.deepEqual(store.recallExamples(scope).map(example=>example.label).sort(),[id,route,extra].sort());
     assert.deepEqual(turns,[]);
 
     // Check Pi's real per-turn system section patches, not only the hook fixture.
@@ -121,11 +133,15 @@ test("Pi dispatches feedback from a normal follow-up through the active session 
       return {stopReason:"stop",answers:Object.fromEntries(Object.keys(questions).map(k=>
         [k,{type:"bool",probability:k==="correction"?1:0}]))};
     });
+    await session.prompt("/autolearn feedback background");
     await session.prompt("/autolearn feedback fixture/feedback");
+    const before=dialogs.length;
     const question="Where do the boxes go?",followUp="Actually, dispatch via Elm Grove.";
     turns.push({type:"text",text:"Unknown."},{type:"text",text:"Thanks."});
     await session.prompt(question);
     await session.prompt(followUp);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(dialogs.length,before);
     assert.deepEqual(calls,[{question,answer:"Unknown.",followUp}]);
     assert.deepEqual(store.recallExamples(scope).filter(e=>e.label===route).length,2);
   } finally {
@@ -213,7 +229,7 @@ test("fresh Pi conversations compare disabled learning, reviewed corrections, pa
   assert.deepEqual(await conversation("orchard",[],[...dialogue,probe]),Array(10).fill(false));
   assert.equal(classifications.length,0);
   assert.equal(store.recallExamples(scope("orchard")).length,0);
-  await conversation("orchard",["on","memory semantic on","feedback fixture/decision"],dialogue);
+  await conversation("orchard",["on","feedback review","memory semantic on","feedback fixture/decision"],dialogue);
   assert.equal(approvals.length,3);
   const reviewed=classifications.filter(c=>c.followUp===correction);
   assert.equal(reviewed.length,6);

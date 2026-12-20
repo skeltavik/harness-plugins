@@ -106,7 +106,7 @@ test("a new fact is screened, shown, confirmed in chat and trained against the o
     project.answered(question,answer);project.input(reply);project.prepare(reply);
   }
   try{
-    project.start();await project.command("on");await project.command("classifier fixture/classifier");
+    project.start();await project.command("on");await project.command("feedback review");await project.command("classifier fixture/classifier");
     for(const shown of [false,true]){
       project.input(question);follow(question,"Use the main queue.",correction);
       assert.ok(!(await invoke("propose",content)).isError);

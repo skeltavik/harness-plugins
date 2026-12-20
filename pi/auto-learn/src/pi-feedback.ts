@@ -28,8 +28,9 @@ export async function feedbackClassifier(ctx:ExtensionContext, spec:string, bind
 }
 
 export async function classifyFeedback(ctx:ExtensionContext, grant:FeedbackGrant,
-  state:Record<string,string>, current:()=>boolean, bindings?:FeedbackBindings) {
-  const signal = AbortSignal.timeout(8000);
+  state:Record<string,string>, current:()=>boolean, bindings?:FeedbackBindings, cancel?:AbortSignal) {
+  const deadline = AbortSignal.timeout(8000);
+  const signal = cancel ? AbortSignal.any([cancel,deadline]) : deadline;
   const sessionId = ctx.sessionManager.getSessionId();
   const valid = () => !signal.aborted && current() && sessionId===ctx.sessionManager.getSessionId();
   const bound = async () => {

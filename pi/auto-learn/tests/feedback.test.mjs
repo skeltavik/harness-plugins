@@ -56,6 +56,7 @@ function setup(t,feedbackBindings){
 
 test("independent local acquisition, no tools, approval is scoped and revocable",async t=>{
   const {p,host,s,controls,exchange,calls,choices,model}=setup(t);
+  await p.command("feedback review");
   await p.command("on");
   const id=s.addFact({scope:p.scope,content:followUp,source:"review:test"});
   await exchange();
@@ -231,6 +232,7 @@ test("one fresh content check uses the same opaque binding, fields and deadline,
   const bindings=new Map([["unknown/local",{identity:"pipe",remote:false}]]);
   const {model,p,controls,calls,choices,exchange,s}=setup(t,bindings);
   model.provider="unknown";
+  await p.command("feedback review");
   model.api="local-queue";
   delete model.baseUrl;
   await p.command("on");

@@ -396,7 +396,36 @@ export class Store {
     return this.db.prepare("SELECT signature,label FROM recall_examples WHERE scope=? AND json_type(signature,'$.order')='array'").all(scope)
       .map(row=>({...JSON.parse(row.signature),label:row.label}));
   }
+  // Automatic corrections are unverified hints, never reviewed facts, transferable
+  // training examples or authority. Keep only the answer and a keyed exact lookup.
+  correction(scope,question){
+    const key=this.get("recall-key",null);
+    const example=key&&signature(question,key,scope);
+    if(example&&this.db.prepare("SELECT 1 FROM recall_examples WHERE scope=? AND signature=?").get(scope,JSON.stringify(example)))return;
+    const memory=this.get("corrections:"+scope,null);
+    if(!memory)return;
+    const id=createHmac("sha256",memory.key).update(question.trim().normalize("NFC")).digest("hex");
+    const content=memory.rows.find(row=>row.id===id)?.content;
+    if(content&&deterministic(content).status==="clean"&&!this.factIssue(scope,content,true))return content;
+  }
+  rememberCorrection(scope,question,content){
+    if(!standingLookup(question,true)||!standingLookup(content,false)||/[?？؟]/u.test(content))return;
+    this.tx(()=>{
+      if(this.factIssue(scope,content,true))return;
+      const name="corrections:"+scope;
+      const {key,rows}=this.get(name,null)??{key:randomBytes(32).toString("hex"),rows:[]};
+      const id=createHmac("sha256",key).update(question.trim().normalize("NFC")).digest("hex");
+      const prior=rows.find(row=>row.id===id);
+      // A disagreement withdraws the hint instead of replacing it silently.
+      if(prior) {
+        if(prior.content!==content)prior.content=null;
+      }else rows.push({id,content});
+      this.set(name,{key,rows:rows.slice(-64)});
+    });
+  }
   clearRecall(scope){this.tx(()=>{
+    this.set("recall-generation:"+scope,randomUUID());
+    this.db.prepare("DELETE FROM kv WHERE key=?").run("corrections:"+scope);
     this.db.prepare("DELETE FROM recall_examples WHERE scope=?").run(scope);
     const grant=this.comparison(scope);
     if(grant.id)this.set("compare:"+scope,{...grant,id:randomUUID()});

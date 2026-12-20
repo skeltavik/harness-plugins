@@ -21,6 +21,12 @@ export const feedbackQuestions = Object.fromEntries(Object.entries(classes).map(
   },
 ]));
 
+// A literal overlap alone is not consent or evidence of correction. The local
+// fallback accepts only a clearly marked statement, not arbitrary task text.
+export function markedCorrection(text) {
+  return /^(?:correctie|correction|actually|eigenlijk|in feite|ter correctie|nee|no)[:,]\s+(.+)$/iu.exec(text)?.[1]?.trim();
+}
+
 export function feedbackState(question, answer, followUp) {
   const values = [question, answer, followUp];
   if (values.every((v,i) => typeof v === "string" && v.trim() && v.length <= (i === 1 ? 1200 : 2000)

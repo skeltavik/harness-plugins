@@ -88,7 +88,11 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
           handlers.get("before_agent_start")({ prompt, systemPromptOptions }, ctx);
           return systemPromptOptions.sections;
         },
-        settle: (aborted=false) => handlers.get("agent_settled")({aborted},ctx),
+        async settle(aborted=false) {
+          await handlers.get("agent_settled")({aborted},ctx);
+          // Let resolved fake classifiers drain. Never wait for a pending provider.
+          await new Promise(resolve=>setImmediate(resolve));
+        },
         stop: () => handlers.get("session_shutdown")({}, ctx),
       };
     },

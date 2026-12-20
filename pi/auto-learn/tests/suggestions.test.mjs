@@ -37,6 +37,7 @@ test("replay missed feedback: a simulated user links the reviewed answer, never 
     const project = host.context(language), {scope} = project;
     project.start();
     await project.command("on");
+    await project.command("feedback review");
     await project.command("memory suggest on");
     const [target] = facts.map(content => store.addFact({scope,content,source:"review:test"}));
     assert.deepEqual(store.recall(scope, probes[0]), []);
@@ -69,6 +70,7 @@ test("suggestions require opt-in and explicit approval; stale decisions do not t
   const tryReply = (text=content, options) => exchange(project, question, text, options);
   project.start();
   await project.command("on");
+  await project.command("feedback review");
   const id = store.addFact({scope,content,source:"review:test"});
   await tryReply();
   await project.command("memory suggest on");

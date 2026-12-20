@@ -79,6 +79,7 @@ export async function transfer(){
       assert.equal(store.recallExamples(project).length,0);
       const links=await runSession(agentDir,cwd,async ask=>{
         await ask("/autolearn on");
+        await ask("/autolearn feedback review");
         await ask("/autolearn memory suggest on");
         for(const c of group)for(const question of c.questions){
           await ask(question);

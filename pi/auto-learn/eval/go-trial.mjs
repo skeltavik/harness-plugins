@@ -204,7 +204,7 @@ async function trial(){
   try{
     if(!live){
       await session("check",async({sc,command})=>{
-        await command("on");await command("memory compare on");await command("feedback "+provider+"/"+decision+" remote");
+        await command("on");await command("feedback review");await command("memory compare on");await command("feedback "+provider+"/"+decision+" remote");
         check(db.comparison(sc).id&&db.get("feedback:"+sc,null)?.spec===provider+"/"+decision&&db.get("feedback:"+sc,null)?.review===true,"grant");
       });
       return;
@@ -248,7 +248,7 @@ async function trial(){
       for(const [i,t] of data.training.entries()){
         await session(project,async({command,ask,sc})=>{
           if(arm==="on"&&i===0){
-            await command("on");await command("memory compare on");await command("feedback "+provider+"/"+decision+" remote");
+            await command("on");await command("feedback review");await command("memory compare on");await command("feedback "+provider+"/"+decision+" remote");
             check(db.comparison(sc).id&&db.get("feedback:"+sc,null)?.spec===provider+"/"+decision&&db.get("feedback:"+sc,null)?.review===true,"grant");
           }
           await ask(arm+"-"+t.lang+"-train",t.q,data.fact,"?");

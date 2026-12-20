@@ -39,6 +39,7 @@ export async function continual() {
       const p=host.context(language),scope=p.scope;
       p.start();
       await p.command("on");
+      await p.command("feedback review");
       await p.command("feedback fixture/feedback");
       const [target]=facts.map(content=>s.addFact({scope,content,source:"review:test"}));
       const hits=q=>s.recall(scope,q).map(f=>f.content);
