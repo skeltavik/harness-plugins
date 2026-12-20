@@ -38,7 +38,7 @@ function response(reason, tokens = 20, text = 'synthetic answer') {
     content: reason === 'stop' ? [{ type: 'text', text }] : [],
   };
 }
-export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop', text } = {}) {
+export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop', text, tools = [] } = {}) {
   const calls = [],
     started = Promise.withResolvers();
   return {
@@ -52,6 +52,7 @@ export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop
         const stream = createAssistantMessageEventStream();
         const finish = (r) => {
           const msg = response(r, tokens, text);
+          if (r === 'toolUse') msg.content = [tools.shift()];
           stream.push(
             ['error', 'aborted'].includes(r)
               ? { type: 'error', reason: r, error: msg }
@@ -61,7 +62,7 @@ export function fake({ tokens = 20, stall = false, crash = false, reason = 'stop
         };
         started.resolve();
         if (stall) options.signal.addEventListener('abort', () => finish('aborted'), { once: true });
-        else finish(reason);
+        else finish(tools.length ? 'toolUse' : reason);
         return stream;
       },
       async completeSimple() {

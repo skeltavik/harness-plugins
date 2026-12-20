@@ -6,6 +6,8 @@ import footer from '../../nerd-footer/src/index.ts';
 import suggest from '../../next-prompt/src/index.ts';
 import learn from '../../auto-learn/src/index.ts';
 import search from '../../codex-web-search/src/index.ts';
+import { observe } from './pi/adapter.ts';
+import { activity } from './pi/diagnostics.ts';
 import { attach } from './pi/runtime.ts';
 import { loadout } from './context/loadout.ts';
 
@@ -21,13 +23,23 @@ export default function rook(pi: ExtensionAPI) {
     Object.entries(config).some(
       ([k, v]) =>
         k !== 'version' &&
-        (!['memory', 'footer', 'suggestions', 'search', 'dynamicContext', 'questions'].includes(k) ||
+        (![
+          'memory',
+          'footer',
+          'suggestions',
+          'search',
+          'dynamicContext',
+          'questions',
+          'aliases',
+          'diagnostics',
+        ].includes(k) ||
           typeof v !== 'boolean'),
     )
   )
     throw Error('Invalid rook.json: expected version 1 and boolean module switches');
   // Keep the repository's existing policy and UI implementations as internal modules.
   // They may contribute tool and UI behavior, but never start a second conversation loop.
+  if (config.diagnostics === true) observe(pi, activity(profile));
   installGuardian(pi);
   if (config.footer !== false) footer(pi);
   if (config.memory !== false) {

@@ -43,6 +43,36 @@ function workspace(t) {
   return { c, profile, dir, file, git };
 }
 
+test(
+  'real Durable dispatch exposes only selected snapshots, rejects ungranted reads and has no shell',
+  { timeout: 5000 },
+  async (t) => {
+    const { c } = workspace(t);
+    const f = fake({
+      tools: ['src.ts', 'other.ts'].map((path, i) => ({
+        type: 'toolCall',
+        id: 'read' + i,
+        name: 'read_source',
+        arguments: { path },
+      })),
+    });
+    const requests = [];
+    const old = f.models.streamSimple;
+    f.models.streamSimple = (m, ctx, o) => {
+      requests.push(structuredClone(ctx));
+      return old(m, ctx, o);
+    };
+    await c.run(f.models, f.models.getModel(), ['src.ts']);
+    assert.equal(requests.length, 3);
+    assert.match(JSON.stringify(requests[0]), /read_source/);
+    assert.doesNotMatch(JSON.stringify(requests[0]), /bash|subagent|write_file/);
+    assert.match(JSON.stringify(requests[1]), /initial/);
+    assert.match(JSON.stringify(requests[2]), /Source not granted/);
+    assert.doesNotMatch(JSON.stringify(requests[2]), /should not appear/);
+    assert.equal(c.state.actions, 3);
+    assert.equal(c.state.used, 60);
+  },
+);
 test('two isolated workers return distinct structured reports and charge the same budget', async (t) => {
   const { c } = workspace(t),
     f = fake(),

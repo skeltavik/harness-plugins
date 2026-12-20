@@ -130,4 +130,25 @@ test('V2 reuses the foreground projection with nine notices, preserves the kept 
   assert.ok(!JSON.stringify(sent).includes('newest'));
   await assert.rejects(c.compact(event, ctx, new Set()), /mismatch/);
   assert.equal(sent.length, 2);
+  for (const variant of ['invalid', 'empty', 'oversized', 'truncated', 'disconnected']) {
+    let calls = 0;
+    ctx.modelRegistry.complete = async (_, context, o) => {
+      o.onPayload(body(context.messages.map(({ timestamp, ...m }) => m)));
+      calls++;
+      if (variant === 'disconnected') throw Error('offline');
+      if (variant !== 'invalid') o.onProviderStreamEvent?.(done);
+      return {
+        stopReason: variant === 'truncated' && calls === 2 ? 'length' : 'stop',
+        content: [
+          {
+            type: 'text',
+            text: variant === 'oversized' ? 'a'.repeat(24001) : variant === 'empty' ? ' ' : 'answer',
+          },
+        ],
+      };
+    };
+    if (variant === 'disconnected') await assert.rejects(c.compact(event, ctx, hidden), /offline/);
+    else assert.equal(await c.compact(event, ctx, hidden), undefined);
+    assert.equal(calls, ['invalid', 'disconnected'].includes(variant) ? 1 : 2);
+  }
 });

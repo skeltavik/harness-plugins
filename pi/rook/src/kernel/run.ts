@@ -9,7 +9,13 @@ export type Phase =
   | 'compacting'
   | 'recovering'
   | 'verifying';
-export type Task = { id: string; title: string; after: string[]; evidence?: string };
+export type Task = {
+  id: string;
+  title: string;
+  after: string[];
+  evidence?: string;
+  importedStatus?: 'pending' | 'in_progress' | 'completed';
+};
 export type Limits = { actions: number; tokens: number; milliseconds: number; workers: number };
 export const defaults: Limits = { actions: 60, tokens: 500_000, milliseconds: 30 * 60_000, workers: 2 };
 export type Run = {

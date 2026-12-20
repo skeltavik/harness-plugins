@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { activity } from '../src/pi/diagnostics.ts';
+import { readFileSync } from 'node:fs';
 import { legacyPlan } from '../src/storage/import.ts';
 import { fixture } from './fake-provider/index.mjs';
 import { attach } from '../src/pi/runtime.ts';
@@ -33,12 +35,102 @@ test('legacy import ignores continuation history, preserves budget and dependenc
   assert.equal(r.used, 20);
   assert.equal(r.limits.tokens, 42);
   assert.deepEqual(r.tasks, [
-    { id: '1', title: 'first', after: [] },
-    { id: '2', title: 'second', after: ['1'] },
+    { id: '2', title: 'second', after: ['1'], importedStatus: 'in_progress' },
+    { id: '1', title: 'first', after: [], importedStatus: 'completed' },
   ]);
   assert.ok(!JSON.stringify(r).includes('never replay'));
+  assert.deepEqual(
+    legacyPlan(entries, ['1']).tasks.map((t) => t.id),
+    ['1'],
+  );
+  assert.throws(() => legacyPlan(entries, ['2']), /missing/);
+  assert.throws(() => legacyPlan(entries, ['3']), /Unknown/);
   entries[2].data.tasks[1].blockedBy = [2];
   assert.throws(() => legacyPlan(entries), /Cyclic/);
+});
+test('rotating diagnostics allow only event names, not prompts or arbitrary strings', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rook-log-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const record = activity(dir, 1);
+  record('session_start');
+  record('turn_end: prompt');
+  record('agent_end');
+  const log = join(dir, 'rook/activity.jsonl');
+  const rows = [log + '.1', log].map((f) => JSON.parse(readFileSync(f, 'utf8')));
+  assert.deepEqual(
+    rows.map((row) => row.event),
+    ['session_start', 'agent_end'],
+  );
+  for (const row of rows) assert.deepEqual(Object.keys(row).sort(), ['event', 'time', 'version']);
+});
+test('opt-in aliases route to the same controller without taking an existing command', async (t) => {
+  const transport = [];
+  let api;
+  const f = await fixture(t, [], {
+    extensions: [
+      (pi) => {
+        pi.registerCommand('context', {
+          handler: async () => {
+            transport.push('existing');
+          },
+        });
+      },
+      (pi, dir) => {
+        api = attach(pi, dir, undefined, { aliases: true });
+      },
+    ],
+  });
+  await f.session.prompt('/goal alias goal');
+  assert.equal(api.state()?.objective, 'alias goal');
+  await f.session.prompt('/context');
+  await f.session.prompt('/codex-compact status');
+  assert.deepEqual(transport, ['existing']);
+  assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.errors, []);
+});
+test('approved selection imports only prerequisites with no worker or goal prompt', async (t) => {
+  let api;
+  const f = await fixture(t, [], {
+    extensions: [
+      (pi, dir) => {
+        api = attach(pi, dir);
+      },
+    ],
+  });
+  f.manager.appendCustomEntry('pi-goal', { goal: { objective: 'fixture' } });
+  f.manager.appendCustomEntry('rpiv-todo-state', {
+    tasks: [
+      { id: 1, subject: 'included', status: 'completed' },
+      { id: 2, subject: 'unselected', status: 'pending' },
+    ],
+  });
+  const runner = f.session.extensionRunner;
+  const ctx = runner.createCommandContext();
+  const notices = [];
+  const apply = (args) =>
+    runner
+      .getCommand('rook')
+      .handler(args, {
+        ...ctx,
+        hasUI: true,
+        ui: {
+          ...ctx.ui,
+          notify: (s) => notices.push(s),
+          confirm: async (_, s) => s.includes('included') && !s.includes('unselected'),
+        },
+      });
+  await apply('import 1');
+  assert.equal(api.state(), undefined);
+  assert.match(notices[0], /completed/);
+  await apply('import confirm 1');
+  await f.session.reload();
+  assert.equal(api.state().phase, 'paused');
+  assert.deepEqual(
+    api.state().tasks.map((t) => t.id),
+    ['1'],
+  );
+  assert.equal(api.state().tasks[0].evidence, undefined);
+  assert.deepEqual(f.requests, []);
 });
 test('no UI never invents an answer', async (t) => {
   const f = await fixture(t, [], {

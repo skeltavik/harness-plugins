@@ -26,7 +26,7 @@ export function attach(
   pi: ExtensionAPI,
   profile = getAgentDir(),
   transport = source,
-  features: { questions?: boolean } = {},
+  features: { questions?: boolean; aliases?: boolean } = {},
 ) {
   const codex = new Codex();
   let metrics = new Diagnostics();
@@ -34,8 +34,15 @@ export function attach(
   let artifacts: Artifacts | undefined;
   let failed = false;
   let terminal: string | undefined;
+  const aliases = new Set<string>();
   const conflicts = () =>
-    pi.getCommands().filter((x) => ['goal', 'codex-compact', 'subagent'].includes(x.name));
+    pi
+      .getCommands()
+      .filter(
+        (x) =>
+          ['goal', 'codex-compact', 'subagent', 'context'].includes(x.name.split(':')[0]) &&
+          !aliases.has(x.name),
+      );
   let hidden = new Set<string>();
   const current = () => {
     if (!controller) throw Error('Rook is not initialized');
@@ -220,7 +227,7 @@ export function attach(
       };
     },
   });
-  pi.registerCommand('rook', {
+  const command: Parameters<ExtensionAPI['registerCommand']>[1] = {
     description:
       'Rook: goal, goals, open, add, run, resume, review, report, workers, inspected, propose, diff, integrate, discard, accept, reject, import, pause, stop, context, codex, status, doctor',
     async handler(args, ctx) {
@@ -299,14 +306,25 @@ export function attach(
             ctx.ui.notify(metrics.view(ctx) + '\nCodex: ' + codex.status, 'info');
             return;
           case 'import': {
-            const plan = legacyPlan(ctx.sessionManager.getBranch());
+            const confirm = words[0] === 'confirm';
+            const ids = confirm ? words.slice(1) : words;
+            const plan = legacyPlan(ctx.sessionManager.getBranch(), ids.length ? ids : undefined);
             const preview = [
               plan.objective,
               plan.reason,
               plan.used + ' of ' + plan.limits.tokens + ' tokens used',
-              ...plan.tasks.map((t) => t.id + ': ' + t.title),
+              ...plan.tasks.map(
+                (t) =>
+                  t.id +
+                  ' (' +
+                  t.importedStatus +
+                  '; requires ' +
+                  (t.after.join(',') || 'none') +
+                  '): ' +
+                  t.title,
+              ),
             ].join('\n');
-            if (rest !== 'confirm') {
+            if (!confirm) {
               ctx.ui.notify(preview, 'info');
               return;
             }
@@ -425,7 +443,14 @@ export function attach(
                     ]
                   : []),
                 ...c.store.pending(r.id).map((id) => 'Unconfirmed: ' + id),
-                ...r.tasks.map((t) => (t.evidence ? '✓ ' : '· ') + t.id + ' ' + t.title),
+                ...r.tasks.map(
+                  (t) =>
+                    (t.evidence ? '✓ ' : '· ') +
+                    t.id +
+                    ' ' +
+                    t.title +
+                    (t.importedStatus ? ' (imported ' + t.importedStatus + ')' : ''),
+                ),
               ].join('\n')
             : 'No Rook goal',
           'info',
@@ -436,6 +461,30 @@ export function attach(
         render(ctx);
       }
     },
-  });
+  };
+  pi.registerCommand('rook', command);
+  if (features.aliases)
+    pi.on('session_start', () => {
+      const occupied = new Set(pi.getCommands().map((x) => x.name.split(':')[0]));
+      for (const [name, target] of [
+        ['goal', 'goal'],
+        ['context', 'context'],
+        ['codex-compact', 'codex'],
+      ]) {
+        if (occupied.has(name)) continue;
+        aliases.add(name);
+        pi.registerCommand(name, {
+          description: 'Alias for /rook ' + target,
+          handler: async (args, ctx) => {
+            const value = args.trim();
+            const open = name === 'goal' && !value ? 'status' : target;
+            await command.handler(
+              open + ' ' + (name === 'codex-compact' && value === 'status' ? '' : value),
+              ctx,
+            );
+          },
+        });
+      }
+    });
   return { state: () => controller?.state, blocked: () => failed };
 }
