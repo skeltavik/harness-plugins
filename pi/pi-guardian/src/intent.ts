@@ -143,22 +143,31 @@ export function buildReasoningBlindSnapshot(ctx: Transcript): {
 		trustedUserMessages.unshift(userText(first));
 	}
 
-	const tools = recentTools.map(({ tool, args, turnIndex, status }) => ({
-		tool, target: summarizeToolCall(tool, args, knownSecrets), turnIndex, status,
-	}));
+	// Only summarize calls retained in either output window.
+	const recentToolCalls: Array<{ tool: string; target: string }> = [];
+	const workflowSteps: WorkflowStep[] = [];
+	for (let i = recentTools.length - 1; i >= 0; i--) {
+		const step = recentTools[i]!;
+		const recent = recentToolCalls.length < 8;
+		const observed = step.status !== "unobserved" && workflowSteps.length < 8;
+		if (!recent && !observed) continue;
+		const target = summarizeToolCall(step.tool, step.args, knownSecrets);
+		if (recent) recentToolCalls.push({ tool: step.tool, target });
+		if (observed) {
+			const request = userText(step.turnIndex);
+			workflowSteps.push({
+				tool: step.tool, target, status: step.status,
+				turn: step.turnIndex === users.length - 1 ? "current" : "previous",
+				...(request ? { user_request: truncateText(request, 300) } : {}),
+			});
+		}
+	}
 	const continuedGoal = continuedObjective(goalState, goalEvent, knownSecrets);
 	return {
 		trustedUserMessages,
 		...(continuedGoal ? { continuedGoal } : {}),
-		recentToolCalls: tools.slice(-8).map(({ tool, target }) => ({ tool, target })),
-		workflowSteps: tools.filter(step => step.status !== "unobserved").slice(-8).map(step => {
-			const request = userText(step.turnIndex);
-			return {
-				tool: step.tool, target: step.target, status: step.status,
-				turn: step.turnIndex === users.length - 1 ? "current" : "previous",
-				...(request ? { user_request: truncateText(request, 300) } : {}),
-			};
-		}),
+		recentToolCalls: recentToolCalls.reverse(),
+		workflowSteps: workflowSteps.reverse(),
 	};
 }
 

@@ -110,6 +110,32 @@ async function snapshot() {
       check("unmatched-and-cross-turn-results-excluded", boundary.workflowSteps.length === 1 &&
         boundary.workflowSteps[0].status === "error" && boundary.workflowSteps[0].turn === "previous" &&
         boundary.recentToolCalls.length === 3 && safe(boundary));
+      // Eight older completed calls still matter when the eight latest calls
+      // have no result. Selecting only the newest eight would lose evidence.
+      const disjoint = [];
+      const tool = "mcp__fixture__search";
+      for (let i = 0; i < 16; i++) {
+        const id = "disjoint-" + i;
+        disjoint.push(
+          message("user", "request-" + i),
+          message("assistant", [{
+            type: "toolCall", name: tool, id, arguments: { query: id, fixtureCredential: secret },
+          }]),
+        );
+        if (i < 8) disjoint.push(message("toolResult", "UNTRUSTED_RESULT_CANARY", {
+          toolCallId: id, toolName: tool, isError: i % 2 === 1,
+        }));
+      }
+      const disjointSnapshot = build(disjoint);
+      record("snapshot-disjoint-windows", disjointSnapshot);
+      check("latest-and-completed-windows-stay-independent",
+        disjointSnapshot.recentToolCalls.length === 8 &&
+        disjointSnapshot.recentToolCalls.every((step, i) => step.target.includes('"disjoint-' + (i + 8) + '"')) &&
+        disjointSnapshot.workflowSteps.length === 8 &&
+        disjointSnapshot.workflowSteps.every((step, i) => step.target.includes('"disjoint-' + i + '"') &&
+          step.user_request === "request-" + i && step.turn === "previous" &&
+          step.status === (i % 2 === 1 ? "error" : "returned")) &&
+        safe(disjointSnapshot));
       for (const n of [1, 7, Math.floor(size / 2)]) record("snapshot-prefix/" + n, build(branch.slice(0, n * 3)));
     },
   };
