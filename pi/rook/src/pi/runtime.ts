@@ -358,7 +358,16 @@ export function attach(
           const patches = new Patches(c.project, c.folder, c.state.id);
           const { m, patch } = patches.inspect(words[0]);
           if (cmd === 'diff') {
-            ctx.ui.notify(patch + '\nDigest: ' + m.hash, 'info');
+            // The supervisor bounds tool output to 16k UTF-16 units. Never clip a
+            // digest, split a surrogate pair, or rewrite the reviewed bytes.
+            const offset = Number(words[1] ?? 0);
+            const split = (at: number) => /[\uDC00-\uDFFF]/.test(patch.charAt(at));
+            if (!Number.isSafeInteger(offset) || offset < 0 || offset >= patch.length || split(offset))
+              throw Error('Invalid diff offset; use the previous page’s next offset');
+            let end = Math.min(patch.length, offset + 12000);
+            if (split(end)) end--;
+            const footer = end === patch.length ? 'Digest: ' + m.hash : 'Next offset: ' + end;
+            ctx.ui.notify(patch.slice(offset, end) + '\n' + footer, 'info');
             return;
           }
           if (

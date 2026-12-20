@@ -107,14 +107,26 @@ try {
       return { content: [{ type: 'text', text: 'repair handoff' }], stopReason: 'stop' };
     },
   });
-  await assert.rejects(session.compact());
+  const maintenance = async (result) => {
+    assert.match(await command('compact'), /Compaction requested/);
+    for (let i = 0; i < 100; i++) {
+      const health = await command('health');
+      if (!health.includes('compaction requested')) {
+        assert.match(health, result);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail('Agent maintenance never settled');
+  };
+  await maintenance(/recovery blocked .*compaction failed/);
   assert.equal(summaries, 0);
   assert.match(await command('status'), /blocked/);
   writeFileSync(projection, working);
   assert.match(await command('reload'), /generation 3 active/);
   assert.match(await command('status'), /blocked/);
   assert.equal(f.requests.length, 1);
-  await session.compact();
+  await maintenance(/ready .*compacted/);
   assert.ok(summaries > 0);
   assert.equal(f.manager.getEntries().filter((e) => e.type === 'compaction').length, 1);
   assert.match(await command('status'), /✓ a/);

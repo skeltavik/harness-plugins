@@ -22,6 +22,37 @@ test('a real Pi model tool call creates a goal and gets a result without invokin
   assert.deepEqual(transport.calls, []);
   assert.deepEqual(f.errors, []);
 });
+test(
+  'model-issued compact makes exactly one bounded handoff after settlement and does not continue',
+  { timeout: 5000 },
+  async (t) => {
+    const transport = fake(),
+      api = bridge(transport);
+    const f = await fixture(t, [request({ action: 'compact' }), 'stop'], {
+      tools: ['rook'],
+      extensions: [api.extension],
+    });
+    let summaries = 0;
+    f.runtime.streamSimple = () => ({
+      result: async () => {
+        summaries++;
+        return { stopReason: 'stop', content: [{ type: 'text', text: 'agent handoff' }] };
+      },
+    });
+    await f.session.prompt('compact now ' + 'A'.repeat(4096));
+    for (let i = 0; i < 100 && f.session.isCompacting; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.match(await call(f, { action: 'health' }), /ready .*compacted/);
+    assert.equal(summaries, 1);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.trace.filter((e) => e === 'session_start').length, 1);
+    const boundaries = f.manager.getBranch().filter((e) => e.type === 'compaction');
+    assert.equal(boundaries.length, 1);
+    assert.match(boundaries[0].summary, /agent handoff/);
+    assert.deepEqual(transport.calls, []);
+    assert.deepEqual(f.errors, []);
+  },
+);
 test('model-issued rollback is executed once at settlement, not by a follow-up or host reload', async (t) => {
   const api = bridge(fake());
   const f = await fixture(t, [request({ action: 'rollback' }), 'stop'], {

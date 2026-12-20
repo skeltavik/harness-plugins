@@ -112,6 +112,8 @@ export function operation(a: Request) {
       args.push(String(a.offset ?? 0));
       break;
     case 'diff':
+      args.push(require(a.patchId, 'patchId'), String(a.offset ?? 0));
+      break;
     case 'integrate':
     case 'discard':
       args.push(require(a.patchId, 'patchId'));
