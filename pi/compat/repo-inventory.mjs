@@ -13,6 +13,7 @@ export const packages = Object.freeze([
 	"pi/auto-learn",
 	"pi/codex-web-search",
 	"pi/codex-compact",
+	"pi/rook",
 	"omp/codex-usage-bar",
 	"dsh/native-codex-plugin",
 ]);
