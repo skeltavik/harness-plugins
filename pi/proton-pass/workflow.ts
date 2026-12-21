@@ -23,7 +23,7 @@ export const messages = Object.freeze({
   disconnected: 'SSH connection closed.', active: 'A different SSH account is connected. Disconnect before switching destinations.',
   ssh: 'SSH authentication failed. Verify the trusted host key, network and authorized_keys.',
   target: 'Use a valid host or user@host and an optional port.',
-  hosts: 'Could not access private SSH history. Check proton-pass-hosts.json and its permissions.',
+  hosts: 'Could not access private SSH history. Check ssh-hosts.json and its permissions.',
   forgotten: 'Removed the selected saved SSH destination. No credentials or connections changed.',
   noMatch: 'No matching saved SSH destination.',
   title: 'Use an alphanumeric title with optional spaces, dots, underscores or hyphens (63 characters maximum).',

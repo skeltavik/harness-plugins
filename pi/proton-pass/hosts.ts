@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type Account = {target:string; port:number};
@@ -40,12 +40,13 @@ export const address = ({target, port}: Account) => port === 22 ? target : `${ta
 
 // Store only normalized destinations, not SSH requests, vault metadata or session records.
 export function hostBook(agentDir: string) {
-  const path = join(agentDir, 'proton-pass-hosts.json');
-  function list(): Account[] {
+  const path = join(agentDir, 'ssh-hosts.json');
+  const legacy = join(agentDir, 'proton-pass-hosts.json');
+  function read(file: string): Account[] | undefined {
     let fd;
-    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
     try {
@@ -55,6 +56,21 @@ export function hostBook(agentDir: string) {
       if (!Array.isArray(items) || items.length > 128) throw new Error('hosts');
       return items.map(value => accountFor(parseHint(value)));
     } finally { closeSync(fd); }
+  }
+  function list(): Account[] {
+    const current = read(path);
+    if (current) return current;
+    const previous = read(legacy);
+    if (!previous) return [];
+    // Only migrate validated history. Unlike rename, link cannot overwrite a concurrent save.
+    try { linkSync(legacy, path); }
+    catch (error) {
+      const existing = read(path);
+      if (existing) return existing;
+      throw error;
+    }
+    rmSync(legacy, {force:true});
+    return previous;
   }
   function save(items: Account[]) {
     const tmp = `${path}.${randomUUID()}`;

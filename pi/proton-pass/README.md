@@ -41,7 +41,7 @@ The `proton_pass` tool accepts an `action` and, for `ssh` and `forget_host`, an 
 
 ### Remembered destinations
 
-Only successful connections are remembered, most recent first, in `proton-pass-hosts.json` in the Pi agent directory (owner-only, mode 0600). The file contains up to 128 account addresses, including nonstandard ports. Host names are case-insensitive; usernames and ports distinguish accounts. The list persists across restarts and sign-outs. It is not a trust store: connecting still requires local account selection and all normal SSH checks.
+Only successful connections are remembered, most recent first, in `ssh-hosts.json` in the Pi agent directory (owner-only, mode 0600). If the new file is absent, the plugin migrates a valid private `proton-pass-hosts.json` on first use. The file contains up to 128 account addresses, including nonstandard ports. Host names are case-insensitive; usernames and ports distinguish accounts. The list persists across restarts and sign-outs. It is not a trust store: connecting still requires local account selection and all normal SSH checks.
 
 The agent uses its existing conversation context, not a second model or a scan of session logs. A destination supplied in tool arguments can appear in the session. The saved list stays local and is not injected into prompts. No keys, tokens, passwords or server output are saved in this file.
 

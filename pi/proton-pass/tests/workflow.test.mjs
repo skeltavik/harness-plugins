@@ -102,8 +102,25 @@ test('ambiguous key selection, cancellation and validated targets',async () => {
 function history(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-hosts-'));
   t.after(() => rmSync(dir, {recursive:true, force:true}));
-  return {dir, path:join(dir,'proton-pass-hosts.json'), hosts:hostBook(dir)};
+  return {dir, path:join(dir,'ssh-hosts.json'), hosts:hostBook(dir)};
 }
+
+test('migrate only private legacy history without replacing an existing SSH host list', t => {
+  const {dir,path,hosts} = history(t);
+  const old = join(dir,'proton-pass-hosts.json');
+  writeFileSync(old,'["user@server.example.test:2200"]',{mode:0o600});
+  chmodSync(old,0o644);
+  assert.throws(() => hosts.list());
+  assert(!existsSync(path));
+  chmodSync(old,0o600);
+  const saved = [{target:'user@server.example.test',port:2200}];
+  assert.deepEqual(hosts.list(),saved);
+  assert(!existsSync(old));
+  assert.equal(statSync(path).mode & 0o777,0o600);
+  writeFileSync(old,'["other@host"]',{mode:0o600});
+  assert.deepEqual(hosts.list(),saved);
+  assert(existsSync(old));
+});
 
 test('remember only a successful login and resolve an account from the host after restart', async t => {
   const {dir,path,hosts} = history(t);
