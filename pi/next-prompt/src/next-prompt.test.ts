@@ -65,8 +65,8 @@ test("reads only the active branch suffix and preserves the exact bounded, redac
 	session.branch(user);
 	assistant("De tests zijn klaar.", "stop");
 	reads = 0;
-	expect(sessionExcerpt(path)).toBeUndefined();
-	expect(reads).toBe(1);
+	expect(sessionExcerpt(path)).toContain("De tests zijn klaar.");
+	expect(reads).toBeGreaterThan(1);
 	assistant("Wil je dat ik de tests draai?", "aborted");
 	expect(sessionExcerpt(path)).toBeUndefined();
 	session.branch(root);
@@ -138,50 +138,22 @@ function dutchConversation(reply: string, request = "Kun je de trage zoekfunctie
 	];
 }
 
-describe("Nederlandstalige vervolggesprekken", () => {
-	test.each([
-		"De wijziging is klaar. Alle tests slagen.",
-		"De wijziging is klaar. Heb je nog vragen?",
-		"De FAQ bevat de volgende vraag:\n> Wil je dat ik de tests draai?\nDe FAQ is opgeslagen.",
-		"Het voorbeeld staat in README.md:\n```md\nWil je zelf kiezen?\n```",
-		"Gebruik de waarde `Wil je dit verwijderen?`",
-		"De documentatie staat op https://example.test/zoeken?",
-		"## Waarom?\nDe extra index voorkomt een volledige scan.",
-	])("slaat een afgerond antwoord zonder echte vervolgvraag over: %s", (reply) => {
-		expect(conversationExcerpt(dutchConversation(reply))).toBeUndefined();
-	});
+test.each([
+	"De wijziging is klaar. Alle tests slagen.",
+	"Wil je dat ik ook de index toevoeg?",
+	"El informe contiene dos errores.",
+	"検索結果に重複があります。",
+])("leaves follow-up intent to the model: %s", (reply) => {
+	expect(JSON.parse(conversationExcerpt(dutchConversation(reply))!).at(-1).text).toBe(reply);
+});
 
-	test.each([
-		"Ik heb de trage query gevonden. Wil je dat ik ook de index toevoeg?",
-		"Komt dat overeen met je verwachtingen?",
-		"### Welke aanpak heeft je voorkeur?\n- Een index\n- Een andere query",
-		"Kies uit deze twee opties:\n- Alleen een index toevoegen.\n- De query herschrijven.",
-		"Laat me weten welke aanpak je voorkeur heeft.\n- Snelste oplossing\n- Grootste winst op termijn",
-	])("herkent een open vraag of keuze: %s", (reply) => {
-		expect(conversationExcerpt(dutchConversation(reply))).toContain("trage zoekfunctie");
-	});
-
-	test("behoudt de vraag en opties vóór een lange uitleg en de nieuwste gebruikersvraag", () => {
-		const request = "Verbeter zoeken op artikelnummer. " + "Achtergrond. ".repeat(150) + "Gebruik geen extra afhankelijkheden.";
-		const followUp = "Welke aanpak wil je?\n1. Voeg een index toe.\n2. Herschrijf de query.";
-		const reply = "Ik zie twee mogelijkheden.\n" + followUp + "\n\n" + "Technische toelichting. ".repeat(100) + "Einde toelichting.";
-		const olderTurns = [
-			...dutchConversation("Ik heb de stijlen aangepast.", "Pas eerst de kleuren aan."),
-			...dutchConversation("Alle componenten zijn gecontroleerd.", "Controleer daarna de formulieren."),
-		];
-		const excerpt = JSON.parse(conversationExcerpt([...olderTurns, ...dutchConversation(reply, request)])!);
-		expect(excerpt.at(-2).text).toContain("Verbeter zoeken op artikelnummer.");
-		expect(excerpt.at(-2).text).toContain("Gebruik geen extra afhankelijkheden.");
-		expect(excerpt.at(-1).text).toContain(followUp);
-		expect(excerpt.at(-1).text).not.toContain("Einde toelichting.");
-		const middle = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + reply))!);
-		expect(middle.at(-1).text).toContain(followUp);
-		const late = JSON.parse(conversationExcerpt(dutchConversation("Vooraf. ".repeat(300) + "\n" + followUp))!);
-		expect(late.at(-1).text).toContain(followUp);
-		const singleLine = "Geschiedenis. ".repeat(100) + "Welke optie wil je? " + "Daarna volgt een toelichting. ".repeat(80);
-		const inline = JSON.parse(conversationExcerpt(dutchConversation(singleLine))!);
-		expect(inline.at(-1).text).toContain("Welke optie wil je?");
-	});
+test("keeps both ends of a long request and reply within the excerpt budget", () => {
+	const request = "Start request " + "x".repeat(2200) + " end request";
+	const reply = "Start reply " + "y".repeat(2200) + " end reply";
+	const excerpt = JSON.parse(conversationExcerpt(dutchConversation(reply, request))!);
+	expect(excerpt[0].text).toMatch(/^Start request.*end request$/s);
+	expect(excerpt[1].text).toMatch(/^Start reply.*end reply$/s);
+	expect(excerpt.map((item: { text: string }) => item.text.length)).toEqual([1000, 1000]);
 });
 
 test("a real Pi editor keeps its cursor and borders; accepting inserts without sending", () => {
@@ -232,7 +204,7 @@ test("unrelated drafts and autocomplete retain normal key behavior", () => {
 	expect(suggestion).toBeUndefined();
 });
 
-test("calls the model only for an unresolved Dutch follow-up in an idle TUI and ignores cancelled responses", async () => {
+test("calls the model only for nonempty replies in an idle TUI and ignores cancelled responses", async () => {
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -279,7 +251,7 @@ test("calls the model only for an unresolved Dutch follow-up in an idle TUI and 
 	settled();
 	expect(calls).toBe(0);
 	ctx.mode = "tui";
-	currentBranch = dutchConversation("De tests zijn gedraaid. Alles is geslaagd.");
+	currentBranch = dutchConversation("   ");
 	settled();
 	await Bun.sleep(350);
 	expect(calls).toBe(0);
@@ -353,7 +325,7 @@ type TestOptions = {
 const sessionModel: TestModel = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
 const smallModel: TestModel = { provider: "hosted", id: "small", api: "openai-responses", reasoning: true, thinkingLevelMap: { off: "none" } };
 
-function predictionFixture(active: TestModel, available: TestModel[], settings: object = { enabled: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
+function predictionFixture(active: TestModel, available: TestModel[], settings: object = { version: 2, enabled: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -405,10 +377,10 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 	};
 }
 
-describe("all-replies opt-in", () => {
+describe("prediction opt-in", () => {
 	test("asks once per eligible reply without requiring an explicit invitation", async () => {
 		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: false });
-		await fixture.command("all");
+		await fixture.command("on");
 		await fixture.run("La reconstruction a échoué pendant la migration.");
 		expect(fixture.calls).toHaveLength(1);
 		expect(fixture.renderVisibleText()).toContain("Draai de tests");
@@ -422,23 +394,25 @@ describe("all-replies opt-in", () => {
 		expect(fixture.calls).toHaveLength(2);
 		await fixture.command("on");
 		const saved = JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"));
-		expect(saved).toEqual({ enabled: true, trigger: "all", model: "session" });
+		expect(saved).toEqual({ version: 2, enabled: true, model: "session" });
 		const restarted = predictionFixture(sessionModel, [sessionModel], saved);
 		await restarted.run("完了しました。");
 		expect(restarted.calls).toHaveLength(1);
-		await restarted.command("questions");
 		await restarted.run("Het rapport is klaar.");
-		expect(restarted.calls).toHaveLength(1);
-		expect(restarted.renderVisibleText()).not.toContain("Draai de tests");
+		expect(restarted.calls).toHaveLength(2);
 	});
 
-	test("legacy and malformed settings never expand the request scope", async () => {
-		for (const trigger of [undefined, true, "unknown"]) {
+	test("preserves explicit all-reply consent but never silently expands older opt-ins", async () => {
+		const previous = predictionFixture(sessionModel, [sessionModel], { enabled: true, trigger: "all" });
+		await previous.run("Het rapport is klaar.");
+		expect(previous.calls).toHaveLength(1);
+		for (const trigger of [undefined, "questions", true, "unknown"]) {
 			const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true, trigger });
-			await fixture.run("De controles zijn geslaagd.");
-			expect(fixture.calls).toHaveLength(0);
 			await fixture.command("status");
-			expect(fixture.notices.at(-1)).toContain("trigger: questions");
+			expect(fixture.notices.at(-1)).toContain("Next prompt: off");
+			await fixture.command("on");
+			expect(fixture.notices.at(-1)).toContain("Next prompt: on");
+			expect(fixture.notices.at(-1)).not.toContain("trigger:");
 		}
 	});
 
@@ -446,15 +420,15 @@ describe("all-replies opt-in", () => {
 		const reply = "Uitkomst: token=privateExample " + "x".repeat(3000) + " Fout tijdens migratie.";
 		const entries = [...branch.slice(0, 2), { type: "message", message: { role: "assistant", stopReason: "stop",
 			content: [{ type: "thinking", text: "Hidden" }, { type: "text", text: reply }] } }];
-		const result = sessionExcerpt(indexedPath(() => entries) as Parameters<typeof sessionExcerpt>[0], "all")!;
-		expect(result).toBe(conversationExcerpt(entries, "all")!);
+		const result = sessionExcerpt(indexedPath(() => entries) as Parameters<typeof sessionExcerpt>[0])!;
+		expect(result).toBe(conversationExcerpt(entries)!);
 		expect(result).toContain("Uitkomst: [redacted]");
 		expect(result).toContain("Fout tijdens migratie.");
 		expect(result).not.toMatch(/privateExample|Raw tool result|Hidden|exampleSecret/);
 		expect(JSON.parse(result).at(-1).text.length).toBe(1000);
-		expect(conversationExcerpt(dutchConversation("   "), "all")).toBeUndefined();
+		expect(conversationExcerpt(dutchConversation("   "))).toBeUndefined();
 		for (const stopReason of ["error", "aborted", "toolUse"]) {
-			expect(conversationExcerpt([...entries, { type: "message", message: { role: "assistant", stopReason, content: "partial" } }], "all")).toBeUndefined();
+			expect(conversationExcerpt([...entries, { type: "message", message: { role: "assistant", stopReason, content: "partial" } }])).toBeUndefined();
 		}
 	});
 });
@@ -496,7 +470,7 @@ describe("reasoning-aware prediction requests", () => {
 	});
 
 	test("does not display truncated predictions", async () => {
-		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true }, {}, "length");
+		const fixture = predictionFixture(sessionModel, [sessionModel], { version: 2, enabled: true }, {}, "length");
 		await fixture.run();
 		expect(fixture.calls).toHaveLength(1);
 		expect(fixture.renderVisibleText()).not.toContain("Draai de tests");
@@ -504,7 +478,7 @@ describe("reasoning-aware prediction requests", () => {
 });
 
 describe("prediction model privacy and availability", () => {
-	test("legacy settings remain session-only even with a hosted smallModel", async () => {
+	test("the default model remains session-only even with a hosted smallModel", async () => {
 		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel]);
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
@@ -513,7 +487,7 @@ describe("prediction model privacy and availability", () => {
 	});
 
 	test.each(["hosted/small", { provider: "hosted", id: "small" }, { provider: "hosted", modelId: "small" }])("small mode resolves host setting %j", async (selector) => {
-		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { enabled: true, model: "small" }, { smallModel: selector });
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { version: 2, enabled: true, model: "small" }, { smallModel: selector });
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
 		await fixture.command("status");
@@ -521,10 +495,10 @@ describe("prediction model privacy and availability", () => {
 	});
 
 	test("small mode falls back only to an available session model", async () => {
-		const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true, model: "small" });
+		const fixture = predictionFixture(sessionModel, [sessionModel], { version: 2, enabled: true, model: "small" });
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
-		const unavailable = predictionFixture(sessionModel, [], { enabled: true, model: "small" });
+		const unavailable = predictionFixture(sessionModel, [], { version: 2, enabled: true, model: "small" });
 		await unavailable.run();
 		expect(unavailable.calls).toHaveLength(0);
 	});
@@ -546,6 +520,6 @@ describe("prediction model privacy and availability", () => {
 		await fixture.command("model session");
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel, sessionModel]);
-		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ enabled: true, model: "session", trigger: "questions" });
+		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ version: 2, enabled: true, model: "session" });
 	});
 });

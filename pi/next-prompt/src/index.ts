@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { decorateEditor, supportsGhostText } from "./editor.ts";
-import { INSTRUCTIONS, parseSuggestion, sessionExcerpt, type Trigger } from "./suggestion.ts";
+import { INSTRUCTIONS, parseSuggestion, sessionExcerpt } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 const PREDICTION_DELAY_MS = 300;
@@ -12,18 +12,18 @@ const BASE_MAX_TOKENS = 140;
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 type ModelPreference = "session" | "small";
 
-type Settings = { enabled: boolean; model: ModelPreference; trigger: Trigger };
+type Settings = { enabled: boolean; model: ModelPreference };
 
 function loadSettings(path: string): Settings {
 	try {
 		const settings = JSON.parse(readFileSync(path, "utf8"));
 		return {
-			enabled: settings?.enabled === true,
+			// Don't widen the scope of a previous questions-only opt-in.
+			enabled: settings?.enabled === true && (settings.version === 2 || settings.trigger === "all"),
 			model: settings?.model === "small" ? "small" : "session",
-			trigger: settings?.trigger === "all" ? "all" : "questions",
 		};
 	} catch {
-		return { enabled: false, model: "session", trigger: "questions" };
+		return { enabled: false, model: "session" };
 	}
 }
 
@@ -98,7 +98,7 @@ function saveSettings(dir: string, path: string, settings: Settings): void {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const scratch = join(dir, `.next-prompt-${randomUUID()}.tmp`);
 	try {
-		writeFileSync(scratch, `${JSON.stringify(settings)}\n`, { flag: "wx", mode: 0o600 });
+		writeFileSync(scratch, `${JSON.stringify({ version: 2, ...settings })}\n`, { flag: "wx", mode: 0o600 });
 		renameSync(scratch, path);
 	} finally {
 		rmSync(scratch, { force: true });
@@ -193,9 +193,9 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 		try {
 			if (!model) { last = "model unavailable"; return; }
 			if (!canPredict(ctx)) { last = "busy or draft present"; return; }
-			const excerpt = sessionExcerpt(ctx.sessionManager, settings.trigger);
+			const excerpt = sessionExcerpt(ctx.sessionManager);
 			if (excerpt === undefined) {
-				last = settings.trigger === "questions" ? "no follow-up detected" : "no eligible context";
+				last = "no eligible context";
 				return;
 			}
 			if (!ensureEditor(ctx)) { last = "unsupported editor"; return; }
@@ -228,13 +228,10 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 				const next = { ...settings };
 				if (mode === "on" || mode === "off") {
 					next.enabled = mode === "on";
-				} else if (mode === "all" || mode === "questions") {
-					next.trigger = mode;
-					next.enabled = true;
 				} else if (mode === "model session" || mode === "model small") {
 					next.model = mode === "model small" ? "small" : "session";
 				} else {
-					ctx.ui.notify("Usage: /next-prompt [on|off|all|questions|status|model session|model small]", "warning");
+					ctx.ui.notify("Usage: /next-prompt [on|off|status|model session|model small]", "warning");
 					return;
 				}
 				clearSuggestion();
@@ -251,7 +248,7 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 			}
 			const selected = resolvePredictionModel(ctx, ctx.model, settings.model, agentDir);
 			const model = selected ? modelSpec(selected).replace(/[\p{C}\s]/gu, " ").slice(0, 160) : "unavailable";
-			ctx.ui.notify(`Next prompt: ${settings.enabled ? "on" : "off"} (trigger: ${settings.trigger}, preference: ${settings.model}, model: ${model}, last: ${last})`, "info");
+			ctx.ui.notify(`Next prompt: ${settings.enabled ? "on" : "off"} (preference: ${settings.model}, model: ${model}, last: ${last})`, "info");
 		},
 	});
 }
