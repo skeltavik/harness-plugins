@@ -14,6 +14,7 @@ export const piPluginDirs = Object.freeze([
 	"pi/codex-compact",
 	"pi/dynamic-context",
 	"pi/secure-input",
+	"pi/async-workloads",
 ]);
 
 function packageFile(directory, entry) {
