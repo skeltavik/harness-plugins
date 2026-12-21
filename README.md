@@ -37,7 +37,7 @@ pi install "$HOME/src/harness-plugins"
 pi install "$HOME/src/harness-plugins/pi/next-prompt"
 ```
 
-Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
+Next Prompt is off by default. Use `/next-prompt questions` for detected follow-ups or `/next-prompt all` to try after each reply; **Tab** inserts a visible suggestion for editing rather than sending it. Nerd Footer works best with a [Nerd Font](pi/nerd-footer/README.md).
 
 ### Codex Compact
 

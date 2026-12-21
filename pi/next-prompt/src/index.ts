@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { decorateEditor, supportsGhostText } from "./editor.ts";
-import { INSTRUCTIONS, parseSuggestion, sessionExcerpt } from "./suggestion.ts";
+import { INSTRUCTIONS, parseSuggestion, sessionExcerpt, type Trigger } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 const PREDICTION_DELAY_MS = 300;
@@ -12,12 +12,18 @@ const BASE_MAX_TOKENS = 140;
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 type ModelPreference = "session" | "small";
 
-function loadSettings(path: string): { enabled: boolean; model: ModelPreference } {
+type Settings = { enabled: boolean; model: ModelPreference; trigger: Trigger };
+
+function loadSettings(path: string): Settings {
 	try {
 		const settings = JSON.parse(readFileSync(path, "utf8"));
-		return { enabled: settings?.enabled === true, model: settings?.model === "small" ? "small" : "session" };
+		return {
+			enabled: settings?.enabled === true,
+			model: settings?.model === "small" ? "small" : "session",
+			trigger: settings?.trigger === "all" ? "all" : "questions",
+		};
 	} catch {
-		return { enabled: false, model: "session" };
+		return { enabled: false, model: "session", trigger: "questions" };
 	}
 }
 
@@ -77,6 +83,7 @@ function requestPrediction(ctx: ExtensionContext, model: ChatModel, excerpt: str
 		maxTokens,
 		...(requiresReasoning ? { reasoning } : {}),
 		disableContinuation: true,
+		maxRetries: 0,
 		...(typeof off === "string" && (model.api === "openai-responses" || model.api === "openai-completions")
 			? { onPayload: (payload: unknown) => payload && typeof payload === "object"
 				? model.api === "openai-responses"
@@ -87,11 +94,11 @@ function requestPrediction(ctx: ExtensionContext, model: ChatModel, excerpt: str
 	}).result();
 }
 
-function saveSettings(dir: string, path: string, enabled: boolean, model: ModelPreference): void {
+function saveSettings(dir: string, path: string, settings: Settings): void {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const scratch = join(dir, `.next-prompt-${randomUUID()}.tmp`);
 	try {
-		writeFileSync(scratch, `${JSON.stringify({ enabled, model })}\n`, { flag: "wx", mode: 0o600 });
+		writeFileSync(scratch, `${JSON.stringify(settings)}\n`, { flag: "wx", mode: 0o600 });
 		renameSync(scratch, path);
 	} finally {
 		rmSync(scratch, { force: true });
@@ -100,7 +107,8 @@ function saveSettings(dir: string, path: string, enabled: boolean, model: ModelP
 
 export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	const settingsPath = join(agentDir, "next-prompt.json");
-	let { enabled, model: preference } = loadSettings(settingsPath);
+	let settings = loadSettings(settingsPath);
+	let last = "no reply yet";
 	let suggestion: string | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let request: AbortController | undefined;
@@ -109,6 +117,7 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	const ownFactories = new WeakSet<EditorFactory>();
 
 	function cancelPrediction() {
+		if (timer || request) last = "cancelled";
 		clearTimeout(timer);
 		timer = undefined;
 		request?.abort();
@@ -143,26 +152,35 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	}
 
 	function canPredict(ctx: ExtensionContext): boolean {
-		return enabled && ctx.mode === "tui" && ctx.isIdle() && ctx.ui.getEditorText() === "";
+		return settings.enabled && ctx.mode === "tui" && ctx.isIdle() && ctx.ui.getEditorText() === "";
 	}
 
 	async function predict(ctx: ExtensionContext, activeModel: ChatModel, excerpt: string) {
 		const controller = new AbortController();
+		let signal: AbortSignal | undefined;
 		try {
-			if (ctx.model !== activeModel || !canPredict(ctx) || !ensureEditor(ctx)) return;
-			const model = resolvePredictionModel(ctx, activeModel, preference, agentDir);
-			if (!model) return;
+			if (ctx.model !== activeModel || !canPredict(ctx)) { last = "no longer idle"; return; }
+			if (!ensureEditor(ctx)) { last = "unsupported editor"; return; }
+			const model = resolvePredictionModel(ctx, activeModel, settings.model, agentDir);
+			if (!model) { last = "model unavailable"; return; }
+			last = "requesting";
 			request = controller;
-			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(predictionShape(model).timeoutMs)]);
+			signal = AbortSignal.any([controller.signal, AbortSignal.timeout(predictionShape(model).timeoutMs)]);
 			const reply = await requestPrediction(ctx, model, excerpt, signal);
-			if (signal.aborted || request !== controller || ctx.model !== activeModel || !canPredict(ctx) ||
-				reply.stopReason !== "stop") return;
-			const result = parseSuggestion(reply.content.map((part) => part.type === "text" ? part.text : "").join(""));
-			if (!result || !ensureEditor(ctx)) return;
+			if (request !== controller) return;
+			if (signal.aborted) { last = "timed out"; return; }
+			if (ctx.model !== activeModel || !canPredict(ctx)) { last = "no longer idle"; return; }
+			if (reply.stopReason !== "stop") { last = reply.stopReason === "length" ? "truncated" : "request failed"; return; }
+			const raw = reply.content.map((part) => part.type === "text" ? part.text : "").join("");
+			const result = parseSuggestion(raw);
+			if (!result) { last = raw.trim() === "NONE" ? "no clear next step" : "filtered"; return; }
+			if (!ensureEditor(ctx)) { last = "unsupported editor"; return; }
 			suggestion = result;
+			last = "suggestion ready";
 			editorTui?.requestRender();
 		} catch {
-			// Predictions are optional: timeouts and provider/UI failures must not affect the session.
+			// Keep diagnostics local and content-free. Don't overwrite a newer request's status.
+			if (request === controller) last = signal?.aborted ? "timed out" : "request failed";
 		} finally {
 			if (request === controller) request = undefined;
 		}
@@ -171,16 +189,23 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 	pi.on("agent_settled", (event, ctx) => {
 		clearSuggestion();
 		const model = ctx.model;
-		if (event.aborted || !model || !canPredict(ctx)) return;
+		if (event.aborted || !settings.enabled || ctx.mode !== "tui") return;
 		try {
-			const excerpt = sessionExcerpt(ctx.sessionManager);
-			if (excerpt === undefined || !ensureEditor(ctx)) return;
+			if (!model) { last = "model unavailable"; return; }
+			if (!canPredict(ctx)) { last = "busy or draft present"; return; }
+			const excerpt = sessionExcerpt(ctx.sessionManager, settings.trigger);
+			if (excerpt === undefined) {
+				last = settings.trigger === "questions" ? "no follow-up detected" : "no eligible context";
+				return;
+			}
+			if (!ensureEditor(ctx)) { last = "unsupported editor"; return; }
+			last = "waiting for input";
 			timer = setTimeout(() => {
 				timer = undefined;
 				void predict(ctx, model, excerpt);
 			}, PREDICTION_DELAY_MS);
 		} catch {
-			// A failed editor setup should not affect the session either.
+			last = "editor or context unavailable";
 		}
 	});
 	pi.on("agent_start", clearSuggestion);
@@ -199,37 +224,34 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 		description: "Show, enable, disable or configure the model for next-prompt suggestions",
 		handler: async (args, ctx) => {
 			const mode = args.trim();
-			if (mode === "on" || mode === "off") {
-				const next = mode === "on";
+			if (mode && mode !== "status") {
+				const next = { ...settings };
+				if (mode === "on" || mode === "off") {
+					next.enabled = mode === "on";
+				} else if (mode === "all" || mode === "questions") {
+					next.trigger = mode;
+					next.enabled = true;
+				} else if (mode === "model session" || mode === "model small") {
+					next.model = mode === "model small" ? "small" : "session";
+				} else {
+					ctx.ui.notify("Usage: /next-prompt [on|off|all|questions|status|model session|model small]", "warning");
+					return;
+				}
+				clearSuggestion();
 				// Stop immediately even if the stored preference cannot be updated.
-				if (!next) enabled = false;
-				clearSuggestion();
+				if (!next.enabled) settings.enabled = false;
 				try {
-					saveSettings(agentDir, settingsPath, next, preference);
-					enabled = next;
+					saveSettings(agentDir, settingsPath, next);
+					settings = next;
 				} catch {
-					ctx.ui.notify(next
-						? "Could not save the Next Prompt preference; no opt-in was recorded."
-						: "Next Prompt is off in this process, but the profile preference could not be updated.",
-					"error");
+					ctx.ui.notify(next.enabled ? "Could not save the Next Prompt preference; settings unchanged."
+						: "Next Prompt is off in this process, but the profile preference could not be updated.", "error");
 					return;
 				}
-			} else if (mode === "model session" || mode === "model small") {
-				const next = mode === "model small" ? "small" : "session";
-				clearSuggestion();
-				try {
-					saveSettings(agentDir, settingsPath, enabled, next);
-					preference = next;
-				} catch {
-					ctx.ui.notify("Could not save the Next Prompt model preference; the previous preference remains active.", "error");
-					return;
-				}
-			} else if (mode !== "" && mode !== "status") {
-				ctx.ui.notify("Usage: /next-prompt [on|off|status|model session|model small]", "warning");
-				return;
 			}
-			const selected = resolvePredictionModel(ctx, ctx.model, preference, agentDir);
-			ctx.ui.notify(`Next prompt: ${enabled ? "on" : "off"} (preference: ${preference}, model: ${selected ? modelSpec(selected).replace(/[\p{C}\s]/gu, " ").slice(0, 160) : "unavailable"})`, "info");
+			const selected = resolvePredictionModel(ctx, ctx.model, settings.model, agentDir);
+			const model = selected ? modelSpec(selected).replace(/[\p{C}\s]/gu, " ").slice(0, 160) : "unavailable";
+			ctx.ui.notify(`Next prompt: ${settings.enabled ? "on" : "off"} (trigger: ${settings.trigger}, preference: ${settings.model}, model: ${model}, last: ${last})`, "info");
 		},
 	});
 }
