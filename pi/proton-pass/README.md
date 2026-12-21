@@ -37,6 +37,8 @@ The `proton_pass` tool accepts only `action` (the actions above except logout). 
 
 ### Using the connection
 
+The catalog includes [Pi SSH](../pi-ssh/), a separate extension. Its `ssh_bash`, `ssh_read`, `ssh_edit` and `ssh_write` tools reuse this connection in the same Pi TUI session. They do not need per-command approvals. The normal Pi tools stay local.
+
 Use the displayed `ssh -F <profile> session` with an external OpenSSH client. The private file maps only the alias `session` to the current control socket and blocks fallback logins. No global agent, SSH config changes or third-party extension is required. Clients must support this profile or OpenSSH connection sharing; clients that create their own unrelated transport do not automatically inherit it.
 
 **Selecting a destination authorizes full SSH access as that account** for this session, not just a set of commands. Use a least-privilege account. Other tools and same-user processes that can access the socket can run commands without further prompts. Output handled by another tool can enter chat. Disconnect when finished.

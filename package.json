@@ -27,7 +27,8 @@
       "./pi/codex-web-search/src/index.ts",
       "./pi/dynamic-context/src/index.ts",
       "./pi/secure-input/src/index.ts",
-      "./pi/proton-pass/index.ts"
+      "./pi/proton-pass/index.ts",
+      "./pi/pi-ssh/index.ts"
     ]
   }
 }

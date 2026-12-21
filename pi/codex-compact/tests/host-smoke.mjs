@@ -60,6 +60,13 @@ if (process.argv[2] !== '--isolated') {
       assert.equal(tools.filter(t => t.name === 'secure_input').length, process.platform === 'linux' ? 1 : 0);
       if (['linux','darwin'].includes(process.platform)) {
         assert.ok(runner.getCommand('pass'));
+        for (const name of ['ssh_bash','ssh_read','ssh_edit','ssh_write']) {
+          const remote = tools.filter(t => t.name === name);
+          assert.equal(remote.length, 1, name);
+          assert.ok(!('host' in remote[0].parameters.properties));
+          await assert.rejects(() => remote[0].execute('fixture', {path:'/fixture',command:'true'}, undefined, undefined,
+            {mode:'tui', hasUI:true, sessionManager:{getSessionId:() => 'fixture'}}), /No active SSH connection/);
+        }
         const pass = tools.filter(t => t.name === 'proton_pass');
         assert.equal(pass.length, 1);
         assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action']);

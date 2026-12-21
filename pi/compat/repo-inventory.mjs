@@ -15,6 +15,7 @@ export const piPluginDirs = Object.freeze([
 	"pi/dynamic-context",
 	"pi/secure-input",
 	"pi/proton-pass",
+	"pi/pi-ssh",
 	"pi/async-workloads",
 ]);
 

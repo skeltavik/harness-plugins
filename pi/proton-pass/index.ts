@@ -16,7 +16,7 @@ const node = basename(process.execPath) === 'node' ? process.execPath :
 const success = new Set(['ready', 'out', 'connected', 'disconnected', 'signed', 'created', 'copied']);
 const actions = [...modelActions, 'logout'];
 
-type Connection = { profile: string; close: () => Promise<void> };
+type Connection = { profile: string; signal: AbortSignal; close: () => Promise<void> };
 
 function sessionBridge() {
   const session = randomBytes(16).toString('hex');
@@ -62,7 +62,12 @@ function sessionBridge() {
             if (request.action !== 'ssh' || typeof parsed.profile !== 'string' ||
                 !/^\/[A-Za-z0-9_./-]+\/pi-ssh-[a-zA-Z0-9]+\/config$/.test(parsed.profile)) return stop();
             // Keep the pipe, not an SSH agent, alive across tool calls. Closing Pi also closes the pipe.
-            connection = {profile:parsed.profile, close:async () => { child.stdin.end(); await closed; }};
+            const lifetime = new AbortController();
+            child.once('close', () => lifetime.abort());
+            connection = {
+              profile: parsed.profile, signal: lifetime.signal,
+              close: async () => { lifetime.abort(); child.stdin.end(); await closed; },
+            };
             current = connection;
           } else if (request.action === 'ssh') child.stdin.end();
           cleanup();
@@ -89,20 +94,35 @@ function sessionBridge() {
     used = true;
     return launch(req, signal);
   }
-  return {call, profile: () => current?.profile};
+  return {call, connection: () => current?.signal.aborted ? undefined : current};
 }
 
 export default function protonPass(pi: ExtensionAPI) {
   if (process.platform !== 'linux' && process.platform !== 'darwin') return;
   const bridge = sessionBridge();
   const lifetime = new AbortController();
-  const runner = workflow(bridge.call, () => !!bridge.profile());
+  const runner = workflow(bridge.call, () => !!bridge.connection());
   const combined = (signal?: AbortSignal) => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   const message = (code: Reply['code']) => {
-    const profile = bridge.profile();
+    const profile = bridge.connection()?.profile;
     return code === 'connected' && profile ? `${messages.connected} OpenSSH: ssh -F ${profile} session` : messages[code];
   };
+  // Share only the current OpenSSH profile and its lifetime, never the vault or agent.
+  let unsubscribe: (() => void) | undefined;
+  pi.on('session_start', (_event, ctx) => {
+    unsubscribe?.();
+    if (ctx.mode !== 'tui' || !ctx.hasUI) return;
+    const sessionId = ctx.sessionManager.getSessionId();
+    unsubscribe = pi.events.on('harness:proton-pass:ssh', request => {
+      const active = bridge.connection();
+      if (!active || !request || typeof request !== 'object' ||
+          !('sessionId' in request) || request.sessionId !== sessionId ||
+          !('accept' in request) || typeof request.accept !== 'function') return;
+      request.accept({profile:active.profile, signal:active.signal});
+    });
+  });
   pi.on('session_shutdown', async () => {
+    unsubscribe?.();
     runner.close();
     lifetime.abort();
     await bridge.call({action:'shutdown'});
