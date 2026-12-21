@@ -51,15 +51,13 @@ if (process.argv[2] !== '--isolated') {
     assert.equal(runner.getCommand('auto'),undefined);
     assert.equal(runner.getCommand('rook'),undefined);
     assert.ok(!tools.some(t => t.name === 'rook'));
-    if (search) {
-      const matches = tools.filter(t => t.name === 'web_search');
-      assert.equal(matches.length, 1);
-      assert.equal(matches[0].parameters.properties.query.type, 'string');
-    } else {
+    const matches = tools.filter(t => t.name === 'web_search');
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].parameters.properties.query.type, 'string');
+    if (!search) {
       for (const name of ['codex-compact','next-prompt','footer','autolearn']) assert.ok(runner.getCommand(name), name);
       assert.equal(tools.filter(t => t.name === 'load_skill').length, 1);
       assert.equal(tools.filter(t => t.name === 'secure_input').length, process.platform === 'linux' ? 1 : 0);
-      assert.ok(!tools.some(t => t.name === 'web_search'));
       await f.session.prompt('Offline fixture');
       assert.equal(f.requests.length, 1);
     }

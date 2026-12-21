@@ -20,7 +20,7 @@ See model and quota information in your terminal, or pick up the conversation wi
 
 ## Pi
 
-**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, Dynamic Context, and Secure Input (Linux). Use `pi config` to choose which extensions load. Async Workloads, Pi Guardian and Codex Web Search install separately.
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, and Secure Input (Linux). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins
@@ -50,15 +50,11 @@ Guardian is opt-in. From the repository checkout, run `pi install ./pi/pi-guardi
 
 ### Codex Web Search
 
-From the repository checkout, install the search extension and sign in inside Pi with `/login openai-codex`:
-
-```sh
-pi install ./pi/codex-web-search
-```
+The catalog includes Codex Web Search. Remove any standalone copy before updating. To install only this plugin, run `pi install ./pi/codex-web-search` from the repository checkout. Sign in inside Pi with `/login openai-codex`.
 
 The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint, and searches may count toward your Codex quota. By default it sends only the query and tool parameters; recent conversation text is sent only with explicit `PI_CODEX_WEB_SEARCH_CONTEXT=true` opt-in. See [configuration, result bounds and privacy](pi/codex-web-search/README.md).
 
-On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` in your Pi user settings so the bundled search extension does not register a second `web_search` tool.
+On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to the top-level `extensions` in your Pi user settings to avoid a second `web_search` tool. To keep Omarchy’s search instead, disable Codex Web Search in `pi config`.
 
 ## Updating and contributing
 
