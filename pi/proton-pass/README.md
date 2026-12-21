@@ -28,7 +28,7 @@ Give it no other vault, folder or item grants. Never paste the output, token or 
 
 `/pass` opens the menu. `/pass status` checks without signing in. `/pass ssh` lets you check signing locally, copy the public key, test an SSH login or launch a local interactive terminal. Only manual menu actions can open an interactive terminal. `/pass reset` clears session approvals. `/pass logout` attempts to end the current session and delete the saved reader token; it does not revoke the agent at Proton.
 
-The `proton_pass` tool accepts `action` (`status`, `login`, `test`, `ssh`, `copy_public`, `create`, `logout`), `target`, `port` and `title`. **Tool arguments are public.** Use the local `/pass ssh` menu for private destinations and `/pass create` for private labels. A model-requested SSH test runs only `true`. Session approval applies only to the same target, port and key fingerprint. Copying, creating and opening a terminal always require interaction. The model receives fixed status text and a status code, never raw subprocess output.
+The `proton_pass` tool accepts `action` (`status`, `login`, `test`, `ssh`, `exec`, `copy_public`, `create`, `logout`), `target`, `port`, `command` and `title`. **Tool arguments are public.** Use the local `/pass ssh` menu for private destinations and `/pass create` for private labels. A model-requested SSH test runs only `true`. Session approval applies only to the same target, port and key fingerprint. Copying, creating and opening a terminal always require interaction. The model receives status only, except when you explicitly share a reviewed command preview as described below.
 
 Key creation requires a second, short-lived agent named `pi-proton-pass-create` with Editor access only to the same vault. Create that grant outside Pi only if needed. The plugin prompts separately and removes the temporary writer session after use; it does not remember or revoke the writer token. No personal account login fallback is used.
 
@@ -50,6 +50,23 @@ DNS names and IPv4 addresses are accepted, not SSH aliases from configuration fi
 ```
 
 `HostKeyAlgorithms` and `KexAlgorithms` may be specified per rule as comma-separated OpenSSH algorithm names. A mismatched port, missing pinned identity, invalid configuration or unsupported algorithm stops the operation instead of retrying with weaker settings.
+
+## Optional named SSH commands
+
+Command execution is off by default. To enable it, add a `commands` array **inside an existing pin** in the private profile, for example:
+
+```json
+"commands": [
+  {"name":"version","user":"admin","argv":["/usr/bin/uname","-r"],"preview":true},
+  {"name":"check-service","user":"admin","argv":["/usr/bin/systemctl","is-active","--quiet","example.service"]}
+]
+```
+
+Ask Pi to run the named command `version` on `admin@server.example.test`. The tool uses `action: "exec"`, that target and `command: "version"`. No model-supplied executable, arguments, script, stdin or terminal. The configured user, host, port and key must match. Every request shows the destination, fingerprint and full command in the local TUI. **Deny** is selected by default. **Run once** never grants later access, even if a login check was allowed for the session. A changed pin or command invalidates pending approval. Removing a rule prevents future launches, not one already running.
+
+Use unique names per user (lowercase, start with a letter, then letters, digits or hyphens; 40 characters maximum). Use an absolute executable and up to 23 simple literal arguments (240 characters total). No whitespace inside words, shell substitutions, pipes or redirection. OpenSSH still uses the remote login shell. Only configure trusted, noninteractive programs and arguments; avoid interpreters, writable scripts, secrets and commands that can launch other commands. Prefer a dedicated least-privilege account. The policy is not a sandbox against local processes able to edit it.
+
+Output is private by default. Set `preview: true` only for public information. On success, at most eight short, printable ASCII lines of stdout (160 characters each, 1,024 total) can be shown locally. Invalid or oversized output is withheld, not truncated. Treat all output as untrusted. **Keep private** is the default; **Share once** includes the displayed lines in the model request and chat history. Review for secrets first. SSH stderr, credentials from Proton Pass and key labels are never included by the plugin. A local timeout (120 seconds for SSH), cancellation or connection failure does not guarantee that the remote operation stopped. Check state before retrying.
 
 ## Boundaries and tests
 
