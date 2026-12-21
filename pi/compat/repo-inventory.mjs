@@ -13,6 +13,7 @@ export const piPluginDirs = Object.freeze([
 	"pi/codex-web-search",
 	"pi/codex-compact",
 	"pi/dynamic-context",
+	"pi/secure-input",
 ]);
 
 function packageFile(directory, entry) {

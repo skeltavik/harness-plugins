@@ -13,12 +13,13 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Build a local, reviewed knowledge library | [Auto-Learn](pi/auto-learn/README.md) |
 | Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) |
 | Load skill instructions on demand from a compact index | [Dynamic Context](pi/dynamic-context/) |
+| Enter passwords locally for sudo, encrypted archives or fixed CLI presets | [Secure Input](pi/secure-input/) (optional, Linux) |
 | Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) |
 
 ## Pi
 
-**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, and Dynamic Context. Use `pi config` to choose which extensions load. Pi Guardian and Codex Web Search install separately.
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, and Dynamic Context. Use `pi config` to choose which extensions load. Secure Input, Pi Guardian and Codex Web Search install separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins

@@ -12,7 +12,8 @@ test("lists the same Pi package paths as the CI entry point", () => {
 	const ci = execFileSync(process.execPath, ["pi/compat/plugin-dirs.mjs"], { encoding: "utf8" }).trim().split("\n");
 	const pi = run("list", "pi").trim().split("\n").map(line => line.split("\t")[0]);
 	assert.deepEqual(pi, ci);
-	assert.equal(pi.length, 7);
+	assert.equal(pi.length, 8);
+	assert(pi.includes("pi/secure-input"));
 	assert(pi.includes("pi/dynamic-context"));
 	assert(pi.includes("pi/pi-guardian"));
 	assert(pi.includes("pi/codex-compact"));
@@ -23,7 +24,7 @@ test("lists only Pi packages with typecheck and test coverage", () => {
 	for (const line of run("list").trim().split("\n")) {
 		assert.match(line, /^pi\/[^/\t]+\ttypecheck, test$/);
 	}
-	assert.match(run("verify"), /Verified 7 plugin packages/);
+	assert.match(run("verify"), /Verified 8 plugin packages/);
 });
 
 test("supports selecting one Pi package", () => {
