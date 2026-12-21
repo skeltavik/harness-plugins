@@ -7,9 +7,11 @@ export function withGoalGuard(goal: ExtensionFactory): ExtensionFactory {
   return pi => {
     type Message = Parameters<ExtensionAPI['sendMessage']>[0];
     let proposed: Message | undefined;
-    let active = false, clean = false, failed = false, idleSteps = 0;
+    let active = false, compactionFailed = false, idleSteps = 0;
+    let stopReason: string | undefined;
     function reset() {
-      active = clean = failed = false;
+      active = compactionFailed = false;
+      stopReason = undefined;
       proposed = undefined;
       idleSteps = 0;
     }
@@ -19,22 +21,33 @@ export function withGoalGuard(goal: ExtensionFactory): ExtensionFactory {
     pi.on('agent_settled', reset);
     pi.on('agent_start', () => { active = true; });
     pi.on('turn_start', () => {
-      clean = false;
+      stopReason = undefined;
       proposed = undefined;
     });
     pi.on('turn_end', event => {
-      clean = event.outcome === 'completed' && event.message.role === 'assistant' && event.message.stopReason === 'stop';
+      if (event.outcome !== 'completed' || event.message.role !== 'assistant') return;
+      stopReason = event.message.stopReason;
+      // A failed threshold compaction need not stop Pi. Count only finalized work
+      // after that failure, not a nested tool call or a goal status check.
+      if (event.toolResults.some(r => !r.isError && !['get_goal', 'create_goal', 'update_goal'].includes(r.toolName))) {
+        compactionFailed = false;
+        idleSteps = 0;
+      }
     });
-    pi.on('tool_result', event => {
-      if (!event.isError && !['get_goal', 'create_goal', 'update_goal'].includes(event.toolName)) idleSteps = 0;
-    });
-    pi.on('session_compact_failed', () => { if (active) failed = true; });
+    pi.on('session_compact_failed', () => { if (active) compactionFailed = true; });
+    pi.on('session_compact', () => { compactionFailed = false; });
     pi.on('agent_before_settle', (event, ctx) => {
       const message = proposed;
       proposed = undefined;
       if (!message || event.continue || ctx.hasPendingMessages() || event.context.pendingMessages.length) return;
-      if (failed || !clean || event.outcome !== 'completed' || ctx.signal?.aborted || idleSteps >= 3) {
-        ctx.ui.notify('Goal follow-up withheld after a failed turn or three steps without successful tool work. The goal is unchanged.', 'warning');
+      let reason: string | undefined;
+      if (ctx.signal?.aborted || event.outcome === 'aborted') reason = 'run aborted';
+      else if (compactionFailed) reason = 'context compaction failed or was cancelled without recovery';
+      else if (event.outcome !== 'completed') reason = `turn ended with ${event.outcome}`;
+      else if (stopReason !== 'stop') reason = `no clean assistant stop (${stopReason ?? 'missing response'})`;
+      else if (idleSteps >= 3) reason = 'three consecutive steps without successful non-goal tool work';
+      if (reason) {
+        ctx.ui.notify(`Goal follow-up withheld: ${reason}. The goal is unchanged.`, 'warning');
         return;
       }
       idleSteps++;

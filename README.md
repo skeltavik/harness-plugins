@@ -40,7 +40,7 @@ Next Prompt is off by default. Run `/next-prompt on` to opt in; **Tab** inserts 
 
 ### Codex Compact
 
-On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the configured context window. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Automatic Pi compaction tries Codex V2 first and only falls back to Pi when the input fits. See the optional Pi Goal adapter and Subagents compatibility notes below the installation instructions in the plugin README. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
+On the official `openai-codex` OAuth route, inline compaction is enabled by default at 90% of the context window remaining after Pi’s automatic compaction reserve. Use `/codex-compact status` to inspect it or `/codex-compact off` to disable it on this branch. Automatic Pi compaction tries Codex V2 first and only falls back to Pi when the input fits. See the optional Pi Goal adapter and Subagents compatibility notes below the installation instructions in the plugin README. Compaction uses plan quota. See [checkpoint storage, recovery and Remote V2](pi/codex-compact/README.md).
 
 ### Pi Guardian
 

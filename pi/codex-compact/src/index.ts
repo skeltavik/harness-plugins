@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Capture, fingerprint, items, object, replay, type Item, type Saved } from './protocol.ts';
 import { automatic, CHECKPOINT, MAX_INPUT, nativeFits, pin, replayBoundary, requestV2 } from './automatic.ts';
 
@@ -13,7 +13,7 @@ function eligible(ctx: ExtensionContext) {
     /^https:\/\/chatgpt\.com\/backend-api(?:\/codex(?:\/responses)?)?\/?$/.test(m.baseUrl) && ctx.modelRegistry.isUsingOAuth(m);
 }
 
-function state(ctx: ExtensionContext) {
+function state(ctx: ExtensionContext, pi: ExtensionAPI) {
   let settings: { enabled: boolean; threshold?: number } = { enabled: true };
   let saved: Saved | undefined;
   let boundary: Saved | undefined;
@@ -42,11 +42,20 @@ function state(ctx: ExtensionContext) {
     }
     if (gotSettings && gotCheckpoint) break;
   }
-  // Pi resolves model overrides into contextWindow. Never persist the computed limit.
-  const window = ctx.model?.contextWindow;
-  const limit = window && Number.isSafeInteger(window) ? Math.floor(window * WINDOW_FRACTION) : 0;
+  // Pi counts the pre-checkpoint usage plus tool results until the next response.
+  // Leave headroom below Pi's own trigger, not just below the model's window.
+  const window = ctx.model?.contextWindow ?? 0;
+  const host = pi.getSettings?.();
+  const config = host?.compaction;
+  const override = config?.modelOverrides?.[`${ctx.model?.provider}/${ctx.model?.id}`];
+  const reserve = !host || config?.enabled === false ? 0 :
+    override?.reserveTokens ?? config?.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens;
+  const usable = window - reserve;
+  // Even an unusably small host budget must not disable existing checkpoint replay.
+  const budget = usable * WINDOW_FRACTION >= MIN_THRESHOLD ? usable : window;
+  const limit = Number.isSafeInteger(window) ? Math.floor(budget * WINDOW_FRACTION) : 0;
   const threshold = Math.min(settings.threshold ?? limit, limit);
-  return { settings, threshold: threshold >= MIN_THRESHOLD ? threshold : undefined, saved, boundary };
+  return { settings, threshold: threshold >= MIN_THRESHOLD ? threshold : undefined, saved, boundary, budget };
 }
 
 type Pending = { model: string; input: Item[]; capture: Capture; v2?: Saved };
@@ -58,12 +67,13 @@ export default function codexCompact(pi: ExtensionAPI) {
   let paused = false;
   let inTurn = false;
   let last = 'No requests yet';
+  let maintenance = '';
 
   pi.registerCommand('codex-compact', {
     description: `OpenAI inline compaction: ${USAGE}`,
     async handler(args, ctx) {
       const cmd = args.trim();
-      const { settings } = state(ctx);
+      const { settings } = state(ctx, pi);
       if (cmd && cmd !== 'status' && !ctx.isIdle()) return ctx.ui.notify('Wait for the current turn to finish.', 'warning');
       if (cmd === 'on' || cmd === 'off') {
         pi.appendEntry(SETTINGS, { ...settings, enabled: cmd === 'on' });
@@ -72,6 +82,7 @@ export default function codexCompact(pi: ExtensionAPI) {
         pi.appendEntry(CHECKPOINT, null);
         paused = nextV2 = false;
         last = 'Checkpoint detached';
+        maintenance = '';
       } else if (cmd === 'threshold auto') {
         pi.appendEntry(SETTINGS, { enabled: settings.enabled });
       } else if (/^threshold \d+$/.test(cmd)) {
@@ -85,11 +96,12 @@ export default function codexCompact(pi: ExtensionAPI) {
       } else if (cmd && cmd !== 'status') {
         return ctx.ui.notify(`/codex-compact ${USAGE}`, 'warning');
       }
-      const s = state(ctx);
+      const s = state(ctx, pi);
       const status = !eligible(ctx) ? 'unavailable on this provider' : !s.settings.enabled ? 'off' : paused ? 'paused' : 'on';
-      const mode = s.settings.threshold === undefined ? `auto, ${WINDOW_FRACTION * 100}%` : 'manual cap';
+      const base = s.budget === ctx.model?.contextWindow ? '' : ` of Pi limit ${s.budget}`;
+      const mode = s.settings.threshold === undefined ? `auto, ${WINDOW_FRACTION * 100}%${base}` : 'manual cap';
       const threshold = s.threshold ? `${s.threshold} tokens (${mode})` : 'unavailable context window';
-      ctx.ui.notify(`OpenAI inline: ${status} · ${threshold} · checkpoint: ${s.saved?.mode ?? (s.boundary ? 'automatic V2' : 'none')}${nextV2 ? ' · V2 scheduled' : ''}\n${last}`, 'info');
+      ctx.ui.notify(`OpenAI inline: ${status} · ${threshold} · checkpoint: ${s.saved?.mode ?? (s.boundary ? 'automatic V2' : 'none')}${nextV2 ? ' · V2 scheduled' : ''}\n${last}${maintenance ? `\n${maintenance}` : ''}`, 'info');
     },
   });
 
@@ -99,6 +111,7 @@ export default function codexCompact(pi: ExtensionAPI) {
     pending = undefined;
     nextV2 = paused = inTurn = false;
     last = 'No requests yet';
+    maintenance = '';
   });
   pi.on('turn_start', () => { inTurn = true; pending = undefined; });
   pi.on('agent_end', () => { inTurn = false; pending = undefined; });
@@ -107,26 +120,29 @@ export default function codexCompact(pi: ExtensionAPI) {
 
   pi.on('session_before_compact', async (event, ctx) => {
     if (event.reason === 'manual' || event.signal.aborted || paused || !eligible(ctx)) return;
-    const { settings, boundary } = state(ctx);
+    const { settings, boundary } = state(ctx, pi);
     if (!settings.enabled) return;
     const valid = pin(ctx);
+    let stage = 'preparing history';
     try {
-      const compaction = await automatic(event, ctx, boundary, hiddenTools, valid);
+      const compaction = await automatic(event, ctx, boundary, hiddenTools, valid, step => { stage = step; });
       if (compaction) {
-        last = 'Automatic V2 handoff prepared';
+        maintenance = 'Automatic V2 handoff prepared';
         return { compaction };
       }
     } catch {
       // Pi can still recover if the original route and input are safe.
     }
     if (!event.signal.aborted) {
+      const reason = valid() ? stage : 'model or session changed';
+      const failure = `Automatic V2 unavailable (${event.reason}: ${reason})`;
       if (!valid() || !nativeFits(event, ctx)) {
-        last = 'Unsafe compaction fallback blocked. Check the model and start a fresh session with a short handoff.';
-        ctx.ui.notify(last, 'warning');
+        maintenance = `${failure}; unsafe Pi fallback blocked. Use a short handoff in a fresh session if needed.`;
+        ctx.ui.notify(maintenance, 'warning');
         return { cancel: true };
       }
-      last = 'Automatic V2 unavailable; falling back to Pi';
-      ctx.ui.notify(last, 'warning');
+      maintenance = `${failure}; falling back to Pi`;
+      ctx.ui.notify(maintenance, 'warning');
     }
   });
 
@@ -135,7 +151,7 @@ export default function codexCompact(pi: ExtensionAPI) {
     if (!inTurn || paused || !eligible(ctx) || !object(payload) || payload.model !== ctx.model!.id ||
         payload.store !== false || payload.stream !== true || payload.previous_response_id || payload.context_management ||
         !items(payload.input) || payload.input.some(i => i.type === 'compaction' || i.type === 'compaction_trigger')) return;
-    const { saved, boundary, threshold, settings } = state(ctx);
+    const { saved, boundary, threshold, settings } = state(ctx, pi);
     if (!settings.enabled || threshold === undefined) return;
     const input = payload.input;
     let projected: Item[] | undefined;
