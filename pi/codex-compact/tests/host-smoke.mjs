@@ -57,13 +57,14 @@ if (process.argv[2] !== '--isolated') {
       assert.equal(matches[0].parameters.properties.query.type, 'string');
     } else {
       for (const name of ['codex-compact','next-prompt','footer','autolearn']) assert.ok(runner.getCommand(name), name);
+      assert.equal(tools.filter(t => t.name === 'load_skill').length, 1);
       assert.ok(!tools.some(t => t.name === 'web_search'));
       await f.session.prompt('Offline fixture');
       assert.equal(f.requests.length, 1);
     }
     assert.deepEqual(f.errors, []);
     assert.equal(fetches,0);
-    console.log('Pi '+VERSION+' clean install passed: '+(search ? 'standalone search' : 'four-plugin catalog'));
+    console.log('Pi '+VERSION+' clean install passed: '+(search ? 'standalone search' : 'five-plugin catalog'));
   } finally {
     await runner.emit({type:'session_shutdown',reason:'quit'});
     for (const fn of cleanup.reverse()) await fn();

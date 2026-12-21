@@ -15,14 +15,16 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*"
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
   },
   "pi": {
     "extensions": [
       "./pi/nerd-footer/src/index.ts",
       "./pi/next-prompt/src/index.ts",
       "./pi/auto-learn/src/index.ts",
-      "./pi/codex-compact/src/index.ts"
+      "./pi/codex-compact/src/index.ts",
+      "./pi/dynamic-context/src/index.ts"
     ]
   }
 }

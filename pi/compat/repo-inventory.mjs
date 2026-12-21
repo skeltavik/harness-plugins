@@ -12,6 +12,7 @@ export const piPluginDirs = Object.freeze([
 	"pi/auto-learn",
 	"pi/codex-web-search",
 	"pi/codex-compact",
+	"pi/dynamic-context",
 ]);
 
 function packageFile(directory, entry) {
