@@ -17,7 +17,7 @@ Suggestions are **off by default**. Your choice is saved in `next-prompt.json` i
 - `/next-prompt off` disables suggestions.
 - `/next-prompt status` shows the resolved model and last prediction outcome without storing any message or suggestion text.
 
-If you previously opted into predictions after every reply, they stay on. Older, narrower opt-ins require `/next-prompt on` once because this sends more conversation excerpts and may use more quota.
+Settings contain only `afterEachReply` (on/off) and `model`. Profiles with an explicit `trigger: "all"` opt-in stay enabled. Other older profiles need `/next-prompt on` once to avoid silently expanding the scope of prediction requests.
 
 Works with Pi’s built-in editor and Nerd Footer. Unsupported custom editors are left alone.
 

@@ -19,7 +19,8 @@ function loadSettings(path: string): Settings {
 		const settings = JSON.parse(readFileSync(path, "utf8"));
 		return {
 			// Don't widen the scope of a previous questions-only opt-in.
-			enabled: settings?.enabled === true && (settings.version === 2 || settings.trigger === "all"),
+			enabled: settings?.afterEachReply === true ||
+				(settings?.afterEachReply === undefined && settings?.enabled === true && settings?.trigger === "all"),
 			model: settings?.model === "small" ? "small" : "session",
 		};
 	} catch {
@@ -98,7 +99,7 @@ function saveSettings(dir: string, path: string, settings: Settings): void {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const scratch = join(dir, `.next-prompt-${randomUUID()}.tmp`);
 	try {
-		writeFileSync(scratch, `${JSON.stringify({ version: 2, ...settings })}\n`, { flag: "wx", mode: 0o600 });
+		writeFileSync(scratch, `${JSON.stringify({ afterEachReply: settings.enabled, model: settings.model })}\n`, { flag: "wx", mode: 0o600 });
 		renameSync(scratch, path);
 	} finally {
 		rmSync(scratch, { force: true });

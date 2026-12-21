@@ -325,7 +325,7 @@ type TestOptions = {
 const sessionModel: TestModel = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
 const smallModel: TestModel = { provider: "hosted", id: "small", api: "openai-responses", reasoning: true, thinkingLevelMap: { off: "none" } };
 
-function predictionFixture(active: TestModel, available: TestModel[], settings: object = { version: 2, enabled: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
+function predictionFixture(active: TestModel, available: TestModel[], settings: object = { afterEachReply: true }, hostSettings: object = { smallModel: "hosted/small" }, stopReason = "stop") {
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
@@ -394,7 +394,7 @@ describe("prediction opt-in", () => {
 		expect(fixture.calls).toHaveLength(2);
 		await fixture.command("on");
 		const saved = JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"));
-		expect(saved).toEqual({ version: 2, enabled: true, model: "session" });
+		expect(saved).toEqual({ afterEachReply: true, model: "session" });
 		const restarted = predictionFixture(sessionModel, [sessionModel], saved);
 		await restarted.run("完了しました。");
 		expect(restarted.calls).toHaveLength(1);
@@ -406,6 +406,8 @@ describe("prediction opt-in", () => {
 		const previous = predictionFixture(sessionModel, [sessionModel], { enabled: true, trigger: "all" });
 		await previous.run("Het rapport is klaar.");
 		expect(previous.calls).toHaveLength(1);
+		await previous.command("off");
+		expect(JSON.parse(readFileSync(join(previous.agentDir, "next-prompt.json"), "utf8"))).toEqual({ afterEachReply: false, model: "session" });
 		for (const trigger of [undefined, "questions", true, "unknown"]) {
 			const fixture = predictionFixture(sessionModel, [sessionModel], { enabled: true, trigger });
 			await fixture.command("status");
@@ -470,7 +472,7 @@ describe("reasoning-aware prediction requests", () => {
 	});
 
 	test("does not display truncated predictions", async () => {
-		const fixture = predictionFixture(sessionModel, [sessionModel], { version: 2, enabled: true }, {}, "length");
+		const fixture = predictionFixture(sessionModel, [sessionModel], { afterEachReply: true }, {}, "length");
 		await fixture.run();
 		expect(fixture.calls).toHaveLength(1);
 		expect(fixture.renderVisibleText()).not.toContain("Draai de tests");
@@ -487,7 +489,7 @@ describe("prediction model privacy and availability", () => {
 	});
 
 	test.each(["hosted/small", { provider: "hosted", id: "small" }, { provider: "hosted", modelId: "small" }])("small mode resolves host setting %j", async (selector) => {
-		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { version: 2, enabled: true, model: "small" }, { smallModel: selector });
+		const fixture = predictionFixture(sessionModel, [sessionModel, smallModel], { afterEachReply: true, model: "small" }, { smallModel: selector });
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel]);
 		await fixture.command("status");
@@ -495,10 +497,10 @@ describe("prediction model privacy and availability", () => {
 	});
 
 	test("small mode falls back only to an available session model", async () => {
-		const fixture = predictionFixture(sessionModel, [sessionModel], { version: 2, enabled: true, model: "small" });
+		const fixture = predictionFixture(sessionModel, [sessionModel], { afterEachReply: true, model: "small" });
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([sessionModel]);
-		const unavailable = predictionFixture(sessionModel, [], { version: 2, enabled: true, model: "small" });
+		const unavailable = predictionFixture(sessionModel, [], { afterEachReply: true, model: "small" });
 		await unavailable.run();
 		expect(unavailable.calls).toHaveLength(0);
 	});
@@ -520,6 +522,6 @@ describe("prediction model privacy and availability", () => {
 		await fixture.command("model session");
 		await fixture.run();
 		expect(fixture.calls.map((call) => call.model)).toEqual([smallModel, sessionModel]);
-		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ version: 2, enabled: true, model: "session" });
+		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual({ afterEachReply: true, model: "session" });
 	});
 });
