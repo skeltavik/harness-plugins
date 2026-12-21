@@ -1,4 +1,4 @@
-// Executed in a separate Node process. Never pipe CLI output or exception text to Pi.
+// Never pipe Proton CLI output, SSH diagnostics or exception text to Pi.
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { desktop, type Run } from './desktop.ts';
-import { check, configuration, pinFor, publicKeys, reader, Refused, sshArgs, verifyAgent, verifyVault, writer } from './policy.ts';
+import { previewText } from './commands.ts';
+import { check, configuration, pinFor, planCommand, publicKeys, reader, Refused, reviewedArgs, sshArgs, verifyAgent, verifyVault, writer } from './policy.ts';
 import type { Request, Reply } from './workflow.ts';
 
 const home = homedir();
@@ -116,8 +117,11 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   privateDir(session);
   const id = await authorize(session);
   if (action === 'status') return {code:'ready'};
-  check(['list','copy','test','ssh','terminal'].includes(action), 'denied');
+  check(['list','copy','test','ssh','terminal','exec'].includes(action), 'denied');
   const pin = req.target === undefined ? undefined : pinFor(config, req.target, req.port ?? 22);
+  const plan = action === 'list' && req.command !== undefined
+    ? planCommand(config, req.target ?? '', req.port ?? 22, req.command) : undefined;
+  if (action === 'exec') check(req.command && req.revision, 'command');
   const tmp = mkdtempSync(join(runtime, 'pi-pp-'));
   const socket = join(tmp, 'a.sock');
   const sshEnv = {...env, SSH_AUTH_SOCK:socket};
@@ -143,7 +147,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     }
     if (pin) keys = keys.filter(key => key.fp === pin.fingerprint);
     check(keys.length, 'key');
-    if (action === 'list') return {code:'listed', keys:keys.map(({fp,label,kind}) => ({fp,label,kind}))};
+    if (action === 'list') return {code:'listed', plan, keys:keys.map(({fp,label,kind}) => ({fp,label,kind}))};
     const key = keys.find(k => k.fp === req.fp);
     check(key, 'key');
     if (action === 'copy') {
@@ -155,6 +159,11 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     if (action === 'test') {
       await run('/usr/bin/ssh-add', ['-T', file], {env:sshEnv, error:'sign'});
       return {code:'signed'};
+    }
+    if (action === 'exec') {
+      const {argv, preview} = reviewedArgs(config, req, key.fp, file);
+      const stdout = await run('/usr/bin/ssh', argv, {env:sshEnv, timeout:120000, error:'unconfirmed'});
+      return {code:'executed', preview:preview ? previewText(stdout) : undefined};
     }
     const args = sshArgs(config, req.target ?? '', req.port ?? 22, key.fp, file, action === 'terminal');
     if (action === 'terminal') {

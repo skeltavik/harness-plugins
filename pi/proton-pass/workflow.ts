@@ -1,6 +1,8 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
-// Only fixed, public status text crosses the model boundary. Key labels stay in the local UI.
+import { validName, validPlan, previewText, type Plan } from './commands.ts';
+
+// Key labels stay local. Only a separate, explicit review may release a command preview.
 export const messages = Object.freeze({
   config: 'Set up a private proton-pass.json in the Pi profile. Check its permissions and SSH rules.',
   node: 'Node.js 22.18 or later is required.', cli: 'Install the official Proton Pass CLI first.',
@@ -18,6 +20,9 @@ export const messages = Object.freeze({
   agent: 'The restricted SSH agent did not start.', keys: 'No usable SSH keys returned by the restricted agent.',
   key: 'The selected key is no longer available.', signed: 'Local signing verified. No remote login attempted.',
   sign: 'Local signing failed.', connected: 'SSH authenticated and the fixed command true succeeded.',
+  command: 'No matching reviewed command. Check the user, host pin, port, name and current policy.',
+  executed: 'SSH command succeeded.',
+  unconfirmed: 'SSH command failed or completion is unknown. Check the remote state before retrying.',
   ssh: 'SSH check failed. Verify the trusted host key, network and authorized_keys.',
   target: 'Use user@hostname or user@IPv4 and a valid port.',
   terminal: 'SSH terminal did not finish normally.', closed: 'SSH terminal closed.',
@@ -29,11 +34,11 @@ export const messages = Object.freeze({
   reset: 'All session approvals cleared.', listed: 'SSH key selection ready.',
 });
 
-export const modelActions = ['status', 'login', 'logout', 'ssh', 'test', 'copy_public', 'create'] as const;
+export const modelActions = ['status', 'login', 'logout', 'ssh', 'exec', 'test', 'copy_public', 'create'] as const;
 export type Status = keyof typeof messages;
-export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string };
+export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; command?: string; revision?: string };
 export type Identity = { fp: string; label: string; kind: string };
-export type Reply = { code: Status; keys?: Identity[] };
+export type Reply = { code: Status; keys?: Identity[]; plan?: Plan; preview?: string };
 type Call = (request: Request, signal?: AbortSignal) => Promise<Reply>;
 const fpPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
@@ -51,7 +56,8 @@ export function workflow(call: Call) {
   const grants = new Map<string, string>();
   let busy = false;
   let closed = false;
-  async function perform(req: Request, ctx: ExtensionContext, signal?: AbortSignal, manual = false): Promise<Status> {
+  async function perform(req: Request, ctx: ExtensionContext, signal?: AbortSignal, manual = false,
+      share?: (text: string) => void): Promise<Status> {
     if (closed || !ctx.hasUI || ctx.mode !== 'tui') return 'tui';
     if (busy) return 'busy';
     busy = true;
@@ -60,7 +66,7 @@ export function workflow(call: Call) {
       check();
       const result = await call({ action, ...args }, signal);
       check();
-      if (!['ready', 'listed', 'signed', 'connected', 'copied', 'created', 'out', 'closed'].includes(result.code)) {
+      if (!['ready', 'listed', 'signed', 'connected', 'copied', 'created', 'out', 'closed', 'executed'].includes(result.code)) {
         stop(protect(result.code));
       }
       return result;
@@ -106,8 +112,10 @@ export function workflow(call: Call) {
         await pick(`Create Ed25519 key: ${title}\nConfigured vault only. Requires a separate pi-proton-pass-create Editor token, used once.`, ['Deny', 'Create key']);
         return (await run('create', {title})).code;
       }
-      if (action === 'ssh' && !validTarget(target, port)) return 'target';
-      if (!['ssh', 'select', 'test', 'copy_public'].includes(action)) return 'denied';
+      const command = req.command;
+      if ((action === 'ssh' || action === 'exec') && !validTarget(target, port)) return 'target';
+      if (action === 'exec' && !validName(command)) return 'command';
+      if (!['ssh', 'exec', 'select', 'test', 'copy_public'].includes(action)) return 'denied';
       await ensure();
       if (action === 'select') {
         const task = await pick('Proton Pass | SSH', ['Check local signing', 'Copy public key', 'Test SSH login', 'Open SSH terminal']);
@@ -121,14 +129,14 @@ export function workflow(call: Call) {
           if (!validTarget(target, port)) return 'target';
         }
       }
-      const remote = action === 'ssh' || action === 'terminal';
+      const remote = action === 'ssh' || action === 'terminal' || action === 'exec';
       const grant = remote ? `${target}:${port}` : '';
       const args = remote ? {target, port} : {};
       if (action === 'ssh' && grants.has(grant)) {
         try { return (await run('ssh', {...args, fp: grants.get(grant)})).code; }
         catch (e) { grants.delete(grant); throw e; }
       }
-      const keys = (await run('list', args)).keys;
+      const {keys, plan} = await run('list', action === 'exec' ? {...args, command} : args);
       if (!Array.isArray(keys) || !keys.length || keys.some(k => !fpPattern.test(k.fp) ||
           !/^[A-Za-z0-9 ._@+:/-]{1,55}$/.test(k.label) || !/^[a-zA-Z0-9.@_-]{1,90}$/.test(k.kind))) return 'keys';
       let key = keys.length === 1 ? keys[0] : undefined;
@@ -137,6 +145,25 @@ export function workflow(call: Call) {
         key = keys.find(k => format(k) === selected);
       }
       if (!key) return 'key';
+      if (action === 'exec') {
+        if (!validPlan(plan)) return 'command';
+        const {line, revision, preview} = plan;
+        const output = preview ? 'Optional local output review after success' : 'Status only';
+        const fp = key.fp;
+        await pick(`Proton Pass | Run once on ${grant}\nKey: ${fp}\n${output}\nCommand: ${line}`,
+          ['Deny', 'Run once']);
+        const result = await run('exec', {...args, fp, command, revision});
+        if (result.code !== 'executed') return 'unconfirmed';
+        // Sharing is a distinct consent decision; cancelling it must not imply a failed command.
+        const text = preview && share && previewText(result.preview);
+        if (text) {
+          const quoted = text.split('\n').map(s => '| ' + s).join('\n');
+          const choice = await ctx.ui.select(`Command succeeded on ${grant}. Untrusted output:\n${quoted}\nShare these lines with the model and save them in chat? Never share secrets.`,
+            ['Keep private', 'Share once'], {signal, timeout:90000});
+          if (choice === 'Share once' && !closed && !signal?.aborted) share(quoted);
+        }
+        return 'executed';
+      }
       const label = {ssh: 'SSH login check (true)', terminal: 'Interactive SSH in a separate terminal', test: 'Local signing test', copy_public: 'Copy public key to the clipboard'}[action];
       const choices = ['Deny', 'Allow once'];
       if (action === 'ssh') choices.push('Allow this key and target for this Pi session');
