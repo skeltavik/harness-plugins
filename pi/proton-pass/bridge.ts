@@ -7,7 +7,8 @@ import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { desktop, type Run } from './desktop.ts';
 import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, reader, Refused, verifyAgent, verifyVault, writer } from './policy.ts';
-import type { Request, Reply } from './workflow.ts';
+import { isSaveAction, type Request, type Reply } from './workflow.ts';
+import { createItem } from './items.ts';
 
 const home = homedir();
 const mac = process.platform === 'darwin';
@@ -52,8 +53,12 @@ let masterClosed: Promise<unknown> | undefined;
 let masterDir: string | undefined;
 
 async function operation(req: Request & {session:string}): Promise<Reply> {
-  check(['status','shutdown','logout','login','remember','resume','create','list','copy','test','ssh'].includes(req.action) &&
-    Object.keys(req).every(k => ['action','session','fp','port','target','title'].includes(k)), 'denied');
+  if (isSaveAction(req.action)) {
+    check(Object.keys(req).every(k => k === 'action' || k === 'session'), 'denied');
+  } else {
+    check(['status','shutdown','logout','login','remember','resume','create','list','copy','test','ssh'].includes(req.action) &&
+      Object.keys(req).every(k => ['action','session','fp','port','target','title'].includes(k)), 'denied');
+  }
   check(typeof req.session === 'string' && /^[a-f0-9]{32}$/.test(req.session), 'denied');
   const config = ['shutdown','logout'].includes(req.action) ? undefined : configuration(process.argv[2]);
   const runtime = mac ? (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {error:'runtime'})).trim()
@@ -63,7 +68,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   env.XDG_RUNTIME_DIR = runtime;
   const session = join(runtime, 'pi-proton-pass-' + req.session);
   const sessionEnv = (dir: string) => ({...env, PROTON_PASS_SESSION_DIR:dir,
-    PROTON_PASS_AGENT_REASON:'SSH authentication or key management in Pi'});
+    PROTON_PASS_AGENT_REASON:isSaveAction(req.action) ? 'Create a vault item from a local private form' : 'SSH authentication or key management in Pi'});
   const {action} = req;
   async function logout(dir: string) {
     if (!existsSync(dir)) return true;
@@ -107,14 +112,19 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     await login(session);
     return {code:'ready'};
   }
-  if (action === 'create') {
-    check(req.title && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(req.title), 'title');
+  if (action === 'create' || isSaveAction(action)) {
+    const title = req.title ?? '';
+    if (action === 'create') check(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title), 'title');
     const tmp = mkdtempSync(join(runtime, 'pi-pp-write-'));
     const dir = join(tmp, 'session');
     try {
       const id = await login(dir, true);
+      if (isSaveAction(action)) {
+        await createItem(action, mac, run, cli, sessionEnv(dir), id);
+        return {code:'saved'};
+      }
       await run(cli, ['item','create','ssh-key','generate','--share-id',id,'--key-type','ed25519',
-        '--title',req.title,'--comment',req.title], {env:sessionEnv(dir), error:'create'});
+        '--title',title,'--comment',title], {env:sessionEnv(dir), error:'create'});
       return {code:'created'};
     } finally {
       try { await logout(dir); } finally { rmSync(tmp, {recursive:true, force:true}); }

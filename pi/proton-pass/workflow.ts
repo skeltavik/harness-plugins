@@ -26,6 +26,10 @@ export const messages = Object.freeze({
   hosts: 'Could not access private SSH history. Check ssh-hosts.json and its permissions.',
   forgotten: 'Removed the selected saved SSH destination. No credentials or connections changed.',
   noMatch: 'No matching saved SSH destination.',
+  itemInput: 'Provide a title, a nonempty value and, if used, an HTTP(S) website without credentials.',
+  itemTemplate: 'This Proton Pass CLI does not provide a supported note template. Nothing was saved.',
+  itemWrite: 'Could not confirm item creation. Check Proton Pass before trying again.',
+  saved: 'New item saved in the configured Proton Pass vault.',
   title: 'Use an alphanumeric title with optional spaces, dots, underscores or hyphens (63 characters maximum).',
   create: 'Key creation not confirmed. Check the vault before retrying.', created: 'Ed25519 key created in configured vault.',
   copied: 'Public SSH key copied locally.', clipboard: 'Could not copy the public key.',
@@ -34,7 +38,12 @@ export const messages = Object.freeze({
   listed: 'SSH key selection ready.',
 });
 
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create'] as const;
+const saveActions = ['save_login', 'save_secret', 'save_note'] as const;
+export type SaveAction = typeof saveActions[number];
+export function isSaveAction(action: string): action is SaveAction {
+  return saveActions.some(name => name === action);
+}
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions] as const;
 export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string };
 export type Identity = { fp: string; label: string; kind: string };
@@ -57,7 +66,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       check();
       const result = await call({ action, ...args }, signal);
       check();
-      if (!['ready','listed','signed','connected','disconnected','copied','created','out'].includes(result.code)) {
+      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out'].includes(result.code)) {
         stop(result.code);
       }
       return result;
@@ -124,6 +133,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       }
       if (action === 'status') return connected() ? 'connected' : (await run('status')).code;
       if (action === 'login') { await ensure(); return 'ready'; }
+      if (isSaveAction(action)) return (await run(action)).code;
       if (action === 'create') {
         const title = await ctx.ui.input('Create an Ed25519 key with a one-use Editor token. Public label:');
         if (!title) return 'cancelled';

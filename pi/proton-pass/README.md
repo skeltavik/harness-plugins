@@ -1,6 +1,6 @@
 # Proton Pass for Pi
 
-Use SSH keys from **one dedicated vault** in the local Pi TUI. The plugin does not change `~/.ssh/config`, load keys into your desktop SSH agent or return the contents of vault items. It does not need Python.
+Use SSH keys and save new logins, API keys and notes in **one dedicated vault** from the local Pi TUI. The plugin does not change `~/.ssh/config`, load keys into your desktop SSH agent or return the contents of vault items. It does not need Python.
 
 ## Setup
 
@@ -26,7 +26,7 @@ Give it no other vault, folder or item grants. Never paste the output, token or 
 
 ## Using the plugin
 
-The plugin only authenticates SSH connections and manages keys. It has no remote command, terminal, output preview or approval list. **Remove any legacy `commands` arrays from your private pins** before upgrading. Keep the rest of each pin intact. The old format is rejected rather than silently changing the policy.
+The plugin authenticates SSH connections, manages keys and opens private forms for new vault items. It has no remote command, terminal, output preview or approval list. **Remove any legacy `commands` arrays from your private pins** before upgrading. Keep the rest of each pin intact. The old format is rejected rather than silently changing the policy.
 
 Ask Pi directly in the local TUI. There are no slash commands.
 
@@ -38,6 +38,18 @@ Ask Pi directly in the local TUI. There are no slash commands.
 - Ask Pi to sign in, test signing, copy a public key or create a key. Tokens and new key labels are entered locally, not in chat.
 
 The `proton_pass` tool accepts an `action` and, for `ssh` and `forget_host`, an optional `destination` (`user@host[:port]` or `host[:port]`). It never accepts a password, token or remote command. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
+
+### Save a new item
+
+Ask Pi to **save a login**, **store an API key** or **create a secure note**. Do not include any values in your request. The tool takes only the action. It cannot retrieve or update existing items.
+
+- `save_login`: title, optional username or email, optional HTTP(S) website and a masked password.
+- `save_secret`: title and a masked, single-line secret. Stored in the password field of a login without a username or website.
+- `save_note`: title and note text. Unlike a password, the note is visible while you edit it. Linux requires Zenity 4.2+ for multiline entry.
+
+Use the same short-lived Editor agent as for SSH key creation (see below). First enter its token in the system prompt. Only after the vault and Editor grant are verified will the separate item form open. On Linux this is a Zenity form; macOS uses native dialogs. Cancelling stops the operation. The bridge sends [the item template](https://developer.proton.me/pass-cli/reference/item-create) to the CLI over stdin, not via a command argument, environment variable or template file. Only a fixed status goes back to Pi. Check Proton Pass after an uncertain result; repeating the request could create a duplicate.
+
+**Vault permissions still apply.** The configured Viewer and other vault members may read the new items outside this plugin. Only store items appropriate for that vault. The private form keeps values out of the model, not out of reach of other processes running as your user.
 
 ### Remembered destinations
 
@@ -53,7 +65,7 @@ External OpenSSH clients can also use the returned profile. The private file map
 
 **Selecting a destination authorizes full SSH access as that account** for this session, not just a set of commands. Use a least-privilege account. Other tools and same-user processes that can access the socket can run commands without further prompts. Output handled by another tool can enter chat. Disconnect when finished.
 
-Key creation requires a second, short-lived agent named `pi-proton-pass-create` with Editor access only to the same vault. Create that grant outside Pi only if needed. The plugin prompts separately and removes the temporary writer session after use; it does not remember or revoke the writer token. No personal account login fallback is used.
+Creating a key or saving a new item requires a second, short-lived agent named `pi-proton-pass-create` with Editor access only to the same vault. Create that grant outside Pi only if needed. The plugin prompts separately and removes the temporary writer session after use; it does not remember or revoke the writer token. No personal account login fallback is used.
 
 ## Optional host policies
 
