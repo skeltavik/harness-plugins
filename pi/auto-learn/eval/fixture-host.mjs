@@ -70,6 +70,18 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
             {id:"a"+branch.length,type:"message",message:{role:"assistant",content:answer,stopReason:"stop"}},
           );
         },
+        toolRounds(count) {
+          const user=branch.at(-2);
+          const answer=branch.pop();
+          if(user?.message?.role!=="user"||answer?.message?.role!=="assistant")throw Error("Append the exchange first");
+          for(let i=0;i<count;i++){
+            branch.push(
+              {id:"call"+i,type:"message",message:{role:"assistant",stopReason:"toolUse",content:[{type:"toolCall",name:"read"}]}},
+              {id:"output"+i,type:"message",message:{role:"toolResult",content:"Not evidence."}},
+            );
+          }
+          branch.push(answer);
+        },
         answered(question,answer) {
           branch=[
             {id:"question",type:"message",message:{role:"user",content:question}},

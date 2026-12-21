@@ -113,6 +113,25 @@ test("standing replies respect independent classification and never bypass or du
   assert.equal(host.requests.length,1);
 });
 
+test("independent workflow capture uses the actual exchange even after a long tool run",async t=>{
+  const {p,host,controls}=await setup(t);
+  await p.command("model fixture/writer");
+  await p.command("feedback fixture/classifier");
+  controls.label="workflow";
+  const request="How should we finish each release?";
+  const answer="Stop at a local build.";
+  const user="For this project, always include release notes.";
+  p.input(request);p.append(request,answer);
+  p.input(user);await p.prepareAsync(user);
+  p.append(user,"Later statements are not evidence.");
+  p.toolRounds(20);
+  await p.settle();
+  assert.equal(host.requests.length,1);
+  assert.deepEqual(host.requests[0].evidence,[
+    {role:"user",text:request},{role:"assistant",text:answer},{role:"user",text:user},
+  ]);
+});
+
 test("startup stays quiet unless this project has pending proposals",async t=>{
   const {host,p,s}=await setup(t);
   const before=host.messages.length;

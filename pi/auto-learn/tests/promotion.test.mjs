@@ -13,7 +13,7 @@ async function setup(t){
   const dir=mkdtempSync(join(realpathSync(tmpdir()),"project-notes-"));
   const controls={grounded:.99,fact:1,risk:0,requests:[]};
   const host=fixtureHost(dir,{
-    write:()=>({action:"behavior",content:preference}),
+    write:()=>({action:"behavior",content:controls.preference??preference}),
     registry:{
       getAvailableOfType:async()=>[{provider:"fixture",id:"classifier"}],
       async classify(_model,{state,questions}){
@@ -88,6 +88,29 @@ test("grounded workflow preference persists as reversible data only",async t=>{
   assert.deepEqual(notes(s,p.scope),[]);
   assert.deepEqual(s.names(),[]);
   assert.deepEqual(s.listFacts(p.scope),[]);
+});
+
+test("a long tool run cannot evict an explicit workflow correction or supply evidence for it",async t=>{
+  const {p,host,s,ask,controls}=await setup(t);
+  const question="Has the project been published?";
+  const answer="Not yet. Should I publish it?";
+  const correction="Yes! For harness-plugins, always finish with the tested changes on main.";
+  const observation="The user considers harness-plugins changes complete when the tested changes are on main.";
+  controls.preference=observation;
+  p.input(question);p.append(question,answer);
+  await ask(correction);
+  assert.ok(!(await p.invoke("learn_from_feedback",{action:"workflow"})).isError);
+  p.append(correction,"Later assistant statement is not user evidence.");
+  p.toolRounds(24);
+  await p.settle();
+  assert.equal(host.requests.length,1);
+  assert.deepEqual(host.requests[0].evidence,[
+    {role:"user",text:question},{role:"assistant",text:answer},{role:"user",text:correction},
+  ]);
+  assert.equal(notes(s,p.scope)[0]?.content,observation);
+  assert.deepEqual(s.listFacts(p.scope),[]);
+  assert.deepEqual(s.names(),[]);
+  assert.match(await ask("Please fix another harness-plugins issue."),/tested changes are on main/);
 });
 
 test("one-off approval, insufficient support and missing scores cannot activate writer content",async t=>{
