@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktop } from '../desktop.ts';
-import { configuration, publicKeys, sshArgs, verifyAgent, verifyVault } from '../policy.ts';
+import { clientProfile, configuration, publicKeys, masterArgs, verifyAgent, verifyVault } from '../policy.ts';
 
 const vault = 'Demo';
 const fp = 'SHA256:' + 'A'.repeat(43);
@@ -30,7 +30,7 @@ test('enforces user-owned private configuration and rejects ambiguous or invalid
   assert.throws(() => configuration(file), /config/);
   chmodSync(file, 0o600);
   for (const change of [{knownHosts:'../other'}, {hosts:[]}, {port:0}, {alias:'-oFoo'}, {fingerprint:'invalid'},
-    {HostKeyAlgorithms:'a -oFoo'}, {KexAlgorithms:'a\nb'}, {unexpected:true}]) {
+    {HostKeyAlgorithms:'a -oFoo'}, {KexAlgorithms:'a\nb'}, {commands:[]}, {unexpected:true}]) {
     write({vault, pins:[{...pin, ...change}]});
     assert.throws(() => configuration(file), /config/);
   }
@@ -44,19 +44,19 @@ test('pins apply to all listed hosts; wrong key or port cannot fall back to ordi
   const config = configuration(fixture(t).file);
   for (const host of ['SERVER.example.test', '192.0.2.1']) {
     const user = `user@${host}`;
-    const args = sshArgs(config, user, 2222, fp, 'identity.pub', false);
+    const args = masterArgs(config, user, 2222, fp, 'identity.pub', '/private/mux');
     for (const option of ['-oHostKeyAlias=' + pin.alias, '-oUserKnownHostsFile=~/.ssh/known_hosts_demo',
       '-oHostKeyAlgorithms=ssh-ed25519','-oKexAlgorithms=curve25519-sha256','-oStrictHostKeyChecking=yes',
       '-oForwardAgent=no','-oBatchMode=yes','-oIdentitiesOnly=yes']) assert(args.includes(option));
-    assert.deepEqual(args.slice(-3), ['-T',host,'true']);
-    assert.throws(() => sshArgs(config, user, 22, fp, 'key', false), /target/);
-    assert.throws(() => sshArgs(config, user, 2222, 'wrong', 'key', true), /key/);
+    assert.deepEqual(args.slice(-7), ['-M','-N','-T','-S','/private/mux','-oControlPersist=no',host]);
+    assert.throws(() => masterArgs(config, user, 22, fp, 'key', '/private/mux'), /target/);
+    assert.throws(() => masterArgs(config, user, 2222, 'wrong', 'key', '/private/mux'), /key/);
   }
-  const other = sshArgs(config,'user@other.example.test',22,fp,'key',true);
+  const other = masterArgs(config,'user@other.example.test',22,fp,'key','/private/mux');
   assert(!other.some(s => s.includes('known_hosts_demo')));
   assert.equal(other.at(-1),'other.example.test');
   for (const dest of ['user@-host','user@host;cmd','name@host\n','a@b@c']) {
-    assert.throws(() => sshArgs(config,dest,22,fp,'key',false), /target/);
+    assert.throws(() => masterArgs(config,dest,22,fp,'key','/private/mux'), /target/);
   }
 });
 
@@ -117,24 +117,18 @@ test('macOS can compile the hidden-input dialog without opening it', {skip:proce
   }).prompt('reader');
 });
 
-test('macOS Terminal launcher is private, quotes arguments and is not used on Linux', async t => {
+test('client profile is scoped to the session alias and never tries a fresh login', t => {
   const {dir} = fixture(t);
-  const args = ['-i',"a path with ' quotes",'server.example.test'];
-  const mac = desktop(true, async (file, argv) => {
-    assert.equal(file,'/usr/bin/open');
-    const path = argv.at(-1);
-    assert.equal(statSync(path).mode & 0o777,0o700);
-    const body = readFileSync(path,'utf8');
-    assert(body.includes("exec /usr/bin/ssh '-i' 'a path with '\\'' quotes'"));
-    assert(!body.includes('TOKEN'));
-    throw new Error('simulated closure');
-  });
-  await assert.rejects(mac.terminal(dir,args,new AbortController().signal),/simulated closure/);
-  const linux = desktop(false, async (file, argv) => {
-    assert.equal(file,'/usr/bin/foot');
-    assert.deepEqual(argv.slice(-4),['/usr/bin/ssh', ...args]);
-  });
-  await linux.terminal(dir,args,new AbortController().signal);
+  const config = join(dir,'ssh_config');
+  const mux = '/private/test/mux';
+  writeFileSync(config,clientProfile(mux),{mode:0o600});
+  const options = host => execFileSync('/usr/bin/ssh',['-G','-F',config,host],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
+  const active = options('session');
+  assert.match(active,/^controlpath \/private\/test\/mux$/m);
+  assert.match(active,/^identityagent none$/m);
+  assert.match(active,/^proxycommand \/usr\/bin\/false$/m);
+  assert.doesNotMatch(options('other.example.test'),/^controlpath \/private\/test\/mux$/m);
+  assert.throws(() => clientProfile('/tmp/invalid\nHost *'),/runtime/);
 });
 
 test('real isolated Node bridge refuses missing settings without login or raw diagnostics', t => {
@@ -144,5 +138,8 @@ test('real isolated Node bridge refuses missing settings without login or raw di
     cwd:dir, input, encoding:'utf8', env:{HOME:dir,PATH:'/usr/bin:/bin'}, timeout:5000,
   });
   assert.deepEqual(JSON.parse(invoke(JSON.stringify({action:'login',session:'0'.repeat(32)}))),{code:'config'});
+  for (const action of ['exec','terminal','ssh']) {
+    assert.deepEqual(JSON.parse(invoke(JSON.stringify({action,command:'anything',session:'0'.repeat(32)}))),{code:'denied'});
+  }
   assert.deepEqual(JSON.parse(invoke('not-json')),{code:'failed'});
 });

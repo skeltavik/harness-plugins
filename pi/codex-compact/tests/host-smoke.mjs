@@ -62,11 +62,12 @@ if (process.argv[2] !== '--isolated') {
         assert.ok(runner.getCommand('pass'));
         const pass = tools.filter(t => t.name === 'proton_pass');
         assert.equal(pass.length, 1);
-        assert.deepEqual(Object.keys(pass[0].parameters.properties).sort(), ['action','command','port','target','title']);
-        assert.ok(pass[0].parameters.properties.action.enum.includes('exec'));
-        const denied = await pass[0].execute('fixture', {action:'exec', target:'user@server.example.test',
-          command:'version'}, undefined, undefined, {mode:'rpc', hasUI:true});
-        assert.deepEqual(denied.details, {code:'tui'});
+        assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action']);
+        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','test','copy_public','create']);
+        const denied = await pass[0].execute('fixture', {action:'exec', command:'version'}, undefined, undefined, {mode:'tui', hasUI:true});
+        assert.deepEqual(denied.details, {code:'denied'});
+        const headless = await pass[0].execute('fixture', {action:'ssh'}, undefined, undefined, {mode:'rpc', hasUI:true});
+        assert.deepEqual(headless.details, {code:'tui'});
         const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, {mode:'tui', hasUI:true});
         assert.deepEqual(status.details, {code:'config'}); // bridge found via the installed package, no credentials
       }

@@ -6,8 +6,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { desktop, type Run } from './desktop.ts';
-import { previewText } from './commands.ts';
-import { check, configuration, pinFor, planCommand, publicKeys, reader, Refused, reviewedArgs, sshArgs, verifyAgent, verifyVault, writer } from './policy.ts';
+import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, reader, Refused, verifyAgent, verifyVault, writer } from './policy.ts';
 import type { Request, Reply } from './workflow.ts';
 
 const home = homedir();
@@ -46,7 +45,15 @@ function privateDir(dir: string) {
   check(st?.isDirectory() && st.uid === process.getuid!() && !(st.mode & 0o077), 'runtime');
 }
 
+// This process owns one foreground OpenSSH master. It never requests a remote
+// command, shell or terminal. The parent keeps stdin open for the connection lifetime.
+let master: ReturnType<typeof spawn> | undefined;
+let masterClosed: Promise<unknown> | undefined;
+let masterDir: string | undefined;
+
 async function operation(req: Request & {session:string}): Promise<Reply> {
+  check(['status','shutdown','logout','login','remember','resume','create','list','copy','test','ssh'].includes(req.action) &&
+    Object.keys(req).every(k => ['action','session','fp','port','target','title'].includes(k)), 'denied');
   check(typeof req.session === 'string' && /^[a-f0-9]{32}$/.test(req.session), 'denied');
   const config = ['shutdown','logout'].includes(req.action) ? undefined : configuration(process.argv[2]);
   const runtime = mac ? (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {error:'runtime'})).trim()
@@ -56,7 +63,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   env.XDG_RUNTIME_DIR = runtime;
   const session = join(runtime, 'pi-proton-pass-' + req.session);
   const sessionEnv = (dir: string) => ({...env, PROTON_PASS_SESSION_DIR:dir,
-    PROTON_PASS_AGENT_REASON:'User-approved SSH key operation in Pi'});
+    PROTON_PASS_AGENT_REASON:'SSH authentication or key management in Pi'});
   const {action} = req;
   async function logout(dir: string) {
     if (!existsSync(dir)) return true;
@@ -117,11 +124,8 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   privateDir(session);
   const id = await authorize(session);
   if (action === 'status') return {code:'ready'};
-  check(['list','copy','test','ssh','terminal','exec'].includes(action), 'denied');
+  check(['list','copy','test','ssh'].includes(action), 'denied');
   const pin = req.target === undefined ? undefined : pinFor(config, req.target, req.port ?? 22);
-  const plan = action === 'list' && req.command !== undefined
-    ? planCommand(config, req.target ?? '', req.port ?? 22, req.command) : undefined;
-  if (action === 'exec') check(req.command && req.revision, 'command');
   const tmp = mkdtempSync(join(runtime, 'pi-pp-'));
   const socket = join(tmp, 'a.sock');
   const sshEnv = {...env, SSH_AUTH_SOCK:socket};
@@ -147,7 +151,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     }
     if (pin) keys = keys.filter(key => key.fp === pin.fingerprint);
     check(keys.length, 'key');
-    if (action === 'list') return {code:'listed', plan, keys:keys.map(({fp,label,kind}) => ({fp,label,kind}))};
+    if (action === 'list') return {code:'listed', keys:keys.map(({fp,label,kind}) => ({fp,label,kind}))};
     const key = keys.find(k => k.fp === req.fp);
     check(key, 'key');
     if (action === 'copy') {
@@ -160,18 +164,21 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
       await run('/usr/bin/ssh-add', ['-T', file], {env:sshEnv, error:'sign'});
       return {code:'signed'};
     }
-    if (action === 'exec') {
-      const {argv, preview} = reviewedArgs(config, req, key.fp, file);
-      const stdout = await run('/usr/bin/ssh', argv, {env:sshEnv, timeout:120000, error:'unconfirmed'});
-      return {code:'executed', preview:preview ? previewText(stdout) : undefined};
+    masterDir = mkdtempSync(join(runtime, 'pi-ssh-'));
+    const control = join(masterDir, 'mux');
+    const profile = join(masterDir, 'config');
+    const args = masterArgs(config, req.target ?? '', req.port ?? 22, key.fp, file, control);
+    master = spawn('/usr/bin/ssh', args, {env:sshEnv, cwd:home, stdio:'ignore'});
+    masterClosed = once(master, 'close').catch(() => undefined);
+    const expires = Date.now() + 20000;
+    while (!existsSync(control)) {
+      check(master.pid && master.exitCode === null && !master.signalCode && Date.now() < expires, 'ssh');
+      await sleep(50, undefined, {signal});
     }
-    const args = sshArgs(config, req.target ?? '', req.port ?? 22, key.fp, file, action === 'terminal');
-    if (action === 'terminal') {
-      await ui.terminal(tmp, ['-oIdentityAgent=' + socket, ...args], signal);
-      return {code:'closed'};
-    }
-    await run('/usr/bin/ssh', args, {env:sshEnv, error:'ssh'});
-    return {code:'connected'};
+    check(lstatSync(control).isSocket(), 'ssh');
+    await run('/usr/bin/ssh', ['-F','/dev/null','-S',control,'-O','check','session'], {timeout:3000, error:'ssh'});
+    writeFileSync(profile, clientProfile(control), {flag:'wx', mode:0o600});
+    return {code:'connected', profile};
   } finally {
     agent.kill('SIGTERM');
     const timer = setTimeout(() => agent.kill('SIGKILL'), 3000);
@@ -185,11 +192,32 @@ process.umask(0o077);
 process.on('SIGTERM', () => abort.abort());
 try {
   let input = '';
-  for await (const chunk of process.stdin) {
+  for await (const chunk of process.stdin.iterator({destroyOnReturn:false})) {
     input += chunk;
     check(input.length <= 4096, 'denied');
+    if (input.endsWith('\n')) break;
   }
-  process.stdout.write(JSON.stringify(await operation(JSON.parse(input))));
+  const req = JSON.parse(input);
+  if (req.action === 'ssh') {
+    process.stdin.once('end', () => abort.abort());
+    process.stdin.resume();
+    if (process.stdin.readableEnded) abort.abort();
+  }
+  const reply = await operation(req);
+  // operation's finally block has stopped the vault agent before publishing the profile.
+  process.stdout.write(JSON.stringify(reply) + '\n');
+  if (reply.code === 'connected' && !signal.aborted) {
+    await Promise.race([masterClosed, once(signal, 'abort')]);
+  }
 } catch (error) {
-  process.stdout.write(JSON.stringify({code:error instanceof Refused ? error.code : 'failed'}));
+  process.stdout.write(JSON.stringify({code:error instanceof Refused ? error.code : 'failed'}) + '\n');
+} finally {
+  process.stdin.destroy();
+  if (master) {
+    master.kill('SIGTERM');
+    const timer = setTimeout(() => master?.kill('SIGKILL'), 3000);
+    await masterClosed;
+    clearTimeout(timer);
+  }
+  if (masterDir) rmSync(masterDir, {recursive:true, force:true});
 }

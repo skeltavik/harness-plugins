@@ -1,7 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { validCommands, validName, type Command, type Plan } from './commands.ts';
-import { validTarget, type Identity, type Request, type Status } from './workflow.ts';
+import { validTarget, type Identity, type Status } from './workflow.ts';
 
 export class Refused extends Error {
   code: Status;
@@ -13,12 +12,11 @@ export function check(ok: unknown, code: Status): asserts ok {
 
 type Pin = {
   hosts: string[]; alias: string; fingerprint: string; port: number; knownHosts: string;
-  commands?: Command[];
   HostKeyAlgorithms?: string; KexAlgorithms?: string;
 };
 export type Config = { vault: string; pins: Map<string, Pin> };
 const algorithms = ['HostKeyAlgorithms', 'KexAlgorithms'] as const;
-const fields = new Set(['hosts', 'alias', 'port', 'fingerprint', 'knownHosts', 'commands', ...algorithms]);
+const fields = new Set(['hosts', 'alias', 'port', 'fingerprint', 'knownHosts', ...algorithms]);
 const host = (s: unknown) => typeof s === 'string' && validTarget(`user@${s}`, 22);
 
 export function configuration(path: string): Config {
@@ -37,7 +35,6 @@ export function configuration(path: string): Config {
           Number.isInteger(rule.port) && rule.port >= 1 && rule.port <= 65535 &&
           typeof rule.fingerprint === 'string' && /^SHA256:[A-Za-z0-9+/]{43}$/.test(rule.fingerprint) &&
           typeof rule.knownHosts === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(rule.knownHosts), 'config');
-        check(!('commands' in rule) || validCommands(rule.commands), 'config');
         for (const key of algorithms) {
           if (key in rule) check(typeof rule[key] === 'string' && rule[key].split(',').every((s: string) =>
             /^[A-Za-z0-9][A-Za-z0-9_.@+-]*$/.test(s)), 'config');
@@ -91,32 +88,10 @@ export function pinFor(config: Config, target: string, port: number) {
   return pin;
 }
 
-export function planCommand(config: Config, target: string, port: number, name: unknown): Plan {
+// A foreground OpenSSH master authenticates without starting a remote session or shell.
+export function masterArgs(config: Config, target: string, port: number, fp: string, file: string, socket: string) {
   const pin = pinFor(config, target, port);
-  const user = target.split('@')[0];
-  const command = pin?.commands?.find(c => c.user === user && c.name === name);
-  check(validName(name) && command, 'command');
-  // Bind the entire pin, not just its client key: policy changes invalidate a pending review.
-  const revision = createHash('sha256').update(JSON.stringify([config.vault, target, port, pin, name])).digest('hex');
-  return {line: command.argv.join(' '), preview: command.preview === true, revision};
-}
-
-export function reviewedArgs(config: Config, req: Request, fp: string, file: string) {
-  const {target = '', port = 22, command, revision} = req;
-  const plan = planCommand(config, target, port, command);
-  check(req.action === 'exec' && plan.revision === revision, 'command');
-  return {argv: sshOptions(config, target, port, fp, file).concat('-n', '-T', target.split('@')[1], plan.line),
-    preview: plan.preview};
-}
-
-export function sshArgs(config: Config, target: string, port: number, fp: string, file: string, terminal: boolean) {
-  const hostname = target.split('@')[1];
-  return sshOptions(config, target, port, fp, file).concat(terminal ? [hostname] : ['-T', hostname, 'true']);
-}
-
-function sshOptions(config: Config, target: string, port: number, fp: string, file: string) {
-  const pin = pinFor(config, target, port);
-  const [user] = target.split('@');
+  const [user, hostname] = target.split('@');
   const args = ['-F', '/dev/null', '-i', file, '-p', String(port), '-l', user,
     '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-oStrictHostKeyChecking=yes',
     '-oPreferredAuthentications=publickey', '-oForwardAgent=no', '-oForwardX11=no',
@@ -127,5 +102,18 @@ function sshOptions(config: Config, target: string, port: number, fp: string, fi
       '-oUserKnownHostsFile=~/.ssh/' + pin.knownHosts);
     for (const key of algorithms) if (pin[key]) args.push(`-o${key}=${pin[key]}`);
   }
-  return args;
+  return args.concat('-M', '-N', '-T', '-S', socket, '-oControlPersist=no', hostname);
+}
+
+// Clients must reuse this master. Never fall back to another agent or a fresh login.
+export function clientProfile(socket: string) {
+  check(/^\/[A-Za-z0-9_./-]+$/.test(socket), 'runtime');
+  return `Host session
+  ControlPath ${socket}
+Host *
+  BatchMode yes
+  IdentityAgent none
+  ForwardAgent no
+  ProxyCommand /usr/bin/false
+`;
 }

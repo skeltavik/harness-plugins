@@ -1,70 +1,99 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { workflow, validTarget } from '../workflow.ts';
+import { workflow, validTarget, modelActions } from '../workflow.ts';
 
 const a = {fp:'SHA256:' + 'A'.repeat(43), label:'Private label', kind:'ssh-ed25519'};
 const b = {...a,fp:'SHA256:' + 'B'.repeat(43)};
-const request = {action:'ssh',target:'user@first.example.test'};
-function fixture(choices = [], keys = [a], override = {}) {
-  const calls = [], prompts = [];
-  const replies = {status:'ready', ssh:'connected', test:'signed', copy:'copied', remember:'ready', login:'ready', logout:'out', create:'created', ...override};
+const target = 'user@first.example.test';
+function fixture({choices = [], keys = [a], override = {}, input = target} = {}) {
+  const calls = [], prompts = [], inputs = [];
+  let connected = false;
+  const replies = {status:'ready', ssh:'connected', disconnect:'disconnected', test:'signed', copy:'copied',
+    remember:'ready', login:'ready', logout:'out', create:'created', ...override};
   const runner = workflow(async req => {
     calls.push(req);
     if (req.action === 'list') return {code:'listed', keys};
     const code = replies[req.action];
     if (typeof code === 'function') return code();
+    if (code === 'connected') connected = true;
+    if (code === 'disconnected' || code === 'out') connected = false;
     return {code};
-  });
-  const ctx = {mode:'tui', hasUI:true, ui:{select:async (title, items) => {
-    prompts.push(title); return items[choices.shift()];
-  }}};
-  return {calls,prompts,ctx,runner,run:(req = request, signal) => runner.perform(req,ctx,signal)};
+  }, () => connected);
+  const ctx = {mode:'tui', hasUI:true, ui:{
+    select:async (title, items) => { prompts.push(title); return items[choices.shift()]; },
+    input:async title => { inputs.push(title); return input; },
+  }};
+  return {calls,prompts,inputs,ctx,runner,run:(action = 'ssh', signal) => runner.perform(action,ctx,signal),
+    manual:(action,destination) => runner.perform(action,ctx,undefined,true,destination)};
 }
 
-test('deny, escape and headless calls never connect', async () => {
-  const f=fixture([0]);
-  assert.equal(await f.run(),'denied'); assert.equal(await f.run(),'cancelled');
-  assert(!f.calls.some(c=>c.action==='ssh'));
-  f.ctx.mode='rpc';assert.equal(await f.run(),'tui');
-  assert.equal(await f.run({action:'terminal'}),'tui');
-});
-test('model cannot open a terminal, choose a key by injection or request arbitrary actions',async()=>{
-  const f=fixture([1]);
-  for(const action of ['terminal','list','select','reset','get','export'])assert.equal(await f.run({action}),'denied');
+test('authentication only: no named commands, terminals or approval state', async () => {
+  const f = fixture();
+  for (const action of ['exec','terminal','list','select','reset','get','export','logout']) {
+    assert(!modelActions.includes(action));
+    assert.equal(await f.run(action),'denied');
+  }
   assert.equal(f.calls.length,0);
-  assert.equal(await f.run({...request,fp:b.fp,command:'id'}),'connected');
-  assert.deepEqual(f.calls.at(-1),{action:'ssh',target:request.target,port:22,fp:a.fp});
+  f.ctx.mode = 'rpc';
+  assert.equal(await f.run(),'tui');
+  assert.equal(f.inputs.length,0);
 });
-test('validate explicit targets and reject options and terminal escape sequences',async()=>{
-  for(const target of ['-x@a','u@-host','a@b\n','root@host;id','a@b c','a@b@c','a@b..c','a@b:22','a@b\x1b'])assert(!validTarget(target,22));
-  for(const port of [0,65536,1.5,'22'])assert(!validTarget('u@h',port));
-  assert(validTarget('root@192.0.2.1',22));
-  const f=fixture();assert.equal(await f.run({...request,target:'u@-x'}),'target');assert.equal(f.calls.length,0);
+
+test('destination is local, one connection is reused without approval prompts until disconnected', async () => {
+  const f = fixture({input:target + ':2222'});
+  assert.equal(await f.run(),'connected');
+  assert.equal(await f.run(),'connected');
+  assert.equal(await f.run('status'),'connected');
+  assert.deepEqual(f.calls, [{action:'status'}, {action:'list',target,port:2222}, {action:'ssh',target,port:2222,fp:a.fp}]);
+  assert.equal(f.inputs.length,1);
+  assert.equal(await f.manual('ssh','user@other.example.test'),'active');
+  assert.equal(await f.run('disconnect'),'disconnected');
+  assert.equal(await f.manual('ssh','user@other.example.test'),'connected');
+  assert.equal(f.calls.at(-1).target,'user@other.example.test');
+  assert.equal(f.inputs.length,1);
+  assert.equal(f.prompts.length,0);
+  assert.equal(await f.manual('logout'),'out');
 });
-test('grants are per key, target and port; reset and failures revoke access',async()=>{
-  const f=fixture([2,0,0,1,0]);
-  assert.equal(await f.run(),'connected');assert.equal(await f.run(),'connected');
+
+test('ambiguous key selection, cancellation and validated targets',async () => {
+  const f = fixture({keys:[a,b],choices:[1]});
+  assert.equal(await f.run(),'connected');
   assert.equal(f.prompts.length,1);
-  assert.equal(await f.run({...request,port:2222}),'denied');
-  assert.equal(await f.run({...request,target:'user@second.example.test'}),'denied');
-  assert.equal(await f.runner.perform({action:'reset'},f.ctx,undefined,true),'reset');
-  assert.equal(await f.run(),'connected');assert.equal(await f.run(),'denied');
-  const bad=fixture([2,0],[a],{ssh:'ssh'});assert.equal(await bad.run(),'ssh');assert.equal(await bad.run(),'denied');
+  assert.equal(f.calls.at(-1).fp,b.fp);
+  const cancelled = fixture({input:''});
+  assert.equal(await cancelled.run(),'cancelled');
+  assert.equal(cancelled.calls.length,0);
+  assert.equal(await fixture({keys:[a,b]}).run(),'cancelled');
+  for(const dest of ['-x@a','u@-host','a@b\n','user@host;id','a@b c','a@b@c','a@b..c','a@b:22','a@b\x1b'])assert(!validTarget(dest,22));
+  for(const port of [0,65536,1.5,'22'])assert(!validTarget('u@h',port));
+  assert(validTarget('user@192.0.2.1',22));
+  for (const input of ['u@-x','u@host:0','u@host:2222:extra','u@host:bad']) {
+    const bad = fixture({input});
+    assert.equal(await bad.run(),'target');
+    assert.equal(bad.calls.length,0);
+  }
 });
+
 test('automatic resume, explicit opt-in for remembering, no fallback after scope denial',async()=>{
-  const f=fixture([1],[a],{status:'session',resume:'ready'});
+  const f=fixture({override:{status:'session',resume:'ready'}});
   assert.equal(await f.run(),'connected');assert.deepEqual(f.calls.map(c=>c.action),['status','resume','list','ssh']);
-  const g=fixture([2],[a],{status:'session',resume:'missing'});
-  assert.equal(await g.run({action:'login'}),'ready');assert.equal(g.calls.at(-1).action,'remember');
-  const h=fixture([],[a],{status:'scope'});assert.equal(await h.run(),'scope');assert.equal(h.calls.length,1);
+  const g=fixture({choices:[1],override:{status:'session',resume:'missing'}});
+  assert.equal(await g.run('login'),'ready');assert.equal(g.calls.at(-1).action,'remember');
+  const h=fixture({override:{status:'scope'}});assert.equal(await h.run(),'scope');assert.equal(h.calls.length,1);
 });
+
 test('raw errors never reach Pi and abort cannot sign',async()=>{
- const f=fixture([],[a],{status:()=>{throw new Error('DUMMY_PRIVATE_CONTENT')}});
- assert.equal(await f.run(),'failed');const g=fixture([1]);assert.equal(await g.run(request,AbortSignal.abort()),'cancelled');
- assert.equal(g.calls.length,0);g.runner.close();assert.equal(await g.run(),'tui');
+  const f=fixture({override:{status:()=>{throw new Error('DUMMY_PRIVATE_CONTENT')}}});
+  assert.equal(await f.run(),'failed');const g=fixture();assert.equal(await g.run('test',AbortSignal.abort()),'cancelled');
+  assert.equal(g.calls.length,0);g.runner.close();assert.equal(await g.run(),'tui');
 });
-test('key creation is a separate explicit authorization',async()=>{
- const f=fixture([0,1]);const req={action:'create',title:'Test Key'};
- assert.equal(await f.run(req),'denied');assert.equal(f.calls.length,0);
- assert.equal(await f.run(req),'created');assert.deepEqual(f.calls,[req]);
+
+test('key management does not execute SSH or require extra confirmations',async()=>{
+  const f=fixture({input:'Test Key'});
+  assert.equal(await f.run('create'),'created');
+  assert.deepEqual(f.calls,[{action:'create',title:'Test Key'}]);
+  assert.equal(await f.run('test'),'signed');
+  assert.equal(await f.manual('copy_public'),'copied');
+  assert(!f.calls.some(c => c.action === 'ssh'));
+  assert.equal(f.prompts.length,0);
 });
