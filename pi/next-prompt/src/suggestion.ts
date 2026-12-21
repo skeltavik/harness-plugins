@@ -1,3 +1,5 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
 type ConversationEntry = {
 	type: string;
 	message?: { role: string; stopReason?: string; content?: unknown };
@@ -72,12 +74,29 @@ function headAndTail(text: string, limit: number): string {
 }
 
 export function conversationExcerpt(branch: readonly ConversationEntry[]): string | undefined {
+	let cursor = branch.length;
+	return selectExcerpt(() => branch[--cursor]);
+}
+
+type SessionPath = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
+
+export function sessionExcerpt(session: SessionPath): string | undefined {
+	// Resolve parents on demand: the selector can typically stop close to the active leaf.
+	return selectExcerpt(
+		() => session.getLeafEntry(),
+		(entry) => entry.parentId ? session.getEntry(entry.parentId) : undefined,
+	);
+}
+
+function selectExcerpt<Entry extends ConversationEntry>(
+	first: () => Entry | undefined,
+	next: (entry: Entry) => Entry | undefined = first,
+): string | undefined {
 	type Excerpt = { index: number; role: string; text: string };
 	let assistant: Excerpt | undefined;
 	let user: Excerpt | undefined;
 	const older: Excerpt[] = [];
-	for (let index = branch.length - 1; index >= 0; index--) {
-		const entry = branch[index];
+	for (let entry = first(), index = 0; entry; entry = next(entry), index--) {
 		const message = entry.type === "message" ? entry.message : undefined;
 		if (!message || (message.role !== "user" && message.role !== "assistant")) continue;
 		if (!assistant && (message.role !== "assistant" || (message.stopReason !== "stop" && message.stopReason !== "length"))) return;
