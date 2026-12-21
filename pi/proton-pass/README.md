@@ -4,7 +4,7 @@ Use SSH keys from **one dedicated vault** in the local Pi TUI. The plugin does n
 
 ## Setup
 
-Install the catalog or `pi install ./pi/proton-pass` from the repository root, not both. Remove any older standalone copy from extension discovery. Restart Pi or run `/reload`.
+Install the catalog or `pi install ./pi/proton-pass` from the repository root, not both. Remove any older standalone copy from extension discovery. Restart Pi after installation.
 
 - Pi 1.10+, Node.js 22.18+ with native TypeScript support (Node 26 recommended), OpenSSH and the [official Proton Pass CLI](https://developer.proton.me/pass-cli/guides/install) with agent tokens, `--share-id` and `--socket-path`. The CLI is discovered in `~/.local/bin`, `/opt/homebrew/bin` (macOS), `/usr/local/bin` or `/usr/bin`. Bundled Pi builds also need Node installed in a standard system or Homebrew location.
 - **macOS:** the plugin uses a native hidden-answer dialog, Keychain and `pbcopy`. macOS may ask to allow access to the keychain. Check that the selected SSH algorithms are available in the system OpenSSH.
@@ -22,24 +22,27 @@ From an authorized owner environment **outside Pi**, create a restricted Viewer 
 pass-cli agent create pi-proton-pass --expiration 1m --vault 'Example SSH'
 ```
 
-Give it no other vault, folder or item grants. Never paste the output, token or account password into chat or command arguments. Run `/pass login` and enter **only the agent token** into the separate masked system dialog. Choose a one-time sign-in or explicitly remember the validated reader token in the desktop credential store. A remembered token can renew the temporary session until it expires or is revoked. Credentials are shared by the OS user's desktop credential store, not isolated from other processes with that user's access.
+Give it no other vault, folder or item grants. Never paste the output, token or account password into chat or command arguments. Ask Pi to sign in to Proton Pass and enter **only the agent token** into the separate masked system dialog. Choose a one-time sign-in or explicitly remember the validated reader token in the desktop credential store. A remembered token can renew the temporary session until it expires or is revoked. Credentials are shared by the OS user's desktop credential store, not isolated from other processes with that user's access.
 
 ## Using the plugin
 
 The plugin only authenticates SSH connections and manages keys. It has no remote command, terminal, output preview or approval list. **Remove any legacy `commands` arrays from your private pins** before upgrading. Keep the rest of each pin intact. The old format is rejected rather than silently changing the policy.
 
-- `/pass ssh` asks for the destination locally. You can also use `/pass ssh user@server.example.test:22`. Choose an identity if several match. This opens a foreground OpenSSH master with `-N -T`, not a shell. The temporary Proton agent stops as soon as authentication finishes.
-- `/pass status` shows the current connection or checks the vault session without logging in. Repeated `ssh` requests reuse the same connection. Disconnect before switching targets.
-- `/pass disconnect` closes the SSH master without logging out of Proton Pass. Closing or reloading Pi also tears down the connection. `/pass logout` additionally attempts to end the vault session and delete the remembered reader token. It does not revoke the agent at Proton.
-- `/pass login`, `/pass test`, `/pass copy_public` and `/pass create` handle sign-in, a local signing check, public key copy and key creation. The token prompt is always separate from chat.
+Ask Pi directly in the local TUI. There are no slash commands.
 
-The `proton_pass` tool accepts only `action` (the actions above except logout). It cannot choose a new server or supply a remote command. Destinations and new key labels are entered locally. The tool returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
+- **“Check disk usage on user@server.example.test:22.”** Pi initiates SSH authentication and offers the supplied destination for local selection. For private entry, just ask to connect over SSH without naming a host. Choose an identity if several match. This opens a foreground OpenSSH master with `-N -T`, not a shell. The temporary Proton agent stops as soon as authentication finishes.
+- **“Am I connected?”** Check the connection or vault session without logging in. Repeated requests for the same destination reuse the connection. Pi will not silently switch accounts.
+- **“Disconnect SSH.”** Close the SSH master without logging out of Proton Pass. Closing or reloading Pi also tears down the connection.
+- **“Sign out of Proton Pass.”** Also end the local vault session and attempt to delete the remembered reader token. This does not revoke the agent at Proton.
+- Ask Pi to sign in, test signing, copy a public key or create a key. Tokens and new key labels are entered locally, not in chat.
+
+The `proton_pass` tool accepts an `action` and, for `ssh` only, an optional `destination` supplied by the user. It never accepts a password, token or remote command. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
 
 ### Using the connection
 
 The catalog includes [Pi SSH](../pi-ssh/), a separate extension. Its `ssh_bash`, `ssh_read`, `ssh_edit` and `ssh_write` tools reuse this connection in the same Pi TUI session. They do not need per-command approvals. The normal Pi tools stay local.
 
-Use the displayed `ssh -F <profile> session` with an external OpenSSH client. The private file maps only the alias `session` to the current control socket and blocks fallback logins. No global agent, SSH config changes or third-party extension is required. Clients must support this profile or OpenSSH connection sharing; clients that create their own unrelated transport do not automatically inherit it.
+External OpenSSH clients can also use the returned profile. The private file maps only the alias `session` to the current control socket and blocks fallback logins. No global agent, SSH config changes or third-party extension is required. Clients must support this profile or OpenSSH connection sharing; clients that create their own unrelated transport do not automatically inherit it.
 
 **Selecting a destination authorizes full SSH access as that account** for this session, not just a set of commands. Use a least-privilege account. Other tools and same-user processes that can access the socket can run commands without further prompts. Output handled by another tool can enter chat. Disconnect when finished.
 

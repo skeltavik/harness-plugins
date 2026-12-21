@@ -59,7 +59,7 @@ if (process.argv[2] !== '--isolated') {
       assert.equal(tools.filter(t => t.name === 'load_skill').length, 1);
       assert.equal(tools.filter(t => t.name === 'secure_input').length, process.platform === 'linux' ? 1 : 0);
       if (['linux','darwin'].includes(process.platform)) {
-        assert.ok(runner.getCommand('pass'));
+        assert.equal(runner.getCommand('pass'), undefined);
         for (const name of ['ssh_bash','ssh_read','ssh_edit','ssh_write']) {
           const remote = tools.filter(t => t.name === name);
           assert.equal(remote.length, 1, name);
@@ -69,10 +69,21 @@ if (process.argv[2] !== '--isolated') {
         }
         const pass = tools.filter(t => t.name === 'proton_pass');
         assert.equal(pass.length, 1);
-        assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action']);
-        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','test','copy_public','create']);
+        assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action','destination']);
+        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','logout','test','copy_public','create']);
         const denied = await pass[0].execute('fixture', {action:'exec', command:'version'}, undefined, undefined, {mode:'tui', hasUI:true});
         assert.deepEqual(denied.details, {code:'denied'});
+        const tui = {mode:'tui', hasUI:true, ui:{select:async (_title, options) => {
+          assert.deepEqual(options, ['user@server.example.test','Cancel']);
+          return options[1];
+        }}};
+        const destination = 'user@server.example.test';
+        for (const args of [{action:'ssh',destination:123}, {action:'logout',destination}, {action:'ssh',extra:true}]) {
+          const invalid = await pass[0].execute('fixture', args, undefined, undefined, tui);
+          assert.deepEqual(invalid.details, {code:'denied'});
+        }
+        const cancelled = await pass[0].execute('fixture', {action:'ssh',destination}, undefined, undefined, tui);
+        assert.deepEqual(cancelled.details, {code:'cancelled'});
         const headless = await pass[0].execute('fixture', {action:'ssh'}, undefined, undefined, {mode:'rpc', hasUI:true});
         assert.deepEqual(headless.details, {code:'tui'});
         const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, {mode:'tui', hasUI:true});

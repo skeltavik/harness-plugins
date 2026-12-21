@@ -27,7 +27,7 @@ export default function piSsh(pi: ExtensionAPI) {
     description:'Run a command on the active SSH account in a fresh noninteractive login-directory shell. Timeout in seconds (default 300).',
     promptSnippet:'Execute a remote command on the current Proton Pass SSH connection.',
     promptGuidelines:[
-      'For requested remote work, authenticate once with proton_pass ssh, then use ssh_bash, ssh_read, ssh_edit and ssh_write only for the selected destination. Local tools stay local. Stop on disconnect or cancellation; never retry locally.',
+      'Handle remote requests directly: use proton_pass ssh once, then ssh_bash, ssh_read, ssh_edit and ssh_write only for the selected destination. Local tools stay local. Stop on disconnect or cancellation; never retry locally.',
     ],
     parameters:createBashTool('/').parameters,
     async execute(id, args, signal, update, ctx) {

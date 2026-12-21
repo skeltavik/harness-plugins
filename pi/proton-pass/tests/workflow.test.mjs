@@ -24,12 +24,12 @@ function fixture({choices = [], keys = [a], override = {}, input = target} = {})
     input:async title => { inputs.push(title); return input; },
   }};
   return {calls,prompts,inputs,ctx,runner,run:(action = 'ssh', signal) => runner.perform(action,ctx,signal),
-    manual:(action,destination) => runner.perform(action,ctx,undefined,true,destination)};
+    connect:destination => runner.perform('ssh',ctx,undefined,destination)};
 }
 
 test('authentication only: no named commands, terminals or approval state', async () => {
   const f = fixture();
-  for (const action of ['exec','terminal','list','select','reset','get','export','logout']) {
+  for (const action of ['exec','terminal','list','select','reset','get','export']) {
     assert(!modelActions.includes(action));
     assert.equal(await f.run(action),'denied');
   }
@@ -40,19 +40,39 @@ test('authentication only: no named commands, terminals or approval state', asyn
 });
 
 test('destination is local, one connection is reused without approval prompts until disconnected', async () => {
-  const f = fixture({input:target + ':2222'});
+  const f = fixture({input:target + ':2222',choices:[0]});
   assert.equal(await f.run(),'connected');
   assert.equal(await f.run(),'connected');
   assert.equal(await f.run('status'),'connected');
   assert.deepEqual(f.calls, [{action:'status'}, {action:'list',target,port:2222}, {action:'ssh',target,port:2222,fp:a.fp}]);
   assert.equal(f.inputs.length,1);
-  assert.equal(await f.manual('ssh','user@other.example.test'),'active');
+  assert.equal(await f.connect(target + ':2222'),'connected');
+  assert.equal(await f.connect(target),'active');
+  assert.equal(await f.connect('user@other.example.test'),'active');
+  assert.equal(f.prompts.length,0);
   assert.equal(await f.run('disconnect'),'disconnected');
-  assert.equal(await f.manual('ssh','user@other.example.test'),'connected');
+  assert.equal(await f.connect('user@other.example.test'),'connected');
   assert.equal(f.calls.at(-1).target,'user@other.example.test');
   assert.equal(f.inputs.length,1);
-  assert.equal(f.prompts.length,0);
-  assert.equal(await f.manual('logout'),'out');
+  assert.equal(f.prompts.length,1);
+  assert.equal(await f.connect('user@other.example.test:22'),'connected');
+  assert.equal(f.prompts.length,1);
+  assert.equal(await f.run('logout'),'out');
+  assert.equal(f.calls.at(-1).action,'logout');
+});
+
+test('the agent can propose a destination but never silently authenticate or pass credentials', async () => {
+  for (const choices of [[],[1]]) {
+    const f = fixture({choices});
+    assert.equal(await f.connect(target),'cancelled');
+    assert.equal(f.inputs.length,0);
+    assert.equal(f.calls.length,0);
+  }
+  const f = fixture();
+  for (const dst of ['user:password@host','u@h;foo','user@host:0','',null]) assert.equal(await f.connect(dst),'target');
+  assert.equal(await f.runner.perform('logout',f.ctx,undefined,target),'denied');
+  assert.deepEqual(f.prompts,[]);
+  assert.deepEqual(f.calls,[]);
 });
 
 test('ambiguous key selection, cancellation and validated targets',async () => {
@@ -88,12 +108,12 @@ test('raw errors never reach Pi and abort cannot sign',async()=>{
   assert.equal(g.calls.length,0);g.runner.close();assert.equal(await g.run(),'tui');
 });
 
-test('key management does not execute SSH or require extra confirmations',async()=>{
-  const f=fixture({input:'Test Key'});
+test('key management never executes SSH and lets the user select the clipboard key',async()=>{
+  const f=fixture({input:'Test Key',choices:[0]});
   assert.equal(await f.run('create'),'created');
   assert.deepEqual(f.calls,[{action:'create',title:'Test Key'}]);
   assert.equal(await f.run('test'),'signed');
-  assert.equal(await f.manual('copy_public'),'copied');
+  assert.equal(await f.run('copy_public'),'copied');
   assert(!f.calls.some(c => c.action === 'ssh'));
-  assert.equal(f.prompts.length,0);
+  assert.equal(f.prompts.length,1);
 });

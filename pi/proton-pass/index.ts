@@ -14,7 +14,6 @@ const helper = fileURLToPath(new URL('./bridge.ts', import.meta.url));
 const node = basename(process.execPath) === 'node' ? process.execPath :
   ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'].find(path => existsSync(path));
 const success = new Set(['ready', 'out', 'connected', 'disconnected', 'signed', 'created', 'copied']);
-const actions = [...modelActions, 'logout'];
 
 type Connection = { profile: string; signal: AbortSignal; close: () => Promise<void> };
 
@@ -127,33 +126,23 @@ export default function protonPass(pi: ExtensionAPI) {
     lifetime.abort();
     await bridge.call({action:'shutdown'});
   });
-  pi.registerCommand('pass', {
-    description: 'Proton Pass | SSH authentication and key management. Never supply secrets.',
-    getArgumentCompletions: prefix => actions.filter(c => c.startsWith(prefix)).map(value => ({value, label:value})),
-    handler: async (args, ctx) => {
-      if (ctx.mode !== 'tui' || !ctx.hasUI) return;
-      const [action, destination, extra] = (args.trim() || await ctx.ui.select('Proton Pass | SSH', actions) || '').split(/\s+/);
-      if (!action) return;
-      if (!actions.includes(action) || extra || (destination && action !== 'ssh')) {
-        return ctx.ui.notify('Use /pass ssh [user@host:port], disconnect, status, login, test, copy_public, create or logout.', 'warning');
-      }
-      const code = await runner.perform(action, ctx, combined(ctx.signal), true, destination);
-      ctx.ui.notify(message(code), success.has(code) ? 'info' : 'warning');
-    },
-  });
   pi.registerTool({
     name: 'proton_pass',
     label: 'Proton Pass',
-    description: 'SSH authentication and key management only. ssh reuses the active OpenSSH connection or asks the user locally for the destination. Never supply secrets.',
-    promptSnippet: 'Authenticate once with Proton Pass for a reusable local OpenSSH profile. No remote execution in this tool.',
+    description: 'SSH authentication and key management only. ssh reuses the selected connection or opens a local destination picker. disconnect closes SSH; logout also clears the saved Proton Pass login. Never supply secrets.',
+    promptSnippet: 'Manage Proton Pass sign-in, SSH connections and keys directly on request.',
     promptGuidelines: [
-      'Use proton_pass ssh for requested SSH authentication. The returned OpenSSH profile is bound to the selected account. Reuse it for that destination only. Use disconnect before switching. Never request tokens in chat or tool arguments. Stop on cancellation.',
+      'Handle SSH and Proton Pass requests directly with proton_pass. For ssh, pass destination only if the user supplied user@host[:port]; otherwise let them select locally. Reuse the connection only for the chosen account. Disconnect before switching. Only use logout for an explicit sign-out or forget-login request. Never request tokens in chat or tool arguments. Stop on cancellation.',
     ],
-    parameters: Type.Object({action: StringEnum([...modelActions])}, {additionalProperties:false}),
+    parameters: Type.Object({
+      action: StringEnum([...modelActions]),
+      destination: Type.Optional(Type.String({description:'SSH only: user@host[:port] explicitly supplied by the user. Omit for local entry. Never include a password.'})),
+    }, {additionalProperties:false}),
     executionMode: 'sequential',
     async execute(_id, args, signal, _update, ctx) {
-      const code = typeof args.action === 'string' && Object.keys(args).length === 1
-        ? await runner.perform(args.action, ctx, combined(signal)) : 'denied';
+      const code = typeof args.action === 'string' && (args.destination === undefined || typeof args.destination === 'string') &&
+        Object.keys(args).every(key => key === 'action' || key === 'destination')
+        ? await runner.perform(args.action, ctx, combined(signal), args.destination) : 'denied';
       return {content:[{type:'text' as const, text:message(code)}], details:{code}, isError:!success.has(code)};
     },
   });
