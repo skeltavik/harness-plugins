@@ -1,14 +1,39 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { decodePrintableKey, isKeyRelease, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { decodePrintableKey, isKeyRelease, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 // Keep untrusted argv unambiguous and out of the terminal's escape parser.
-export function quote(value: string): string {
+function quote(value: string): string {
+	if (/^[a-zA-Z0-9_./:+-]+$/.test(value)) return value;
 	return JSON.stringify(value).replace(/[^ -~]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+export type Preview = {
+	title: string;
+	fields: [label: string, values: string[]][];
+	submit: string;
+	root?: boolean;
+};
+
+// Keep argv boundaries readable. Only split a single token if it can't fit by itself.
+function wrapArgs(args: string[], width: number) {
+	const rows: string[] = [];
+	let row = "";
+	for (const arg of args.map(quote)) {
+		if (row && row.length + 1 + arg.length > width) {
+			rows.push(row);
+			row = "";
+		}
+		let i = 0;
+		for (; i + width < arg.length; i += width) rows.push(arg.slice(i, i + width));
+		row += (row ? " " : "") + arg.slice(i);
+	}
+	if (row) rows.push(row);
+	return rows;
 }
 
 // No editor, history, completion or kill ring. Only a boolean crosses the UI callback.
 // The caller owns the buffer and wipes it after the write completes.
-export async function prompt(ctx: ExtensionContext, title: string, preview: string[], signal: AbortSignal, line?: Buffer) {
+export async function prompt(ctx: ExtensionContext, preview: Preview, signal: AbortSignal, line?: Buffer) {
 	if (signal.aborted) return false;
 	return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
 		let length = 0;
@@ -30,19 +55,41 @@ export async function prompt(ctx: ExtensionContext, title: string, preview: stri
 			invalidate() {},
 			dispose: cancel,
 			render(width) {
-				const inner = Math.max(1, width - 4);
-				const rows: string[] = [];
-				for (const text of preview) {
-					for (let i = 0; i < text.length; i += inner) rows.push(`  ${text.slice(i, i + inner)}`);
+				visible = false;
+				const resize = [truncateToWidth("Resize to review / Esc to cancel", width)];
+				if (width < 46) return resize;
+				const inner = width - 6;
+				const edge = (text: string) => theme.fg("borderAccent", text);
+				const accent = (text: string) => theme.fg("accent", theme.bold(text));
+				const muted = (text: string) => theme.fg("muted", text);
+				const row = (text = "", focused = false) => {
+					const padded = "  " + text + " ".repeat(Math.max(0, inner - visibleWidth(text))) + "  ";
+					return edge("│") + (focused ? theme.bg("selectedBg", padded) : padded) + edge("│");
+				};
+				const label = accent("Secure Input");
+				const action = preview.root ? theme.fg("warning", theme.bold(preview.title)) : muted(preview.title);
+				const gap = width - visibleWidth(label + action) - 8;
+				if (gap < 1) return resize;
+				const lines = [edge("╭─ ") + label + edge(" " + "─".repeat(gap) + " ") + action + edge(" ─╮"), row()];
+				const labelWidth = 12;
+				for (const [name, args] of preview.fields) {
+					wrapArgs(args, inner - labelWidth).forEach((part, i) => {
+						lines.push(row(muted((i ? "" : name).padEnd(labelWidth)) + theme.fg("text", part)));
+					});
 				}
-				const edge = theme.fg("accent", "─".repeat(width));
-				const lines = [edge, theme.fg("warning", `  ${title}`), ...rows];
-				if (line) lines.push(invalid ? theme.fg("error", "  Invalid input. Ctrl+U to reset") :
-					`  Password: ${"•".repeat(Math.min(count, width > 14 ? width - 14 : 0))}▏`);
-				lines.push(theme.fg("muted", line ? "  Enter: submit   Esc: cancel   Ctrl+U: clear" : "  Enter: authorize   Esc: cancel"), edge);
+				lines.push(row());
+				if (line) {
+					const mask = "•".repeat(Math.min(count, inner - labelWidth - 1));
+					lines.push(row(invalid ? theme.fg("error", "Invalid input. Ctrl+U to reset") :
+						accent("Password".padEnd(labelWidth)) + theme.fg("text", mask) + accent("▏"), true), row());
+				}
+				const hint = (key: string, text: string) => accent(key) + muted(" " + text);
+				const hints = [hint("Enter", preview.submit), hint("Esc", "cancel")];
+				if (line) hints.push(hint("Ctrl+U", "clear"));
+				lines.push(row(hints.join(inner >= 46 ? "    " : "  ")), edge("╰" + "─".repeat(width - 2) + "╯"));
 				// Never approve a command that didn't fit in the overlay.
-				visible = width >= 46 && lines.length <= tui.terminal.rows;
-				return visible ? lines : [truncateToWidth("Resize to review / Esc to cancel", width)];
+				visible = lines.length <= tui.terminal.rows && lines.every(l => visibleWidth(l) <= width);
+				return visible ? lines : resize;
 			},
 			handleInput(data) {
 				if (closed || isKeyRelease(data)) return;
@@ -79,5 +126,5 @@ export async function prompt(ctx: ExtensionContext, title: string, preview: stri
 				tui.requestRender();
 			},
 		};
-	}, { overlay: true, overlayOptions: { width: "90%" }, blocked: { kind: line ? "auth" : "permission", message: title } });
+	}, { overlay: true, overlayOptions: { width: 76 }, blocked: { kind: line ? "auth" : "permission", message: `Secure Input · ${preview.title}` } });
 }

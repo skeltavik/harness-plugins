@@ -2,8 +2,24 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { prompt, quote } from "./prompt.ts";
-import { plan, run } from "./run.ts";
+import { prompt, type Preview } from "./prompt.ts";
+import { plan, run, type Plan } from "./run.ts";
+
+// 7-Zip's switches are fixed. Show both full paths instead of repeating them in a command line.
+export function preview(action: Plan, password: boolean): Preview {
+	if (action.archive) {
+		const fields: Preview["fields"] = [["Archive", [action.archive]]];
+		if (action.destination) fields.push(["Extract to", [action.destination]]);
+		return { title: "7-Zip", fields, submit: action.destination ? "extract" : "test" };
+	}
+	const command = [action.file, ...action.args.map(arg => arg === action.marker ? "<prompt>" : arg)];
+	return {
+		title: action.marker ? "sudo · Run as root" : "Send to stdin",
+		fields: [["Folder", [action.cwd]], ["Command", command]],
+		submit: password ? "submit" : "authorize",
+		root: !!action.marker,
+	};
+}
 
 function result(text: string) {
 	return { content: [{ type: "text" as const, text }], details: {} };
@@ -52,14 +68,8 @@ export default function secureInput(pi: ExtensionAPI) {
 			try {
 				const action = plan(params, ctx.cwd, presets);
 				if (!action) return result("Invalid operation or public argument list.");
-				const preview = [`cwd: ${quote(action.cwd)}`, action.marker
-					? `sudo -k -S -- ${params.args.map(quote).join(" ")}`
-					: [action.file, ...action.args].map(quote).join(" ")];
-				return result(await run(action, (active, line) => {
-					const title = action.marker ? (line ? "Secure Input · sudo password" : "Secure Input · Run as root?")
-						: action.archive ? "Secure Input · 7-Zip password" : "Secure Input · Send password to stdin";
-					return prompt(ctx, title, preview, active, line);
-				}, signal ?? ctx.signal ?? new AbortController().signal));
+				return result(await run(action, (active, line) => prompt(ctx, preview(action, !!line), active, line),
+					signal ?? ctx.signal ?? new AbortController().signal));
 			} catch {
 				return result("Unable to run. Check the program, archive and destination (must not exist).");
 			} finally {

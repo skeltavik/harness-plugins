@@ -5,20 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import secureInput, { loadPresets } from "./index.ts";
-import { prompt, quote } from "./prompt.ts";
+import secureInput, { loadPresets, preview } from "./index.ts";
+import { prompt } from "./prompt.ts";
 import { plan, run, type Plan } from "./run.ts";
 
-function dialog() {
+function dialog(action: Plan = { file: "/usr/bin/7z", args: ["a\x1b[2J\n\u202e"], cwd: "/tmp" }, password = true) {
 	const controller = new AbortController();
 	const line = Buffer.alloc(1025);
 	let component!: { render(width: number): readonly string[]; handleInput(key: string): void; dispose(): void };
 	const custom: ExtensionUIContext["custom"] = factory => new Promise(resolve => {
 		component = factory({ terminal: { rows: 24 }, requestRender() {} } as never,
-			{ fg: (_: string, text: string) => text } as never, {} as never, resolve) as typeof component;
+			{ fg: (_: string, text: string) => text, bg: (_: string, text: string) => text, bold: (text: string) => text } as never, {} as never, resolve) as typeof component;
 	});
 	const ctx = { ui: { custom } } as ExtensionContext;
-	const answer = prompt(ctx, "Secure Input", [quote("a\x1b[2J\n\u202e")], controller.signal, line);
+	const answer = prompt(ctx, preview(action, password), controller.signal, password ? line : undefined);
 	const render = (width = 64) => component.render(width);
 	render();
 	return { line, controller, answer, render, key: (key: string) => component.handleInput(key), dispose: () => component.dispose() };
@@ -39,6 +39,35 @@ test("masks pasted text, edits UTF-8 by code point and decodes Kitty keys", asyn
 	key("\r");
 	expect(await answer).toBe(true);
 	expect(line.toString().split("\0")[0]).toBe(" Dummy 密A\n");
+});
+
+test("archive view shows both full paths and keeps a fixed-width masked field across resizes", async () => {
+	const d = dialog(plan({ operation: "extract", args: ["test file.zip", "result"] }, "/tmp")!);
+	d.key(paste("x".repeat(200)));
+	for (const width of [46, 52, 76]) {
+		const rows = d.render(width);
+		expect(rows.every(row => visibleWidth(row) === width)).toBe(true);
+		const text = rows.join("\n");
+		expect(text).toContain('"/tmp/test file.zip"');
+		expect(text).toContain("/tmp/result");
+		expect(text).toContain("Enter extract");
+		expect(text).not.toContain("xxx");
+	}
+	d.dispose();
+	expect(await d.answer).toBe(false);
+});
+
+test("root approval keeps all arguments visible, without a password field or raw prompt marker", async () => {
+	const action = plan({ operation: "sudo", args: ["/usr/bin/id", "--name", "test user"] }, "/tmp")!;
+	const d = dialog(action, false);
+	const text = d.render(46).join("\n");
+	expect(text).toContain("Run as root");
+	expect(text).toContain("/usr/bin/id");
+	expect(text).toContain('"test user"');
+	expect(text).not.toContain(action.marker!);
+	expect(text).not.toContain("Password");
+	d.key("\r");
+	expect(await d.answer).toBe(true);
 });
 
 test("rejects multiline/oversize pastes and cannot submit a clipped command", async () => {
