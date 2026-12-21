@@ -54,7 +54,7 @@ From the repository checkout, install the search extension and sign in inside Pi
 pi install ./pi/codex-web-search
 ```
 
-The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint. Searches may count toward your Codex quota.
+The extension sends the public search query to OpenAI, even when your chat uses a local model. It uses your Codex OAuth login and the official standalone alpha search endpoint, and searches may count toward your Codex quota. By default it sends only the query and tool parameters; recent conversation text is sent only with explicit `PI_CODEX_WEB_SEARCH_CONTEXT=true` opt-in. See [configuration, result bounds and privacy](pi/codex-web-search/README.md).
 
 On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to `extensions` in your Pi user settings so the bundled search extension does not register a second `web_search` tool.
 
