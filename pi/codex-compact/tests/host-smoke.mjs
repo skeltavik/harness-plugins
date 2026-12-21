@@ -58,6 +58,14 @@ if (process.argv[2] !== '--isolated') {
       for (const name of ['codex-compact','next-prompt','footer','autolearn']) assert.ok(runner.getCommand(name), name);
       assert.equal(tools.filter(t => t.name === 'load_skill').length, 1);
       assert.equal(tools.filter(t => t.name === 'secure_input').length, process.platform === 'linux' ? 1 : 0);
+      if (['linux','darwin'].includes(process.platform)) {
+        assert.ok(runner.getCommand('pass'));
+        const pass = tools.filter(t => t.name === 'proton_pass');
+        assert.equal(pass.length, 1);
+        assert.deepEqual(Object.keys(pass[0].parameters.properties).sort(), ['action','port','target','title']);
+        const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, {mode:'tui', hasUI:true});
+        assert.deepEqual(status.details, {code:'config'}); // bridge found via the installed package, no credentials
+      }
       await f.session.prompt('Offline fixture');
       assert.equal(f.requests.length, 1);
     }

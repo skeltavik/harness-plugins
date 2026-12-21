@@ -13,6 +13,7 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Build a local, reviewed knowledge library | [Auto-Learn](pi/auto-learn/README.md) |
 | Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) |
 | Load skill instructions on demand from a compact index | [Dynamic Context](pi/dynamic-context/) |
+| Use scoped SSH keys from a private Proton Pass vault | [Proton Pass](pi/proton-pass/) (Linux and macOS) |
 | Enter passwords locally for sudo, encrypted archives or fixed CLI presets | [Secure Input](pi/secure-input/) (Linux) |
 | Keep shell commands, Pi tools and agent tasks running after closing Pi | [Async Workloads](pi/async-workloads/) (Linux, optional) |
 | Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |
@@ -20,7 +21,7 @@ See model and quota information in your terminal, or pick up the conversation wi
 
 ## Pi
 
-**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, and Secure Input (Linux). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, Secure Input (Linux), and [Proton Pass](pi/proton-pass/) (Linux and macOS, requires local setup). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins

@@ -95,5 +95,7 @@ jobs:
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
+      - name: Test Proton Pass platform adapters with isolated fixtures
+        run: node --test pi/proton-pass/tests/*.test.mjs
       - name: Check catalog in a disposable Pi profile
         run: node pi/codex-compact/tests/host-smoke.mjs "--pi-version=$PI_COMPAT_VERSION"
