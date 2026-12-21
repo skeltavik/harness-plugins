@@ -62,7 +62,8 @@ export function fixtureHost(dir, { write = () => ({ action: "none" }), classify 
         },
         setSkills: value => { skills = value; },
         setEvidence: text => { branch = [{ id: "user", type: "message", message: { role: "user", content: text } }]; },
-        input: (text,source="interactive") => handlers.get("input")({text,source},ctx),
+        input: (text,source="interactive",streamingBehavior) => handlers.get("input")({text,source,streamingBehavior},ctx),
+        delivered: text => handlers.get("message_end")?.({message:{role:"user",content:text}},ctx),
         append(question,answer) {
           branch.push(
             {id:"q"+branch.length,type:"message",message:{role:"user",content:question}},

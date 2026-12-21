@@ -427,7 +427,7 @@ export class Store {
   }
   clearRecall(scope){this.tx(()=>{
     this.set("recall-generation:"+scope,randomUUID());
-    this.db.prepare("DELETE FROM kv WHERE key=?").run("corrections:"+scope);
+    this.db.prepare("DELETE FROM kv WHERE key IN (?,?)").run("corrections:"+scope,"project-notes:"+scope);
     this.db.prepare("DELETE FROM recall_examples WHERE scope=?").run(scope);
     const grant=this.comparison(scope);
     if(grant.id)this.set("compare:"+scope,{...grant,id:randomUUID()});
