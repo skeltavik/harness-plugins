@@ -4,7 +4,7 @@ Ask Pi to **extract an encrypted ZIP** or **restart a service with sudo**. Revie
 
 ## Install
 
-Standalone, opt-in. From the repository root:
+Secure Input is included in the [Pi catalog](../../README.md#pi) on Linux. If you already use the catalog, update it and remove any standalone copy before reloading. To install only Secure Input from a repository checkout:
 
 ```sh
 pi install ./pi/secure-input

@@ -24,7 +24,8 @@
       "./pi/next-prompt/src/index.ts",
       "./pi/auto-learn/src/index.ts",
       "./pi/codex-compact/src/index.ts",
-      "./pi/dynamic-context/src/index.ts"
+      "./pi/dynamic-context/src/index.ts",
+      "./pi/secure-input/src/index.ts"
     ]
   }
 }

@@ -23,6 +23,7 @@ export function loadPresets(file: string) {
 }
 
 export default function secureInput(pi: ExtensionAPI) {
+	if (process.platform !== "linux") return;
 	const presets = loadPresets(join(getAgentDir(), "secure-input.json"));
 	const presetHelp = presets.size ? ` For preset, pass just one configured name: ${[...presets.keys()].join(", ")}.` : "";
 	let busy = false;
@@ -45,7 +46,7 @@ export default function secureInput(pi: ExtensionAPI) {
 			}),
 		}, { additionalProperties: false }),
 		async execute(_id, params, signal, _update, ctx) {
-			if (ctx.mode !== "tui" || process.platform !== "linux") return result("Requires a local Linux Pi TUI. Do not request passwords in chat.");
+			if (ctx.mode !== "tui") return result("Requires a local Linux Pi TUI. Do not request passwords in chat.");
 			if (busy || signal?.aborted) return result("Cancelled.");
 			busy = true;
 			try {

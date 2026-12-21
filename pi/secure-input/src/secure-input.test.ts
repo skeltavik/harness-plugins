@@ -145,7 +145,7 @@ test.skipIf(!existsSync("/usr/bin/7z") || !existsSync("/usr/bin/zip"))("encrypte
 	} finally { rmSync(cwd, { recursive: true }); }
 });
 
-test("tool is sequential, model-only and fails closed outside the TUI", async () => {
+test.skipIf(process.platform !== "linux")("tool is sequential, model-only and fails closed outside the TUI", async () => {
 	let tool!: Parameters<ExtensionAPI["registerTool"]>[0];
 	secureInput({ registerTool(t) { tool = t as typeof tool; } } as ExtensionAPI);
 	expect(tool.executionMode).toBe("sequential");
