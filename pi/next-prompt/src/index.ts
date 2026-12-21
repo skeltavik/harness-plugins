@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { decorateEditor, supportsGhostText } from "./editor.ts";
-import { conversationExcerpt, INSTRUCTIONS, parseSuggestion } from "./suggestion.ts";
+import { INSTRUCTIONS, parseSuggestion, sessionExcerpt } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 const PREDICTION_DELAY_MS = 300;
@@ -173,7 +173,7 @@ export default function nextPrompt(pi: ExtensionAPI, agentDir = getAgentDir()) {
 		const model = ctx.model;
 		if (event.aborted || !model || !canPredict(ctx)) return;
 		try {
-			const excerpt = conversationExcerpt(ctx.sessionManager.getBranch());
+			const excerpt = sessionExcerpt(ctx.sessionManager);
 			if (excerpt === undefined || !ensureEditor(ctx)) return;
 			timer = setTimeout(() => {
 				timer = undefined;

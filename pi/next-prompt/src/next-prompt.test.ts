@@ -2,11 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CURSOR_MARKER, Editor, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import nextPrompt from "./index.ts";
 import { decorateEditor } from "./editor.ts";
-import { conversationExcerpt, matchingSuffix, parseSuggestion } from "./suggestion.ts";
+import { conversationExcerpt, matchingSuffix, parseSuggestion, sessionExcerpt } from "./suggestion.ts";
 
 const tui = { terminal: { rows: 30 }, requestRender() {} } as unknown as TUI;
 const theme = { borderColor: (text: string) => text, selectList: {
@@ -27,6 +27,52 @@ const branch = [
 		{ type: "toolCall", text: "Hidden tool call" },
 	] } },
 ];
+
+function indexedPath(getBranch: () => Parameters<typeof conversationExcerpt>[0]) {
+	const getEntry = (id: string) => {
+		const index = Number(id);
+		return { ...getBranch()[index]!, id, parentId: index ? String(index - 1) : null };
+	};
+	return { getEntry, getLeafEntry: () => getEntry(String(getBranch().length - 1)) };
+}
+
+test("reads only the active branch suffix and preserves the exact bounded, redacted excerpt", () => {
+	const session = SessionManager.inMemory();
+	const root = session.appendMessage({ role: "user", content: "Startpunt", timestamp: 0 });
+	for (let i = 0; i < 250; i++) session.appendCustomEntry("old", i);
+	const fork = session.getLeafId()!;
+	session.appendMessage({ role: "user", content: "Abandoned sibling", timestamp: 1 });
+	session.branch(fork);
+	const user = session.appendMessage({ role: "user", content: "Nieuw verzoek " + "x".repeat(2200) + " token=demoOnly", timestamp: 2 });
+	const assistant = (content: string, stopReason: "stop" | "length" | "aborted") => {
+		// Message metadata is irrelevant to the selector.
+		session.appendMessage({ role: "assistant", content: [{ type: "text", text: content }], stopReason } as Parameters<SessionManager["appendMessage"]>[0]);
+	};
+	for (let i = 0; i < 4; i++) session.appendMessage({ role: "user", content: "Extra context " + i, timestamp: 3 + i });
+	assistant("Wil je dat ik de tests draai?", "length");
+	session.appendCustomEntry("not a message");
+	let reads = 0;
+	const path = {
+		getLeafEntry: () => { reads++; return session.getLeafEntry(); },
+		getEntry: (id: string) => { reads++; return session.getEntry(id); },
+	};
+	const excerpt = sessionExcerpt(path);
+	expect(excerpt).toBe(conversationExcerpt(session.getBranch()));
+	expect(excerpt).toContain("[redacted]");
+	expect(excerpt).not.toContain("Abandoned sibling");
+	expect(excerpt).not.toContain("demoOnly");
+	expect(reads).toBe(7);
+	session.branch(user);
+	assistant("De tests zijn klaar.", "stop");
+	reads = 0;
+	expect(sessionExcerpt(path)).toBeUndefined();
+	expect(reads).toBe(1);
+	assistant("Wil je dat ik de tests draai?", "aborted");
+	expect(sessionExcerpt(path)).toBeUndefined();
+	session.branch(root);
+	expect(sessionExcerpt(path)).toBeUndefined();
+	expect(sessionExcerpt(SessionManager.inMemory())).toBeUndefined();
+});
 
 // Pi 1.9 adds focus-cell markers around the cursor glyph. They are terminal metadata, not visible text.
 function visibleEditorText(text: string): string {
@@ -202,7 +248,7 @@ test("calls the model only for an unresolved Dutch follow-up in an idle TUI and 
 	const model = { provider: "local", id: "session", api: "openai-completions", reasoning: false };
 	const ctx = {
 		mode: "print", model, isIdle: () => true,
-		sessionManager: { getBranch: () => currentBranch },
+		sessionManager: indexedPath(() => currentBranch),
 		modelRegistry: { getAvailable: () => [model], streamSimple: (_m: unknown, req: { messages: { content: string }[] }, options: { signal: AbortSignal }) => {
 			calls++;
 			signal = options.signal;
@@ -247,10 +293,15 @@ test("calls the model only for an unresolved Dutch follow-up in an idle TUI and 
 	await Bun.sleep(350);
 	expect(calls).toBe(0); // even if the draft was immediately cleared again
 	settled();
+	const scheduledBranch = currentBranch;
+	// The debounce must use the excerpt captured at settlement, not re-read mutable history.
+	currentBranch = dutchConversation("Wil je een andere optie kiezen?", "Ander verzoek");
 	await Bun.sleep(350);
 	expect(calls).toBe(1);
 	expect(sentExcerpt).toContain("Wil je dat ik de tests draai?");
 	expect(sentExcerpt).toContain("Kun je de wijziging nakijken?");
+	expect(sentExcerpt).not.toContain("Ander verzoek");
+	currentBranch = scheduledBranch;
 	editor.handleInput("Nee");
 	expect(signal?.aborted).toBe(true);
 	resolve(reply);
@@ -312,7 +363,7 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 	let factory: Factory = () => createEditor();
 	const ctx = {
 		mode: "tui", model: active, isIdle: () => true,
-		sessionManager: { getBranch: () => branch },
+		sessionManager: indexedPath(() => branch),
 		modelRegistry: {
 			getAvailable: () => available,
 			streamSimple: (model: TestModel, _context: unknown, options: TestOptions) => {
