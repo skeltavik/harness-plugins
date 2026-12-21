@@ -70,7 +70,7 @@ if (process.argv[2] !== '--isolated') {
         const pass = tools.filter(t => t.name === 'proton_pass');
         assert.equal(pass.length, 1);
         assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action','destination']);
-        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','logout','test','copy_public','create']);
+        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','logout','forget_host','test','copy_public','create']);
         const denied = await pass[0].execute('fixture', {action:'exec', command:'version'}, undefined, undefined, {mode:'tui', hasUI:true});
         assert.deepEqual(denied.details, {code:'denied'});
         const tui = {mode:'tui', hasUI:true, ui:{select:async (_title, options) => {

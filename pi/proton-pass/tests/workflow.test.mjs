@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { workflow, validTarget, modelActions } from '../workflow.ts';
+import { hostBook } from '../hosts.ts';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const a = {fp:'SHA256:' + 'A'.repeat(43), label:'Private label', kind:'ssh-ed25519'};
 const b = {...a,fp:'SHA256:' + 'B'.repeat(43)};
 const target = 'user@first.example.test';
-function fixture({choices = [], keys = [a], override = {}, input = target} = {}) {
-  const calls = [], prompts = [], inputs = [];
+function fixture({choices = [], keys = [a], override = {}, input = target, hosts} = {}) {
+  const calls = [], prompts = [], inputs = [], menus = [];
   let connected = false;
   const replies = {status:'ready', ssh:'connected', disconnect:'disconnected', test:'signed', copy:'copied',
     remember:'ready', login:'ready', logout:'out', create:'created', ...override};
@@ -18,12 +22,12 @@ function fixture({choices = [], keys = [a], override = {}, input = target} = {})
     if (code === 'connected') connected = true;
     if (code === 'disconnected' || code === 'out') connected = false;
     return {code};
-  }, () => connected);
+  }, () => connected, hosts);
   const ctx = {mode:'tui', hasUI:true, ui:{
-    select:async (title, items) => { prompts.push(title); return items[choices.shift()]; },
+    select:async (title, items) => { prompts.push(title); menus.push(items); return items[choices.shift()]; },
     input:async title => { inputs.push(title); return input; },
   }};
-  return {calls,prompts,inputs,ctx,runner,run:(action = 'ssh', signal) => runner.perform(action,ctx,signal),
+  return {calls,prompts,inputs,menus,ctx,runner,run:(action = 'ssh', signal) => runner.perform(action,ctx,signal),
     connect:destination => runner.perform('ssh',ctx,undefined,destination)};
 }
 
@@ -47,7 +51,8 @@ test('destination is local, one connection is reused without approval prompts un
   assert.deepEqual(f.calls, [{action:'status'}, {action:'list',target,port:2222}, {action:'ssh',target,port:2222,fp:a.fp}]);
   assert.equal(f.inputs.length,1);
   assert.equal(await f.connect(target + ':2222'),'connected');
-  assert.equal(await f.connect(target),'active');
+  assert.equal(await f.connect(target),'connected'); // omitted port matches the active session
+  assert.equal(await f.connect(target + ':22'),'active');
   assert.equal(await f.connect('user@other.example.test'),'active');
   assert.equal(f.prompts.length,0);
   assert.equal(await f.run('disconnect'),'disconnected');
@@ -92,6 +97,92 @@ test('ambiguous key selection, cancellation and validated targets',async () => {
     assert.equal(await bad.run(),'target');
     assert.equal(bad.calls.length,0);
   }
+});
+
+function history(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-hosts-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  return {dir, path:join(dir,'proton-pass-hosts.json'), hosts:hostBook(dir)};
+}
+
+test('remember only a successful login and resolve an account from the host after restart', async t => {
+  const {dir,path,hosts} = history(t);
+  const proposed = 'Admin@SERVER.example.test:2200';
+  const normalized = 'Admin@server.example.test:2200';
+  assert.equal(await fixture({hosts}).connect(proposed),'cancelled');
+  assert.equal(await fixture({hosts, choices:[0],override:{ssh:'ssh'}}).connect(proposed),'ssh');
+  assert(!existsSync(path));
+  const first = fixture({hosts,choices:[0]});
+  assert.equal(await first.connect(proposed),'connected');
+  assert.equal(await first.run('logout'),'out');
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')), [normalized]);
+  const next = fixture({hosts:hostBook(dir),choices:[0]});
+  assert.equal(await next.connect('server.example.test'),'connected');
+  assert.equal(next.menus[0][0],normalized);
+  assert.equal(next.calls.at(-1).target,'Admin@server.example.test');
+  assert.equal(next.calls.at(-1).port,2200);
+  assert.equal(await next.connect('server.example.test:2200'),'connected');
+  assert.equal(await next.connect('admin@server.example.test'),'active');
+  assert.equal(next.menus.length,1);
+  assert.deepEqual(next.inputs,[]);
+  assert.deepEqual(JSON.parse(readFileSync(path,'utf8')), [normalized]);
+});
+
+test('filter by host, username and port, and require local choice between accounts', async t => {
+  const {hosts} = history(t);
+  for (const [target,port] of [['one@server',22],['two@server',22],['one@server',2222],['two@elsewhere',22]]) {
+    hosts.remember({target,port});
+  }
+  const f = fixture({hosts,choices:[1]});
+  assert.equal(await f.connect('SERVER:22'),'connected');
+  assert.deepEqual(f.menus[0],['two@server','one@server','Use another username','Cancel']);
+  assert.equal(f.calls.at(-1).target,'one@server');
+  const g = fixture({hosts});
+  assert.equal(await g.connect('one@server'),'cancelled');
+  assert.deepEqual(g.menus[0],['one@server','one@server:2222','Cancel']);
+  assert.equal(g.calls.length,0);
+  assert.equal(await g.run(),'cancelled');
+  assert.equal(g.menus[1][0],'one@server');
+  assert(g.menus[1].includes('two@elsewhere'));
+  assert.equal(g.inputs.length,0);
+  const h = fixture({hosts,choices:[0]});
+  assert.equal(await h.runner.perform('forget_host',h.ctx,undefined,'one@server:2222'),'forgotten');
+  assert.equal(h.calls.length,0);
+  assert.equal(hosts.list().length,3);
+  assert.equal(await h.runner.perform('forget_host',h.ctx,undefined,'one@server:2222'),'noMatch');
+});
+
+test('unknown host asks only for the missing username and never guesses or changes host', async t => {
+  const {hosts} = history(t);
+  const f = fixture({hosts,input:'newuser'});
+  assert.equal(await f.connect('example.test:2223'),'connected');
+  assert.match(f.inputs[0],/username for example.test:2223/);
+  assert.equal(f.calls.at(-1).target,'newuser@example.test');
+  assert.equal(f.calls.at(-1).port,2223);
+  const bad = fixture({hosts,input:'user@other'});
+  assert.equal(await bad.connect('missing.test'),'target');
+  assert.equal(bad.calls.length,0);
+  assert.equal(hosts.list().length,1);
+});
+
+test('unsafe or malformed history is never offered, overwritten or followed', async t => {
+  const {dir,path,hosts} = history(t);
+  writeFileSync(path,'["user@host"]',{mode:0o600});
+  chmodSync(path,0o644);
+  assert.throws(() => hosts.list());
+  chmodSync(path,0o600);
+  writeFileSync(path,'["u@host;command"]');
+  assert.throws(() => hosts.list());
+  rmSync(path);
+  const victim = join(dir,'other');
+  writeFileSync(victim,'["u@host"]',{mode:0o600});
+  symlinkSync(victim,path);
+  const f = fixture({hosts});
+  assert.equal(await f.run(),'hosts');
+  assert.equal(f.menus.length,0);
+  assert.throws(() => hosts.remember({target,port:22}));
+  assert.equal(readFileSync(victim,'utf8'),'["u@host"]');
 });
 
 test('automatic resume, explicit opt-in for remembering, no fallback after scope denial',async()=>{

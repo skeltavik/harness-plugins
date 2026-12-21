@@ -1,4 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { accountFor, address, matches, parseHint, type Account, type hostBook, type Hint } from './hosts.ts';
+export { validTarget } from './hosts.ts';
 
 // Only fixed messages and an active local OpenSSH profile path may reach the model.
 export const messages = Object.freeze({
@@ -20,7 +22,10 @@ export const messages = Object.freeze({
   sign: 'Local signing failed.', connected: 'SSH authenticated. Use the existing connection only for the selected destination.',
   disconnected: 'SSH connection closed.', active: 'A different SSH account is connected. Disconnect before switching destinations.',
   ssh: 'SSH authentication failed. Verify the trusted host key, network and authorized_keys.',
-  target: 'Use user@hostname or user@IPv4 and a valid port.',
+  target: 'Use a valid host or user@host and an optional port.',
+  hosts: 'Could not access private SSH history. Check proton-pass-hosts.json and its permissions.',
+  forgotten: 'Removed the selected saved SSH destination. No credentials or connections changed.',
+  noMatch: 'No matching saved SSH destination.',
   title: 'Use an alphanumeric title with optional spaces, dots, underscores or hyphens (63 characters maximum).',
   create: 'Key creation not confirmed. Check the vault before retrying.', created: 'Ed25519 key created in configured vault.',
   copied: 'Public SSH key copied locally.', clipboard: 'Could not copy the public key.',
@@ -29,7 +34,7 @@ export const messages = Object.freeze({
   listed: 'SSH key selection ready.',
 });
 
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'test', 'copy_public', 'create'] as const;
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create'] as const;
 export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string };
 export type Identity = { fp: string; label: string; kind: string };
@@ -37,26 +42,12 @@ export type Reply = { code: Status; keys?: Identity[]; profile?: string };
 export type Call = (request: Request, signal?: AbortSignal) => Promise<Reply>;
 const fpPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
-export function validTarget(s: unknown, port: number): s is string {
-  if (typeof s !== 'string' || /[^A-Za-z0-9_.@-]/.test(s) || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-  const [user, host, extra] = s.split('@');
-  return extra === undefined && /^[A-Za-z_][A-Za-z0-9_.-]{0,62}$/.test(user) && !!host && host.length <= 253 &&
-    host.split('.').every(part => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(part));
-}
-
 function stop(code: Status): never { throw new Error(code); }
-function parseDestination(value: string) {
-  if (typeof value !== 'string') stop('target');
-  const [target, rawPort, extra] = value.split(':');
-  const port = Number(rawPort ?? 22);
-  if (extra !== undefined || (rawPort !== undefined && !/^\d{1,5}$/.test(rawPort)) || !validTarget(target, port)) stop('target');
-  return {target, port};
-}
 const format = (k: Identity) => `${k.label} (${k.kind}) ${k.fp}`;
-export function workflow(call: Call, connected: () => boolean) {
+export function workflow(call: Call, connected: () => boolean, hosts?: ReturnType<typeof hostBook>) {
   let busy = false;
   let closed = false;
-  let selected: ReturnType<typeof parseDestination> | undefined;
+  let selected: Account | undefined;
   async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string): Promise<Status> {
     if (closed || !ctx.hasUI || ctx.mode !== 'tui') return 'tui';
     if (busy) return 'busy';
@@ -78,6 +69,33 @@ export function workflow(call: Call, connected: () => boolean) {
       if (!answer || !items.includes(answer)) stop('cancelled');
       return answer;
     }
+    function saved(hint?: Hint) {
+      try { return (hosts?.list() ?? []).filter(item => !hint || matches(item, hint)); }
+      catch { stop('hosts'); }
+    }
+    async function chooseAccount(hint?: Hint) {
+      const title = 'SSH destination for this Pi session (full account access until disconnect)';
+      const options = saved(hint).map(address);
+      if (hint?.user) {
+        const proposed = address(accountFor(hint));
+        if (!options.includes(proposed)) options.push(proposed);
+      }
+      if (options.length) {
+        const other = hint ? 'Use another username' : 'Enter a new destination';
+        if (!hint?.user) options.push(other);
+        const choice = await pick(title, [...options, 'Cancel']);
+        if (choice === 'Cancel') stop('cancelled');
+        if (choice !== other) return accountFor(parseHint(choice));
+      }
+      if (hint) {
+        const user = await ctx.ui.input(`SSH username for ${hint.host}:${hint.port ?? 22} (full account access until disconnect)`, 'username', {signal});
+        if (!user) stop('cancelled');
+        return accountFor({...hint, user});
+      }
+      const dest = await ctx.ui.input(title, 'user@host[:port]', {signal});
+      if (!dest) stop('cancelled');
+      return accountFor(parseHint(dest));
+    }
     async function ensure() {
       try { await run('status'); return; } catch (e) { if (!(e instanceof Error) || e.message !== 'session') throw e; }
       try { await run('resume'); } catch (e) {
@@ -89,7 +107,17 @@ export function workflow(call: Call, connected: () => boolean) {
     }
     try {
       check();
-      if (!modelActions.some(name => name === action) || (destination !== undefined && action !== 'ssh')) return 'denied';
+      if (!modelActions.some(name => name === action) ||
+          (destination !== undefined && action !== 'ssh' && action !== 'forget_host')) return 'denied';
+      const hint = destination === undefined ? undefined : parseHint(destination);
+      if (action === 'forget_host') {
+        const items = saved(hint);
+        if (!items.length || !hosts) return 'noMatch';
+        const choice = await pick('Remove a saved SSH destination', [...items.map(address), 'Cancel']);
+        if (choice === 'Cancel') return 'cancelled';
+        try { hosts.forget(accountFor(parseHint(choice))); } catch { return 'hosts'; }
+        return 'forgotten';
+      }
       if (action === 'disconnect' || action === 'logout') {
         selected = undefined;
         return (await run(action)).code;
@@ -102,21 +130,10 @@ export function workflow(call: Call, connected: () => boolean) {
         if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title)) return 'title';
         return (await run('create', {title})).code;
       }
-      let account: ReturnType<typeof parseDestination> | undefined;
+      let account: Account | undefined;
       if (action === 'ssh') {
-        if (destination !== undefined) account = parseDestination(destination);
-        if (connected()) {
-          return !account || (selected?.target === account.target && selected.port === account.port) ? 'connected' : 'active';
-        }
-        // Select the account once per connection, never per command.
-        const title = 'SSH destination for this Pi session (full account access until disconnect)';
-        if (destination !== undefined) {
-          if (await pick(title, [destination, 'Cancel']) === 'Cancel') return 'cancelled';
-        } else {
-          const dest = await ctx.ui.input(title, 'user@host[:port]', {signal});
-          if (!dest) return 'cancelled';
-          account = parseDestination(dest);
-        }
+        if (connected()) return !hint || (selected && matches(selected, hint)) ? 'connected' : 'active';
+        account = await chooseAccount(hint);
       }
       await ensure();
       const {keys} = await run('list', account);
@@ -129,7 +146,11 @@ export function workflow(call: Call, connected: () => boolean) {
       }
       if (!key) return 'key';
       const result = await run(action === 'copy_public' ? 'copy' : action, {...account, fp:key.fp});
-      if (result.code === 'connected') selected = account;
+      if (result.code === 'connected' && account) {
+        selected = account;
+        try { hosts?.remember(account); }
+        catch { ctx.ui.notify('SSH connected, but the destination could not be saved.', 'warning'); }
+      }
       return result.code;
     } catch (e) {
       return e instanceof Error && Object.hasOwn(messages, e.message) ? e.message as Status : 'failed';

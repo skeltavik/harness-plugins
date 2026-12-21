@@ -30,13 +30,20 @@ The plugin only authenticates SSH connections and manages keys. It has no remote
 
 Ask Pi directly in the local TUI. There are no slash commands.
 
-- **“Check disk usage on user@server.example.test:22.”** Pi initiates SSH authentication and offers the supplied destination for local selection. For private entry, just ask to connect over SSH without naming a host. Choose an identity if several match. This opens a foreground OpenSSH master with `-N -T`, not a shell. The temporary Proton agent stops as soon as authentication finishes.
+- **“Check disk usage on user@server.example.test:22.”** Pi combines the username, host and port from the conversation and offers the account locally. If only a host is known, Pi shows matching saved accounts or asks for just the missing username. Omit the destination to choose locally. Choose an identity if several match. This opens a foreground OpenSSH master with `-N -T`, not a shell. The temporary Proton agent stops as soon as authentication finishes.
 - **“Am I connected?”** Check the connection or vault session without logging in. Repeated requests for the same destination reuse the connection. Pi will not silently switch accounts.
 - **“Disconnect SSH.”** Close the SSH master without logging out of Proton Pass. Closing or reloading Pi also tears down the connection.
+- **“Forget the saved SSH host server.example.test.”** Select one matching account to remove. This does not disconnect it or remove a key.
 - **“Sign out of Proton Pass.”** Also end the local vault session and attempt to delete the remembered reader token. This does not revoke the agent at Proton.
 - Ask Pi to sign in, test signing, copy a public key or create a key. Tokens and new key labels are entered locally, not in chat.
 
-The `proton_pass` tool accepts an `action` and, for `ssh` only, an optional `destination` supplied by the user. It never accepts a password, token or remote command. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
+The `proton_pass` tool accepts an `action` and, for `ssh` and `forget_host`, an optional `destination` (`user@host[:port]` or `host[:port]`). It never accepts a password, token or remote command. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
+
+### Remembered destinations
+
+Only successful connections are remembered, most recent first, in `proton-pass-hosts.json` in the Pi agent directory (owner-only, mode 0600). The file contains up to 128 account addresses, including nonstandard ports. Host names are case-insensitive; usernames and ports distinguish accounts. The list persists across restarts and sign-outs. It is not a trust store: connecting still requires local account selection and all normal SSH checks.
+
+The agent uses its existing conversation context, not a second model or a scan of session logs. A destination supplied in tool arguments can appear in the session. The saved list stays local and is not injected into prompts. No keys, tokens, passwords or server output are saved in this file.
 
 ### Using the connection
 
