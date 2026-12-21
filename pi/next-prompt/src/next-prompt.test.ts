@@ -329,7 +329,13 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 	type Factory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 	const events = new Map<string, (event: unknown, ctx: unknown) => void>();
 	const commands = new Map<string, { handler(args: string, ctx: unknown): Promise<void> }>();
-	const calls: { model: TestModel; options: TestOptions }[] = [];
+	const calls: { model: TestModel; options: TestOptions; excerpt: string }[] = [];
+	const decisions: { model: unknown; state: unknown; signal: AbortSignal }[] = [];
+	const classifier = { provider: "judge", id: "decision" };
+	const decision = {
+		available: [classifier],
+		result: async (): Promise<unknown> => ({ stopReason: "stop", answers: { useful: { type: "bool", probability: 0.5 } } }),
+	};
 	let currentBranch: Parameters<typeof conversationExcerpt>[0] = branch;
 	let prediction = "Draai de tests";
 	const notices: string[] = [];
@@ -340,8 +346,13 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 		sessionManager: indexedPath(() => currentBranch),
 		modelRegistry: {
 			getAvailable: () => available,
-			streamSimple: (model: TestModel, _context: unknown, options: TestOptions) => {
-				calls.push({ model, options });
+			getAvailableOfType: async (type: string, provider: string) => type === "classifier" && provider === classifier.provider ? decision.available : [],
+			classify: (model: unknown, context: { state: unknown }, options: { signal: AbortSignal }) => {
+				decisions.push({ model, state: context.state, signal: options.signal });
+				return decision.result();
+			},
+			streamSimple: (model: TestModel, context: { messages: { content: string }[] }, options: TestOptions) => {
+				calls.push({ model, options, excerpt: context.messages[0].content });
 				return { result: async () => ({ stopReason, content: [
 					{ type: "thinking", text: "Not a suggestion" },
 					{ type: "text", text: prediction },
@@ -361,7 +372,8 @@ function predictionFixture(active: TestModel, available: TestModel[], settings: 
 	writeFileSync(join(agentDir, "settings.json"), JSON.stringify(hostSettings));
 	nextPrompt(api, agentDir);
 	return {
-		calls, notices, agentDir,
+		calls, notices, agentDir, decisions, decision,
+		type: (text: string) => editor.handleInput(text),
 		command: (args: string) => commands.get("next-prompt")!.handler(args, ctx),
 		run: async (reply?: string, output?: string) => {
 			if (reply !== undefined) currentBranch = dutchConversation(reply);
@@ -454,7 +466,7 @@ describe("reasoning-aware prediction requests", () => {
 		expect(fixture.renderVisibleText()).not.toContain("Not a suggestion");
 	});
 
-	test.each(["openai-responses", "openai-completions"])("explicitly disables reasoning for %s", async (api) => {
+	test.each(["openai-responses", "openai-codex-responses", "openai-completions"])("explicitly disables reasoning for %s", async (api) => {
 		const model = { ...smallModel, api };
 		const fixture = predictionFixture(model, [model]);
 		await fixture.run();
@@ -464,7 +476,7 @@ describe("reasoning-aware prediction requests", () => {
 		expect(options.reasoning).toBeUndefined();
 		expect(options.disableContinuation).toBe(true);
 		const payload = { model: "test", temperature: 0 };
-		expect(options.onPayload!(payload)).toEqual(api === "openai-responses"
+		expect(options.onPayload!(payload)).toEqual(api !== "openai-completions"
 			? { ...payload, reasoning: { effort: "none" } }
 			: { ...payload, reasoning_effort: "none" });
 		expect(options.onPayload!(null)).toBeNull();
@@ -476,6 +488,71 @@ describe("reasoning-aware prediction requests", () => {
 		await fixture.run();
 		expect(fixture.calls).toHaveLength(1);
 		expect(fixture.renderVisibleText()).not.toContain("Draai de tests");
+	});
+});
+
+describe("decision before generation", () => {
+	const route = { afterEachReply: true, model: "hosted/small", decisionModel: "judge/decision" };
+	const models = [sessionModel, { ...smallModel, provider: "wrong" }, smallModel];
+
+	test("overlaps the decision with the typing delay and reuses only the redacted snapshot", async () => {
+		const fixture = predictionFixture(sessionModel, models);
+		await fixture.command("model hosted/small decision judge/decision");
+		expect(JSON.parse(readFileSync(join(fixture.agentDir, "next-prompt.json"), "utf8"))).toEqual(route);
+		const pending = fixture.run();
+		await Bun.sleep(10);
+		expect(fixture.decisions).toHaveLength(1);
+		expect(fixture.decisions[0].state).toEqual({ messages: JSON.parse(conversationExcerpt(branch)!) });
+		expect(fixture.calls).toHaveLength(0);
+		await pending;
+		expect(fixture.calls.map(c => c.model)).toEqual([smallModel]);
+		expect(fixture.calls[0].excerpt).toBe(conversationExcerpt(branch)!);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("decision: judge/decision");
+		await fixture.command("model session");
+		await fixture.run();
+		expect(fixture.decisions).toHaveLength(1);
+		expect(fixture.calls.at(-1)?.model).toBe(sessionModel);
+	});
+
+	test.each([
+		{ stopReason: "stop", answers: { useful: { type: "bool", probability: 0.49 } } },
+		{ stopReason: "error", answers: { useful: { type: "bool", probability: 1 } } },
+		{ stopReason: "stop", answers: { useful: { type: "bool", probability: 2 } } },
+		{ stopReason: "stop", answers: {} },
+	])("does not generate on a negative, failed or malformed decision %j", async result => {
+		const fixture = predictionFixture(sessionModel, models, route);
+		fixture.decision.result = async () => result;
+		await fixture.run();
+		expect(fixture.decisions).toHaveLength(1);
+		expect(fixture.calls).toHaveLength(0);
+	});
+
+	test("never reroutes or bypasses unavailable targets", async () => {
+		const absent = predictionFixture(sessionModel, [sessionModel], route);
+		const wrong = predictionFixture(sessionModel, models, route);
+		wrong.decision.available = [{ provider: "judge", id: "wrong" }];
+		const invalid = predictionFixture(sessionModel, models, { ...route, decisionModel: "incomplete" });
+		await Promise.all([absent, wrong, invalid].map(f => f.run()));
+		for (const fixture of [absent, wrong, invalid]) {
+			expect(fixture.decisions).toHaveLength(0);
+			expect(fixture.calls).toHaveLength(0);
+		}
+	});
+
+	test("typing aborts a pending decision; a late yes cannot start generation", async () => {
+		const fixture = predictionFixture(sessionModel, models, route);
+		const pending = Promise.withResolvers<unknown>();
+		fixture.decision.result = () => pending.promise;
+		await fixture.run();
+		expect(fixture.calls).toHaveLength(0);
+		fixture.type("x");
+		expect(fixture.decisions[0].signal.aborted).toBe(true);
+		pending.resolve({ stopReason: "stop", answers: { useful: { type: "bool", probability: 1 } } });
+		await Bun.sleep(10);
+		expect(fixture.calls).toHaveLength(0);
+		await fixture.command("status");
+		expect(fixture.notices.at(-1)).toContain("last: cancelled");
 	});
 });
 
