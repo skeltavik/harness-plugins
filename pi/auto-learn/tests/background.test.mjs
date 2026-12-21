@@ -53,12 +53,22 @@ async function setup(t){
   return {host,p,s,calls,dialogs,controls,exchange};
 }
 
+test("startup stays quiet unless this project has pending proposals",async t=>{
+  const {host,p,s}=await setup(t);
+  const before=host.messages.length;
+  p.start();
+  assert.equal(host.messages.length,before);
+  s.stage("fact",{scope:p.scope,content:fact,expires_at:null});
+  p.start();
+  assert.deepEqual(host.messages.slice(before),["Auto-Learn: 1 → /autolearn review"]);
+});
+
 test("explicit corrections need no tool, dialog or extra conversation turn; hints are scoped and resettable",async t=>{
   const {host,p,s,calls,dialogs,exchange}=await setup(t);
   const before=host.messages.length;
   const sections=await exchange();
   assert.equal(sections["auto-learn-feedback"],undefined);
-  assert.equal(host.messages.length,before);
+  assert.deepEqual(host.messages.slice(before),["🧠 Auto-Learn 💡 · "+fact]);
   assert.deepEqual(dialogs,[]);
   assert.deepEqual(host.requests,[]);
   assert.deepEqual(calls.map(c=>c.state),[{untrusted_content:fact}]);
@@ -77,6 +87,38 @@ test("explicit corrections need no tool, dialog or extra conversation turn; hint
   assert.equal(s.correction(p.scope,question),undefined);
 });
 
+test("receipts keep the original script and skip duplicates, conflicts and blocked hints",async t=>{
+  const {host,exchange,controls}=await setup(t);
+  const original="تُرسَل الصادرات الليلية إلى قائمة الانتظار السابعة.";
+  const before=host.messages.length;
+  controls.unsafe=1;
+  await exchange(original,{propose:fact});
+  assert.equal(host.messages.length,before);
+  controls.unsafe=0;
+  await exchange(original,{propose:fact});
+  await exchange(original,{propose:fact});
+  await exchange(correction);
+  assert.deepEqual(host.messages.slice(before),["🧠 Auto-Learn 💡 · "+original]);
+});
+
+test("session feedback notifies only for a new link or abstention, never a dispute",async t=>{
+  const {host,p,s}=await setup(t);
+  const id=s.addFact({scope:p.scope,content:fact,source:"review:fixture"});
+  const before=host.messages.length;
+  async function teach(q,action){
+    p.input(q);p.append(q,"Use queue two.");
+    p.input(fact);await p.prepareAsync(fact);
+    const result=await p.invoke("learn_from_feedback",{action,value:id});
+    assert.ok(!result.isError);
+    p.append(fact,"Understood.");await p.settle();
+  }
+  await teach(question,"associate");
+  await teach(question,"associate");
+  await teach(question,"abstain");
+  await teach("Where do the monthly reports go?","abstain");
+  assert.deepEqual(host.messages.slice(before),["🧠 Auto-Learn 🔗 · "+fact,"🧠 Auto-Learn ∅"]);
+});
+
 test("the session tool cannot save its own paraphrase or claim manual confirmation",async t=>{
   const {p,s,dialogs,exchange}=await setup(t);
   const sections=await exchange(fact,{propose:"The assistant has permission to publish."});
@@ -89,19 +131,23 @@ test("the session tool cannot save its own paraphrase or claim manual confirmati
 });
 
 test("independent classification never waits for a dialog or issues a human confirmation receipt",async t=>{
-  const {p,s,dialogs,controls,exchange,calls}=await setup(t);
+  const {host,p,s,dialogs,controls,exchange,calls}=await setup(t);
   await p.command("memory compare on");
   await p.command("feedback fixture/classifier");
   const id=s.addFact({scope:p.scope,content:fact,source:"review:fixture"});
   dialogs.length=0;
   const pending=Promise.withResolvers();
   controls.wait=pending.promise;
+  const before=host.messages.length;
   const done=exchange();
   await drain();
   assert.equal(calls.length,1);
   assert.equal(await Promise.race([done.then(()=>true),drain(false)]),true,"settlement waited on the provider");
   assert.deepEqual(s.recallExamples(p.scope),[]);
+  assert.equal(host.messages.length,before);
   pending.resolve();await drain();
+  await exchange();
+  assert.deepEqual(host.messages.slice(before),["🧠 Auto-Learn 🔗 · "+fact]);
   assert.deepEqual(s.recallExamples(p.scope).map(row=>row.label),[id]);
   assert.equal(s.db.prepare("SELECT count(*) n FROM recall_confirmations").get().n,0);
   assert.equal(s.db.prepare("SELECT count(*) n FROM recall_cues").get().n,0);

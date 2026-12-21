@@ -25,6 +25,16 @@ type Classify = (text:string)=>Promise<{secret:number;unsafe:number}|null>;
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 type SkillIndex = readonly Pick<Skill,"name"|"filePath">[];
 const safe = (ctx:ExtensionContext,msg:string,level:"info"|"warning"|"error"="info") => ctx.ui.notify(msg,level);
+// A UI receipt, not a chat message. Never echo the question or unscreened input.
+function learned(ctx:ExtensionContext,kind:"💡"|"🔗"|"∅",content=""){
+  if(!ctx.hasUI)return;
+  try{
+    const clean=content.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu," ").replace(/\s+/gu," ").trim();
+    const chars=Array.from(clean);
+    const preview=chars.length>100?chars.slice(0,99).join("")+"…":clean;
+    safe(ctx,"🧠 Auto-Learn "+kind+(preview?" · "+preview:""));
+  }catch{/* A UI error must not turn a committed write into a failed tool call. */}
+}
 const modelSpec=(m:{provider:string;id:string})=>m.provider+"/"+m.id;
 const parse=(s:string):Proposal=>{const x:unknown=JSON.parse(s);if(!x||typeof x!=="object"||!("action" in x)||typeof x.action!=="string")throw Error("Invalid proposal");return x as Proposal;};
 const scopeFor=(cwd:string)=>"repo:"+hash(resolve(cwd));
@@ -269,7 +279,12 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
     inputTurn=activeTurn=undefined;
     turnSkills=undefined;
     if(disabled())return;
-    try{const s=store();sessionId=hash(String(ctx.sessionManager.getSessionId())+":"+ctx.cwd)??"";if(mode(ctx)!=="off")safe(ctx,"Auto-Learn: "+s.proposals(scopeFor(ctx.cwd)).length+" pending proposals.");}
+    try{
+      const s=store();
+      sessionId=hash(String(ctx.sessionManager.getSessionId())+":"+ctx.cwd)??"";
+      const pending=mode(ctx)==="off"?0:s.proposals(scopeFor(ctx.cwd)).length;
+      if(pending)safe(ctx,"Auto-Learn: "+pending+" → /autolearn review");
+    }
     catch{initError=true;safe(ctx,"Auto-Learn unavailable; existing knowledge left unchanged.","warning");}
   });
   pi.on("session_shutdown",()=>{cancelLearning();controller?.abort();turnSkills=undefined;inputTurn=activeTurn=undefined;});
@@ -377,6 +392,12 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
     }
     return result;
   }
+  function linkFeedback(ctx:ExtensionContext,turn:Turn,candidate:Candidate,grant?:string,explicit=false){
+    if(!turn.question)return false;
+    const link=store().linkSuggestion(turn.scope,turn.question,turn.text,candidate,turn.questionIntent,{explicit},grant);
+    if(!turn.review&&link&&link.inserted)learned(ctx,"🔗",candidate.content);
+    return !!link;
+  }
   async function remember(ctx:ExtensionContext,turn:Turn,current:()=>boolean,signal:AbortSignal){
     const question=turn.question,scope=turn.scope;
     // Never persist model-authored paraphrases or the assistant's answer.
@@ -386,7 +407,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
       /[?？؟]/u.test(content)||store().factIssue(scope,content,true))return;
     if((await check(ctx,content,signal,true)).status!=="clean"||!current()||signal.aborted||
       classifier!==modelSelection(ctx,"classifier"))return;
-    store().rememberCorrection(scope,question,content);
+    if(store().rememberCorrection(scope,question,content))learned(ctx,"💡",content);
   }
   async function acquire(ctx:ExtensionContext,turn:Turn,signal?:AbortSignal){
     const {scope,feedback:grant,exchange}=turn;
@@ -428,9 +449,10 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
     const comparison=optedIn("compare",ctx,turn)?turn.questionGrant:undefined;
     if(candidate){
       if(turn.review)s.confirmLink(scope,question,turn.text,candidate,turn.questionIntent,"feedback",comparison);
-      else s.linkSuggestion(scope,question,turn.text,candidate,turn.questionIntent,{explicit:true},comparison);
+      else linkFeedback(ctx,turn,candidate,comparison,true);
     }else if(label==="irrelevant"){
-      s.teachRecall(scope,"none",question,turn.questionIntent,comparison);
+      const fit=s.teachRecall(scope,"none",question,turn.questionIntent,comparison);
+      if(!turn.review&&fit?.inserted)learned(ctx,"∅");
     }else if(label==="correction"){
       if(signal)return remember(ctx,turn,current,signal);
       if(turn.text.length>600||turn.text.split("\n").length>3||(await check(ctx,turn.text)).status!=="clean"||!current()){
@@ -464,7 +486,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
     if(signal&&!candidate&&(marked||turn.proposed))return remember(ctx,turn,current,signal);
     if(signal&&!automatic){
       if(candidate&&marked===candidate.content&&standingLookup(marked,false)&&standingLookup(question,true))
-        s.linkSuggestion(scope,question,text,candidate,turn.questionIntent,{},grant);
+        linkFeedback(ctx,turn,candidate,grant);
       return;
     }
     if(!candidate||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(question+text+candidate.content))return;
@@ -473,7 +495,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
         "Auto-Learn: link this question to a reviewed fact?\nQuestion: "+question+"\nFact: "+candidate.content+"\nFollow-up: "+text+"\nLink only a standing answer for this exact question. Linking saves keyed word cues for local search. With adaptive comparison, one confirmation can suffice.",
         ["Skip","Link fact"],{timeout:30000})==="Link fact";
     if(!approved||!current()||(grant&&!optedIn("compare",ctx,turn)))return;
-    const linked=automatic?s.linkSuggestion(scope,question,text,candidate,turn.questionIntent,{},grant):
+    const linked=automatic?linkFeedback(ctx,turn,candidate,grant):
       s.confirmLink(scope,question,text,candidate,turn.questionIntent,"suggestion",grant);
     if(signal)return;
     if(linked){
@@ -642,15 +664,21 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
               if(!candidate||candidate.id!==value)throw Error("Select the uniquely matched reviewed fact.");
               turn.used=true;
               if(!await agrees(ctx,turn,candidate.content)||!current()||!optedIn("judge",ctx,turn)||
-                !s.linkSuggestion(scope,turn.question,turn.text,candidate,turn.questionIntent,explicit,grant())){
+                !linkFeedback(ctx,turn,candidate,grant(),true)){
                 throw Error("No verified feedback link. Leave memory unchanged.");
               }
               result="Judged feedback processed. Conflicting labels are disputed, not overwritten.";break;
             }
             // Without the opt-in judge, preserve the original session-model behavior.
-          case "abstain":
-            s.teachRecall(scope,params.action==="abstain"?"none":value,turn.question,turn.questionIntent,grant());
+          case "abstain":{
+            const label=params.action==="abstain"?"none":value;
+            const fit=s.teachRecall(scope,label,turn.question,turn.questionIntent,grant());
+            if(!turn.review&&fit?.inserted){
+              if(label==="none")learned(ctx,"∅");
+              else learned(ctx,"🔗",s.activeFact(scope,label)?.content);
+            }
             turn.used=true;result="Feedback processed for the original question.";break;
+          }
           case "propose":{
             if(!value||value.length>600||value.split("\n").length>3)throw Error("Invalid fact");
             turn.used=true;

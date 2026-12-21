@@ -21,6 +21,8 @@ In enabled projects, **feedback runs without a confirmation dialog by default**.
 - For new answers, the project safety classifier must accept the user's own short statement as safe and self-contained. No classifier, no new hint. The last 64 hints per project are stored locally as plaintext answers with keyed question hashes. Only the same question can recall a hint, as **unverified data**, when reviewed memory has no result. Conflicting hints are withdrawn. Use `/autolearn memory reset` to clear hints and recall examples.
 - Post-turn screening does not hold up Pi. A new input, model change, compaction, or shutdown can discard unfinished work. Skill changes and promotion to reviewed facts still require review. No new model provider is selected automatically.
 
+After a new background memory is saved, Pi shows a brief notification: **💡** unverified hint, **🔗** new link to a reviewed fact, or **∅** learned not to match. Previews use the original answer or fact, never the question. Repeats, conflicts and skipped corrections stay quiet. Startup shows the review count only when proposals are pending.
+
 Use `/autolearn feedback review` only if you prefer the previous per-correction review flow. `/autolearn feedback background` restores this default. `/autolearn off` disables the project.
 
 ## Safety and commands

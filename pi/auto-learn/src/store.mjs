@@ -318,7 +318,7 @@ export class Store {
   /** @param {string | string[]} [intent] */
   confirmLink(scope,question,text,candidate,intent="",method="",grant=""){
     if(method!=="feedback"&&method!=="suggestion")return false;
-    return this.#saveLink(scope,question,text,candidate,intent,
+    return !!this.#saveLink(scope,question,text,candidate,intent,
       {explicit:method==="feedback",reviewed:true,reviewGrant:grant},grant,method);
   }
   #saveLink(scope,question,text,candidate,intent,options,grant,method){
@@ -326,7 +326,7 @@ export class Store {
       if(method&&grant&&grant!==this.comparison(scope).id)return false;
       const fresh=this.suggestFeedback(scope,question,text,options);
       if(!fresh||fresh.id!==candidate.id||fresh.content!==candidate.content)return false;
-      this.fitFeedback(scope,fresh.id,question,true,intent,grant);
+      const fit=this.fitFeedback(scope,fresh.id,question,true,intent,grant);
       if(options.reviewed){
         const key=this.get("recall-key",null);
         const encoded=JSON.stringify(signature(question,key,scope));
@@ -347,7 +347,7 @@ export class Store {
         if(cues)this.db.prepare("INSERT OR IGNORE INTO recall_cues VALUES(?,?,?)")
           .run(scope,encoded,JSON.stringify(cues));
       }
-      return true;
+      return {inserted:fit?.inserted===true};
     });
   }
   /** @param {string | string[]} [intent] */
@@ -390,7 +390,8 @@ export class Store {
     this.db.prepare("DELETE FROM recall_examples WHERE rowid IN (SELECT rowid FROM recall_examples WHERE scope=? ORDER BY rowid DESC LIMIT -1 OFFSET 256)").run(scope);
     const calibration=calibrate(this.recallExamples(scope));
     this.set("recall-order-model:"+scope,calibration);
-    return calibration;
+    // Disputing an existing label recalibrates recall but adds no new link.
+    return {...calibration,inserted:!old};
   }
   recallExamples(scope){
     return this.db.prepare("SELECT signature,label FROM recall_examples WHERE scope=? AND json_type(signature,'$.order')='array'").all(scope)
@@ -410,7 +411,7 @@ export class Store {
   }
   rememberCorrection(scope,question,content){
     if(!standingLookup(question,true)||!standingLookup(content,false)||/[?？؟]/u.test(content))return;
-    this.tx(()=>{
+    return this.tx(()=>{
       if(this.factIssue(scope,content,true))return;
       const name="corrections:"+scope;
       const {key,rows}=this.get(name,null)??{key:randomBytes(32).toString("hex"),rows:[]};
@@ -421,6 +422,7 @@ export class Store {
         if(prior.content!==content)prior.content=null;
       }else rows.push({id,content});
       this.set(name,{key,rows:rows.slice(-64)});
+      return !prior;
     });
   }
   clearRecall(scope){this.tx(()=>{
