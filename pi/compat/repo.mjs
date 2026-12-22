@@ -1,19 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { repoRoot, verifyInventory } from "./repo-inventory.mjs";
+import { repoRoot, verifyInventory, verifyRoamInventory } from "./repo-inventory.mjs";
 
 const scripts = ["typecheck", "test"];
 
 function main([verb, filter, ...extra]) {
 	if (extra.length || !["list", "verify", "check"].includes(verb) || (verb === "verify" && filter)) {
-		throw new Error("Usage: node pi/compat/repo.mjs list|check [pi|<package path>], or verify");
+		throw new Error("Usage: node pi/compat/repo.mjs list|check [pi|roam|<package path>], or verify");
 	}
-	const inventory = verifyInventory();
+	const inventory = [...verifyInventory(), ...verifyRoamInventory()];
 	if (verb === "verify") {
 		console.log(`Verified ${inventory.length} plugin packages.`);
 		return 0;
 	}
-	const selected = inventory.filter(path => !filter || filter === "pi" || path === filter);
+	const selected = inventory.filter(path => !filter || (filter === "pi" && path.startsWith("pi/")) || path === filter);
 	if (!selected.length) throw new Error(`Unknown plugin or harness: ${filter}`);
 	for (const path of selected) {
 		if (verb === "list") {

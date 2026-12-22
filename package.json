@@ -2,6 +2,7 @@
   "name": "harness-plugins",
   "private": true,
   "type": "module",
+  "chord": { "plugins": ["roam/dynamic-context"] },
   "keywords": [
     "pi-package"
   ],

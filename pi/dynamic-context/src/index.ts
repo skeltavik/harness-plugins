@@ -1,17 +1,10 @@
 import type { ExtensionAPI, Skill } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { loadSkill, skillIndex } from "./core.ts";
 
 // Defer only feedback and memory tools. Keep web_search direct to avoid a lookup round trip.
 const optional = new Set(["learn_from_feedback", "manage_skill", "recall_facts"]);
 const loader = "load_skill";
-
-function indexEntry(skill: Skill) {
-  const description = skill.description.replace(/\s+/g, " ").trim();
-  // Keep routing restrictions, especially on design, delegation and CLI choice.
-  const preserve = /\b(never|only|unless|skip|instead|explicitly|without|avoid|do not)\b/i.test(description);
-  const hint = preserve ? description : description.split(/(?<=[.!?])\s/)[0];
-  return `${skill.name}: ${hint}`;
-}
 
 export default function dynamicContext(pi: ExtensionAPI) {
   if (process.env.PI_FULL_CONTEXT === "1") return;
@@ -32,14 +25,11 @@ export default function dynamicContext(pi: ExtensionAPI) {
         .map(t => t.name) };
     },
     async execute(_id, { name }, signal, _update, ctx) {
-      const skill = catalog.get(name);
-      if (!skill) throw new Error("Unknown skill. Use an exact name from the current skill index.");
-      const { result, isError } = await ctx.executeTool("read", { path: skill.filePath }, { signal });
-      if (isError) throw new Error(result.content.map(c => c.type === "text" ? c.text : "").join("\n"));
-      return {
-        content: [{ type: "text" as const, text: `Skill: ${skill.filePath}\nResolve relative paths from ${skill.baseDir}.` }, ...result.content],
-        details: { name, path: skill.filePath },
-      };
+      return loadSkill(catalog, name, async path => {
+        const { result, isError } = await ctx.executeTool("read", { path }, { signal });
+        if (isError) throw new Error(result.content.map(c => c.type === "text" ? c.text : "").join("\n"));
+        return result.content;
+      });
     },
   });
 
@@ -57,9 +47,6 @@ export default function dynamicContext(pi: ExtensionAPI) {
     }
     if (!catalog.size) return;
     // Replace only the model-facing index. Pi keeps its original skills and /skill: commands.
-    o.sections.skills = [
-      "Before working on a matching task, use load_skill with its exact name and follow the instructions. Use absolute paths in tools.",
-      ...Array.from(catalog.values(), indexEntry),
-    ].join("\n");
+    o.sections.skills = skillIndex(catalog.values());
   });
 }

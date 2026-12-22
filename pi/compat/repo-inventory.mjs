@@ -80,3 +80,25 @@ export function verifyInventory() {
 	verifyPiCatalog(readManifest(repoRoot), piEntries);
 	return entries;
 }
+
+// Roam builds facets from the repository root, not Pi's catalog. One SDK and test suite
+// covers the whole Roam package. Keep it out of the Pi-only host upgrade matrix.
+export function verifyRoamInventory() {
+	const directory = resolve(repoRoot, "roam");
+	const manifest = readManifest(directory);
+	const sdk = "@earendil-works/pi-roam";
+	if (!manifest.peerDependencies?.[sdk] || !manifest.devDependencies?.[sdk] ||
+		manifest.dependencies?.[sdk] || !manifest.scripts?.test || !manifest.scripts?.typecheck ||
+		!packageFile(directory, "bun.lock")) {
+		throw new Error("roam needs the host SDK as a peer, a test SDK, test/typecheck scripts and a Bun lockfile");
+	}
+	const plugins = readManifest(repoRoot).chord?.plugins;
+	const found = readdirSync(directory, { withFileTypes: true })
+		.filter(entry => entry.isDirectory() && packageFile(directory, `${entry.name}/plugin.json`))
+		.map(entry => `roam/${entry.name}`);
+	if (!Array.isArray(plugins) || !found.length || plugins.length !== found.length ||
+		!found.every(path => plugins.includes(path) && packageFile(repoRoot, `${path}/plugin.ts`))) {
+		throw new Error("Roam inventory mismatch: check chord.plugins and plugin manifests");
+	}
+	return ["roam"];
+}

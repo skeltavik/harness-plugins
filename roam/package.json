@@ -1,0 +1,17 @@
+{
+  "name": "harness-roam",
+  "version": "0.1.0",
+  "private": true,
+  "exports": { "./dynamic-context/contract": "./dynamic-context/contract.ts" },
+  "type": "module",
+  "peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" },
+  "devDependencies": {
+    "@earendil-works/pi-roam": "1.11.0",
+    "@types/node": "26.0.0",
+    "typescript": "7.1.2"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=45000 test/*.test.ts"
+  }
+}

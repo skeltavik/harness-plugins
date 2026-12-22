@@ -20,6 +20,10 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |
 | Give Pi a `web_search` tool backed by Codex | [Codex Web Search](pi/codex-web-search/) |
 
+## Pi Roam
+
+[Dynamic Context](roam/dynamic-context/) is available as a native Roam plugin. From the repository root, run `pi-roam plugin install "$PWD"` and apply the change on the Plugins page. Point Roam at the whole checkout, not the `pi/` or `roam/` subfolder. Only the plugins listed in `chord.plugins` load in Roam. The Pi TUI catalog below is separate.
+
 ## Pi
 
 **Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, Secure Input (Linux), [Proton Pass](pi/proton-pass/) and [Pi SSH](pi/pi-ssh/) (Linux and macOS, requires local setup). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.

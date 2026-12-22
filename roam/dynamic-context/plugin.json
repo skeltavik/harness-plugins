@@ -1,0 +1,8 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "skeltavik.context",
+  "version": "0.1.0",
+  "title": "Dynamic Context",
+  "description": "Offer a compact skill index and load instructions on demand through read.",
+  "requires": ["pi.harness"]
+}

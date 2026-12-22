@@ -22,12 +22,13 @@ test("lists the same Pi package paths as the CI entry point", () => {
 	assert(pi.includes("pi/codex-compact"));
 });
 
-test("lists only Pi packages with typecheck and test coverage", () => {
-	assert.equal(run("list"), run("list", "pi"));
-	for (const line of run("list").trim().split("\n")) {
+test("checks both hosts but keeps Roam out of the Pi-only matrix", () => {
+	assert.equal(run("list"), run("list", "pi") + run("list", "roam"));
+	assert.equal(run("list", "roam").trim(), "roam\ttypecheck, test");
+	for (const line of run("list", "pi").trim().split("\n")) {
 		assert.match(line, /^pi\/[^/\t]+\ttypecheck, test$/);
 	}
-	assert.match(run("verify"), /Verified 11 plugin packages/);
+	assert.match(run("verify"), /Verified 12 plugin packages/);
 });
 
 test("supports selecting one Pi package", () => {
