@@ -29,6 +29,6 @@
     "node": ">=24"
   },
   "dependencies": {
-    "typebox": "1.4.10"
+    "typebox": "1.4.11"
   }
 }
