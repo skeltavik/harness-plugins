@@ -1,10 +1,12 @@
 # Auto-Learn
 
-A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional, local by default, and require separate consent for remote HTTPS.
+A local-first learning extension for Pi. The knowledge core does not import any host SDK; the Pi adapter is in `src/extension.ts` and loads through `src/index.ts`. No OMP installation or hard-coded OMP directory is required. No network sync. Embeddings are optional, local by default, and require separate consent for remote HTTPS.
 
 ## Install / opt in
 
 Node 24+ and Git are required. Disable any existing v2 extension before enabling this package. Install the package with `pi install ./pi/auto-learn`, or enable it through the root catalog. Each project starts off. Use `/autolearn on` once to enable background feedback and proposal mode in the current project. Mode changes, including `off`, affect only this directory. Older profile-wide modes carry over only for projects with an explicit positive observation setting. Use `--no-autolearn` to disable a whole session. In each project, choose a writer with `/autolearn model provider/model` (fixed) or `/autolearn model session` (follow Pi's active chat model). Select a separate Pi classifier with `/autolearn classifier provider/model`. Existing profile-wide provider selections require a fresh opt-in from each project. No provider is selected automatically.
+
+After updating, reload Pi's extensions to pick up the new code. Keep custom wrappers pointed at `src/index.ts`, not `src/extension.ts`: the entry point reloads the adapter and its JavaScript dependencies together. A reload closes the previous SQLite connection and reopens the existing store without resetting project settings or knowledge.
 
 ### Automatic project notes (opt-in)
 
