@@ -3,7 +3,10 @@ import { spawn } from 'node:child_process';
 import { dirname } from 'node:path';
 import type { BashOperations, EditOperations, ReadOperations, WriteOperations } from '@earendil-works/pi-coding-agent';
 
-export type Connection = { profile: string; signal: AbortSignal };
+export type Connection = {
+  profile: string; signal: AbortSignal;
+  console?: (job:unknown, cancel:AbortSignal) => Promise<{ok:boolean;message:string}>;
+};
 const maxBytes = 32 * 1024 * 1024;
 
 function shellQuote(value: string): string {

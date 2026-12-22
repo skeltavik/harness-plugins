@@ -1,3 +1,4 @@
+import type { Login } from './logins.ts';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { accountFor, address, matches, parseHint, type Account, type hostBook, type Hint } from './hosts.ts';
 export { validTarget } from './hosts.ts';
@@ -15,7 +16,18 @@ export const messages = Object.freeze({
   keyring: 'Desktop credential store unavailable or access denied.',
   store: 'Could not save the scoped token. The temporary login was discarded.',
   clear: 'Local logout attempted. Could not confirm removal of the saved agent token.',
-  out: 'Signed out of this extension and cleared its saved credential.',
+  out: 'Signed out of the selected role and cleared its saved credential.',
+  signedOut: 'Signed out of the selected role. Saved credentials were not removed.',
+  editorReady: 'Editor authorized for the configured vault.',
+  vm: 'Could not verify the running VM, name, UUID and serial socket on this SSH connection. No retry.',
+  consoleState: 'Console result uncertain. Check the vault and trusted console locally and close any open shell. Do not retry automatically.',
+  retained: 'The new login was stored. Guest provisioning is unconfirmed. Keep the saved credential and check the console before recovery.',
+  provisioned: 'Guest password provisioning completed. The login remains in the configured vault.',
+  guestDone: 'Approved guest command completed successfully. Console output is private.',
+  metadata: 'Invalid non-sensitive login or console metadata.', policy: 'Choose a length from 16 to 128 and enough character classes for at least 96 bits.',
+  duplicate: 'Duplicate title or ambiguous selection. Nothing was overwritten. Choose a unique title.',
+  notFound: 'No matching login in the dedicated vault.', account: 'The credential does not match the approved account.',
+  lookup: 'Could not verify the vault item. No credential was submitted.',
   localOnly: 'Local session removed. Remote logout could not be confirmed.',
   agent: 'The restricted SSH agent did not start.', keys: 'No usable SSH keys returned by the restricted agent.',
   key: 'The selected key is no longer available.', signed: 'Local signing verified. No remote login attempted.',
@@ -43,9 +55,9 @@ export type SaveAction = typeof saveActions[number];
 export function isSaveAction(action: string): action is SaveAction {
   return saveActions.some(name => name === action);
 }
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions] as const;
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer'] as const;
 export type Status = keyof typeof messages;
-export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string };
+export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login };
 export type Identity = { fp: string; label: string; kind: string };
 export type Reply = { code: Status; keys?: Identity[]; profile?: string };
 export type Call = (request: Request, signal?: AbortSignal) => Promise<Reply>;
@@ -57,7 +69,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
   let busy = false;
   let closed = false;
   let selected: Account | undefined;
-  async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string): Promise<Status> {
+  async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string, login?: Login): Promise<Status> {
     if (closed || !ctx.hasUI || ctx.mode !== 'tui') return 'tui';
     if (busy) return 'busy';
     busy = true;
@@ -66,7 +78,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       check();
       const result = await call({ action, ...args }, signal);
       check();
-      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out'].includes(result.code)) {
+      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady'].includes(result.code)) {
         stop(result.code);
       }
       return result;
@@ -118,6 +130,9 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       check();
       if (!modelActions.some(name => name === action) ||
           (destination !== undefined && action !== 'ssh' && action !== 'forget_host')) return 'denied';
+      if (action === 'generate_login') return login ? (await run(action,{login})).code : 'denied';
+      if (login) return 'denied';
+      if (action === 'editor_login' || action === 'editor_logout' || action === 'forget_editor') return (await run(action)).code;
       const hint = destination === undefined ? undefined : parseHint(destination);
       if (action === 'forget_host') {
         const items = saved(hint);
@@ -127,7 +142,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
         try { hosts.forget(accountFor(parseHint(choice))); } catch { return 'hosts'; }
         return 'forgotten';
       }
-      if (action === 'disconnect' || action === 'logout') {
+      if (['disconnect','logout','viewer_logout','forget_viewer'].includes(action)) {
         selected = undefined;
         return (await run(action)).code;
       }
@@ -135,7 +150,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       if (action === 'login') { await ensure(); return 'ready'; }
       if (isSaveAction(action)) return (await run(action)).code;
       if (action === 'create') {
-        const title = await ctx.ui.input('Create an Ed25519 key with a one-use Editor token. Public label:');
+        const title = await ctx.ui.input('Create an Ed25519 key using the dedicated Editor. Public label:');
         if (!title) return 'cancelled';
         if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title)) return 'title';
         return (await run('create', {title})).code;

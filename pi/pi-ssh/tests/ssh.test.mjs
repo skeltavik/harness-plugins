@@ -24,10 +24,10 @@ test('adds only remote tools and rejects missing, ambiguous, expired and headles
     assert.equal(request.sessionId, 'fixture');
     replies.forEach(request.accept);
   }}});
-  assert.deepEqual([...tools.keys()].sort(), ['ssh_bash','ssh_edit','ssh_read','ssh_write']);
+  assert.deepEqual([...tools.keys()].sort(), ['proxmox_console','ssh_bash','ssh_edit','ssh_read','ssh_write']);
   for (const tool of tools.values()) {
     assert.equal(tool.executionMode, 'sequential');
-    for (const key of ['profile','host','username','port','key']) assert.ok(!(key in tool.parameters.properties));
+    for (const key of ['profile','host','password','port','key','token']) assert.ok(!(key in tool.parameters.properties));
     const run = context => tool.execute('fixture', {command:'false',path:'/fixture'}, undefined, undefined, context);
     replies = [];
     await assert.rejects(run(ctx), /No active SSH/);
@@ -38,6 +38,22 @@ test('adds only remote tools and rejects missing, ambiguous, expired and headles
     replies = [connection];
     await assert.rejects(run({...ctx,mode:'rpc'}), /local Pi TUI/);
   }
+});
+
+test('Proxmox uses only a session-bound capability with a stable title and no raw credential fields',async()=>{
+  let tool;
+  const jobs = [];
+  const active = {...connection, async console(job,signal) {
+    assert.equal(signal,connection.signal);
+    jobs.push(job);
+    return {ok:true,message:'Done'};
+  }};
+  piSsh({registerTool:def=>{if(def.name==='proxmox_console')tool=def;},events:{emit:(_name,request)=>request.accept(active)}});
+  const metadata={operation:'provision',vmid:123,name:'demo-vm',username:'root'};
+  const result=await tool.execute('fixture',metadata,undefined,undefined,ctx);
+  assert.deepEqual(jobs,[{...metadata,title:'root@demo-vm'}]);
+  assert.deepEqual(result.details,{ok:true});
+  assert.equal(result.content[0].text,'Done');
 });
 
 test('OpenSSH receives one literal command, no independent master or login fallback', t => {
