@@ -43,7 +43,7 @@ export function validateLogin(login: Login) {
   settings(login.policy);
 }
 
-export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string, runtime: string) {
+function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
   const fold = (s:string) => s.normalize('NFKC').trim().toLowerCase();
   async function find(title: string, onlyLogins = false) {
     const args = ['item','list','--share-id',share,'--filter-state','active','--output','json'];
@@ -54,6 +54,7 @@ export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share
     for (const item of data.items) {
       check(typeof item?.title === 'string', 'lookup');
       if (fold(item.title) !== fold(title)) continue;
+      if (onlyLogins) check(item.title === title, 'lookup');
       const id = item.item_id ?? item.id;
       check(typeof id === 'string' && /^[A-Za-z0-9_+/=][A-Za-z0-9_+/=-]{0,511}$/.test(id) &&
         (!item.share_id || item.share_id === share), 'lookup');
@@ -61,9 +62,9 @@ export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share
     }
     return ids;
   }
-  async function verifyCreated(login: Login, password: string) {
+  async function withPassword(login: Pick<Login,'title'|'username'>, consume:(password:string)=>Promise<void>) {
     const ids = await find(login.title);
-    check(ids.length === 1, 'itemWrite');
+    check(ids.length === 1, 'lookup');
     const [id] = ids;
     const filtered = await find(login.title,true);
     check(filtered.length === 1 && filtered[0] === id, 'lookup');
@@ -71,9 +72,23 @@ export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share
       const raw = await run(cli,['item','view','--share-id',share,'--item-id',id,'--field',name,'--output','human'],{env,error:'lookup'});
       return raw.replace(/\r?\n$/, '');
     }
-    check(await field('username') === login.username && await field('password') === password &&
-      await field('username') === login.username, 'itemWrite');
+    check(await field('username') === login.username, 'lookup');
+    const password = await field('password');
+    check(await field('username') === login.username, 'lookup');
+    const after = await find(login.title);
+    check(after.length === 1 && after[0] === id, 'lookup');
+    await consume(password);
   }
+  return {find,withPassword};
+}
+
+// Only the private bridge uses this callback; never return item fields in an IPC reply.
+export function loginReader(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
+  return items(run,cli,env,share).withPassword;
+}
+
+export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string, runtime: string) {
+  const {find,withPassword} = items(run,cli,env,share);
   async function create(login: Login) {
     validateLogin(login);
     // Serialize local writers across Pi sessions. Never update, delete or retry an item.
@@ -85,7 +100,7 @@ export function vaultLogins(run: Run, cli: string, env: NodeJS.ProcessEnv, share
       const input = JSON.stringify({title:login.title,username:login.username,password,urls:login.website ? [login.website] : []});
       try {
         await run(cli,['item','create','login','--share-id',share,'--from-template','-'],{env,input,error:'itemWrite'});
-        await verifyCreated(login,password);
+        await withPassword(login,async stored => check(stored === password,'itemWrite'));
       } catch { throw new Refused('itemWrite'); }
     } finally { rmdirSync(lock); }
   }

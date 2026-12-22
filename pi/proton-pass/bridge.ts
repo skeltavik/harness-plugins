@@ -11,7 +11,8 @@ import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, Re
 import { isSaveAction, type Request, type Reply } from './workflow.ts';
 import { createItem } from './items.ts';
 import { privateDir, scopedSession } from './sessions.ts';
-import { validateLogin, vaultLogins } from './logins.ts';
+import { loginReader, validateLogin, vaultLogins } from './logins.ts';
+import { openTerminal, useLogin, type UseLogin } from './use-login.ts';
 
 
 const home = homedir();
@@ -53,6 +54,7 @@ function findCli() {
 let master: ReturnType<typeof spawn> | undefined;
 let masterClosed: Promise<unknown> | undefined;
 let masterDir: string | undefined;
+let submitLogin: ((job:UseLogin) => Promise<Reply['code']>) | undefined;
 
 
 async function operation(req: Request & {session:string}): Promise<Reply> {
@@ -172,6 +174,26 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     check(lstatSync(control).isSocket(), 'ssh');
     await run('/usr/bin/ssh', ['-F','/dev/null','-S',control,'-O','check','session'], {timeout:3000, error:'ssh'});
     writeFileSync(profile, clientProfile(control), {flag:'wx', mode:0o600});
+    const socketId = lstatSync(control);
+    const live = () => {
+      const now = lstatSync(control);
+      check(!signal.aborted && master?.exitCode === null && !master.signalCode && now.isSocket() &&
+        now.dev === socketId.dev && now.ino === socketId.ino, 'noConnection');
+    };
+    submitLogin = job => useLogin(job,{
+      account:req.target + ':' + (req.port ?? 22), vault:config.vault, approve, live,
+      async withPassword(login,consume) {
+        live();
+        check(await viewer.authorize() === id,'scope');
+        live();
+        await loginReader(run,cli,viewer.env,id)(login,async password => {
+          check(await viewer.authorize() === id,'scope');
+          live();
+          await consume(password);
+        });
+      },
+      open:path => openTerminal(control,path,signal),
+    });
     return {code:'connected', profile};
   } finally {
     agent.kill('SIGTERM');
@@ -193,8 +215,21 @@ try {
   }
   const req = JSON.parse(input);
   if (req.action === 'ssh') {
-    // The remaining pipe is a lifetime signal, not a command channel.
-    process.stdin.once('data', () => abort.abort());
+    // Only the master owner can accept a login. No endpoint overrides or executable frames.
+    let frame = '', pending = false;
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk:string) => {
+      if (!submitLogin || pending || signal.aborted || (frame += chunk).length > 4096) return abort.abort();
+      if (!frame.endsWith('\n')) return;
+      let job;
+      try { job = JSON.parse(frame); } catch { return abort.abort(); }
+      frame = '';
+      pending = true;
+      void submitLogin(job).then(code => {
+        pending = false;
+        if (!signal.aborted) process.stdout.write(JSON.stringify({code}) + '\n');
+      }, () => abort.abort());
+    });
     process.stdin.once('end', () => abort.abort());
     process.stdin.resume();
     if (process.stdin.readableEnded) abort.abort();

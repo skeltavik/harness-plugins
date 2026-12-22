@@ -65,7 +65,7 @@ export async function prompt(ctx: ExtensionContext, dialog: Dialog, signal: Abor
           const action = approve ? theme.fg('warning',theme.bold(title)) : muted(title);
           const lines = [edge('╭─ ') + heading + edge(' ' + '─'.repeat(width - visibleWidth(heading + action) - 8) + ' ') + action + edge(' ─╮'),row()];
           for (const [i,line] of info.entries()) {
-            const field = /^(Vault|Agent|Title|Username|Website|Policy): (.*)$/.exec(line);
+            const field = /^(SSH account|Socket|Login host|Vault|Agent|Title|Username|Website|Policy): (.*)$/.exec(line);
             if (!field) {
               for (const part of wrapTextWithAnsi(line,inner)) lines.push(row(approve && i === 0 ? accent(part) : muted(part)));
               continue;

@@ -1,4 +1,5 @@
 import type { Login } from './logins.ts';
+import type { UseLogin } from './use-login.ts';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { accountFor, address, matches, parseHint, type Account, type hostBook, type Hint } from './hosts.ts';
 export { validTarget } from './hosts.ts';
@@ -19,9 +20,14 @@ export const messages = Object.freeze({
   out: 'Signed out of the selected role and cleared its saved credential.',
   signedOut: 'Signed out of the selected role. Saved credentials were not removed.',
   editorReady: 'Editor authorized for the configured vault.',
+  loginPrompt: 'Unexpected login prompt or echo. Password not sent. Check the trusted session before continuing.',
+  loginStopped: 'Private login stopped. Check the session. No automatic retry.',
+  loginSent: 'Password submitted once. Authentication not confirmed. Private channel closed. Do not retry automatically.',
+  loginUncertain: 'Login submission uncertain. Check the trusted session privately. Do not retry.',
+  noConnection: 'Select an SSH account in this Pi session first.',
   metadata: 'Invalid non-sensitive login metadata.', policy: 'Choose a length from 16 to 128 and enough character classes for at least 96 bits.',
   duplicate: 'Duplicate title or ambiguous selection. Nothing was overwritten. Choose a unique title.',
-  lookup: 'Could not verify the vault item.',
+  lookup: 'Could not verify the vault item. No password sent.',
   localOnly: 'Local session removed. Remote logout could not be confirmed.',
   agent: 'The restricted SSH agent did not start.', keys: 'No usable SSH keys returned by the restricted agent.',
   key: 'The selected key is no longer available.', signed: 'Local signing verified. No remote login attempted.',
@@ -51,9 +57,9 @@ export type SaveAction = typeof saveActions[number];
 export function isSaveAction(action: string): action is SaveAction {
   return saveActions.some(name => name === action);
 }
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer'] as const;
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login'] as const;
 export type Status = keyof typeof messages;
-export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login };
+export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login; use?: UseLogin };
 export type Identity = { fp: string; label: string; kind: string };
 export type Reply = { code: Status; keys?: Identity[]; profile?: string };
 export type Call = (request: Request, signal?: AbortSignal, ctx?: ExtensionContext) => Promise<Reply>;
@@ -65,7 +71,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
   let busy = false;
   let closed = false;
   let selected: Account | undefined;
-  async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string, login?: Login): Promise<Status> {
+  async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string, login?: Login, use?: UseLogin): Promise<Status> {
     if (closed || !ctx.hasUI || ctx.mode !== 'tui') return 'tui';
     if (busy) return 'busy';
     busy = true;
@@ -126,6 +132,12 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       check();
       if (!modelActions.some(name => name === action) ||
           (destination !== undefined && action !== 'ssh' && action !== 'forget_host')) return 'denied';
+      if (action === 'use_login') {
+        if (login || !use) return 'denied';
+        if (!selected || !connected()) return 'noConnection';
+        return (await call({action,use},signal,ctx)).code;
+      }
+      if (use) return 'denied';
       if (action === 'generate_login') return login ? (await run(action,{login})).code : 'denied';
       if (login) return 'denied';
       if (action === 'editor_login' || action === 'editor_logout' || action === 'forget_editor') return (await run(action)).code;

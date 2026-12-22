@@ -1,6 +1,6 @@
 # Proton Pass for Pi
 
-Use SSH keys, generate logins and save items with **one dedicated vault** from the local Pi TUI. The plugin does not change `~/.ssh/config`, load keys into your desktop SSH agent or return the contents of vault items. It does not need Python.
+Use SSH keys, generate or use logins and save items with **one dedicated vault** from the local Pi TUI. The plugin does not change `~/.ssh/config`, load keys into your desktop SSH agent or return the contents of vault items. It does not need Python.
 
 ## Setup
 
@@ -41,7 +41,7 @@ Ending Viewer access disconnects SSH. Ending Editor access leaves Viewer and SSH
 
 ## Using the plugin
 
-The plugin authenticates SSH connections, manages keys and opens private forms for new vault items. It has no remote command, terminal, output preview or approval list. **Remove any legacy `commands` arrays from your private pins** before upgrading. Keep the rest of each pin intact. The old format is rejected rather than silently changing the policy.
+The plugin authenticates SSH connections, manages keys, opens private forms for new vault items and can submit a saved login to a trusted interactive socket. It does not expose a general command runner, terminal or output preview. **Remove any legacy `commands` arrays from your private pins** before upgrading. Keep the rest of each pin intact. The old format is rejected rather than silently changing the policy.
 
 Ask Pi directly in the local TUI. There are no slash commands.
 
@@ -52,7 +52,7 @@ Ask Pi directly in the local TUI. There are no slash commands.
 - **“Forget the Editor credential.”** End Editor access and remove only its saved token.
 - Ask Pi to sign in, test signing, copy a public key or create a key. Tokens and new key labels are entered locally, not in chat.
 
-The `proton_pass` tool accepts an `action`, public metadata for `generate_login`, or, for `ssh` and `forget_host`, an optional `destination` (`user@host[:port]` or `host[:port]`). It never accepts a password, token or remote command. There is no secret lookup or injection API. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
+The `proton_pass` tool accepts an `action`, public metadata for `generate_login` or `use_login`, or, for `ssh` and `forget_host`, an optional `destination` (`user@host[:port]` or `host[:port]`). It never accepts a password, token or remote command. There is no plaintext lookup or general-purpose injection API. It returns status and, while connected, a local OpenSSH profile path. It does not return destination names, key labels, tokens or CLI output.
 
 ### Generate a password without handling it
 
@@ -66,15 +66,28 @@ Title and username are required. The optional public website accepts HTTP(S) wit
 
 The bridge checks active titles across types, refuses ambiguous or duplicate titles and serializes local creation. It passes a new login to Proton over private stdin and verifies the stored item, username and password before success. There is **no overwrite or plaintext retrieval tool**. Concurrent writes from other machines cannot be prevented by a local lock; uncertain results are not retried. Check Proton Pass before any recovery attempt. A stale `pi-proton-pass-generate.lock` directory in the per-user runtime directory blocks new generation after a hard crash until the lock is cleared.
 
+### Use an existing login once
+
+Ask Pi to sign in to a trusted interactive service on the **already selected SSH account**. Pi can propose these public fields from the user request and trusted context. No saved connection profile for the service is required. Do not put secret values in any field.
+
+```json
+{"action":"use_login","title":"Example service","username":"demo","loginHost":"node-7","socketPath":"/run/demo/terminal.sock"}
+```
+
+- Review the SSH account, remote socket, expected login host, vault, exact item title and username in the local TUI. Cancel is selected by default. Each approval is for one submission. Use a unique active login with the exact username in the dedicated Viewer vault. The private bridge checks the role, item and live SSH master. It does not accept a replacement SSH destination, executable or follow-up command.
+- **Trust the receiver, not just the prompt.** The server must have `/usr/bin/socat` and an exclusive, trusted Unix stream socket. Only approve a known path controlled by a trusted administrator. A malicious host or socket can imitate prompts, read or record the password. Never use a shared or recorded terminal. A persistent service can remain signed in after the private channel closes; log out there when finished.
+- The service must accept a quiet English `hostname login: ` prompt, echo the username, show `Password: ` and support Ctrl-U line clearing. On a quiet socket the bridge clears the line and requests a fresh prompt. It checks for unexpected echo with a disposable character and Ctrl-U before sending one printable ASCII password (up to 256 characters). Banners, extra challenges and unexpected output stop the exchange.
+- Only a fixed status returns. **Submitted does not mean authenticated.** The private channel closes without reading a shell prompt or executing another command. The password is not put in arguments, the SSH profile, Pi output or the approval. If cancelled or uncertain, check the service privately and do not retry automatically.
+
 ### Private terminal prompts
 
-On Linux and macOS, token entry, item forms and login generation approvals open in the current Pi TUI. No Zenity, AppleScript, external form, chat fallback or headless approval. The OS may still ask to unlock its own credential store.
+On Linux and macOS, token entry, item forms and login approvals open in the current Pi TUI. No Zenity, AppleScript, external form, chat fallback or headless approval. The OS may still ask to unlock its own credential store.
 
-- **Review:** check the vault, title, username, website and policy. Cancel is selected initially. Use **← / →** or **Tab** to select Authorize, then **Enter** to confirm. If the review cannot fit, enlarge the terminal or cancel. Hidden content cannot be approved.
+- **Review:** check the vault, login and any destination or generation policy. Cancel is selected initially. Use **← / →** or **Tab** to select Authorize, then **Enter** to confirm. If the review cannot fit, enlarge the terminal or cancel. Hidden content cannot be approved.
 - **Input:** type or paste into the named overlay, never the chat editor. **Enter** advances or submits, **Tab / Shift+Tab** changes fields, **Backspace** deletes and **Ctrl+U** clears the current field. The Editor remember toggle defaults to off.
 - **Cancel:** **Esc / Ctrl+C** dismisses the overlay. Reviews time out after 90 seconds; forms after 180 seconds. A timeout, UI failure and explicit cancellation have separate statuses. Never retry an uncertain operation automatically.
 
-Form values travel to the Node bridge over a dedicated inherited pipe, not tool arguments, chat history or the SSH event bus. The overlay uses temporary byte buffers, not the normal editor or kill ring, and clears buffers after use. This is not memory isolation: manually entered data passes through the Pi process and terminal. Trust your terminal, OS and loaded extensions. JavaScript strings cannot be reliably erased. Generated passwords stay inside the bridge.
+Form values travel to the Node bridge over a dedicated inherited pipe, not tool arguments, chat history or the SSH event bus. The overlay uses temporary byte buffers, not the normal editor or kill ring, and clears buffers after use. This is not memory isolation: manually entered data passes through the Pi process and terminal. Trust your terminal, OS and loaded extensions. JavaScript strings cannot be reliably erased. Generated passwords stay inside the bridge during creation. Only a separate approved login sends a saved password to a remote receiver.
 
 ### Save a new item
 
@@ -125,4 +138,4 @@ DNS names and IPv4 addresses are accepted, not SSH aliases from configuration fi
 
 The TypeScript bridge runs in a separate Node process with a minimal environment. Only `pass-cli login` receives a token in its environment. Separate randomized Viewer and Editor sessions, a short-lived agent socket and a private OpenSSH control socket are kept under the user runtime directory. The private key remains under CLI control; Pi sees public key metadata for local selection. The CLI may load multiple SSH keys from the selected vault. Vault metadata checks cannot prove the absence of individual item grants. Use a dedicated OS account for stronger isolation. This plugin does not constrain other Pi tools.
 
-Run `node --test tests/*.test.mjs` offline. Tests use synthetic inputs, simulated Pi overlays, a real private pipe, and mocked keyring and CLI calls. They do not access a real vault, keychain, display or SSH server. See [Contributing](../../CONTRIBUTING.md) for type and catalog checks.
+Run `node --test tests/*.test.mjs` offline. Tests use synthetic inputs, simulated Pi overlays, a real private bridge pipe, and simulated keyring, CLI, SSH and interactive streams. They do not access a real vault, keychain, display or SSH server. See [Contributing](../../CONTRIBUTING.md) for type and catalog checks.

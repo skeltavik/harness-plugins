@@ -15,7 +15,7 @@ export function scopedSession(editor: boolean, runtime: string, session: string,
   const dir = join(runtime, (editor ? 'pi-pp-editor-' : 'pi-proton-pass-') + session);
   const ui = desktop(mac,run,editor);
   const scoped = {...env, PROTON_PASS_SESSION_DIR:dir,
-    PROTON_PASS_AGENT_REASON:editor ? 'Authorized vault creation in Pi' : 'SSH authentication in Pi'};
+    PROTON_PASS_AGENT_REASON:editor ? 'Authorized vault creation in Pi' : 'SSH and approved login authentication in Pi'};
   async function logout(forget = false) {
     let ok = true;
     if (existsSync(dir)) {
