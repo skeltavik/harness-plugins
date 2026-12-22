@@ -112,6 +112,11 @@ export class Store {
       return [{id:row.id,kind:row.kind,payload}];
     });
   }
+  // Behavior drafts have no Apply action. Keep them available for inspection
+  // without asking users to process them alongside facts and skills.
+  reviewQueue(scope,behavior=false){
+    return this.proposals(scope).filter(p=>(p.kind==="behavior")===behavior);
+  }
   discard(id){
     return this.db.prepare("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM operations WHERE proposal_id=?)").run(id,id).changes===1;
   }

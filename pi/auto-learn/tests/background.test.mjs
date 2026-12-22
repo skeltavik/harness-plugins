@@ -132,14 +132,30 @@ test("independent workflow capture uses the actual exchange even after a long to
   ]);
 });
 
-test("startup stays quiet unless this project has pending proposals",async t=>{
-  const {host,p,s}=await setup(t);
+test("inactive preferences never prompt for review or crowd out facts and skills",async t=>{
+  const {host,p,s,dialogs}=await setup(t);
   const before=host.messages.length;
   p.start();
+  for(const content of ["Prefer short replies.","Prefer metric units."])
+    s.stage("behavior",{scope:p.scope,content});
+  s.stage("fact",{scope:host.context("elsewhere").scope,content:fact});
+  p.start();
   assert.equal(host.messages.length,before);
+  await p.command("status");
+  assert.match(host.messages.at(-1),/pending=0\b/);
+  await p.command("review");
+  assert.deepEqual(dialogs,[]);
+  await p.command("review behavior");
+  assert.match(dialogs.at(-1),/\(behavior\)/);
+  assert.equal(s.proposals(p.scope).length,2);
   s.stage("fact",{scope:p.scope,content:fact,expires_at:null});
   p.start();
-  assert.deepEqual(host.messages.slice(before),["Auto-Learn: 1 → /autolearn review"]);
+  assert.equal(host.messages.at(-1),"Auto-Learn: 1 → /autolearn review");
+  await p.command("review");
+  assert.match(dialogs.at(-1),/\(fact\)/);
+  s.stage("skill",{scope:p.scope,plan:{diff:"fixture"}});
+  p.start();
+  assert.equal(host.messages.at(-1),"Auto-Learn: 2 → /autolearn review");
 });
 
 test("explicit corrections need no tool, dialog or extra conversation turn; hints are scoped and resettable",async t=>{

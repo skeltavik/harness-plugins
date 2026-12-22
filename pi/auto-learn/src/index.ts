@@ -226,7 +226,8 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
           }
         }
       }
-      return "Staged "+p.action+" "+s.stage(p.action,payload);
+      const id=s.stage(p.action,payload);
+      return p.action==="behavior"?"Inactive preference draft "+id+"; no review needed.":"Staged fact "+id;
     }
     const name=skillName(p.name);
     assertUnshadowed(root,name,index);
@@ -306,7 +307,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
     try{
       const s=store();
       sessionId=hash(String(ctx.sessionManager.getSessionId())+":"+ctx.cwd)??"";
-      const pending=mode(ctx)==="off"?0:s.proposals(scopeFor(ctx.cwd)).length;
+      const pending=mode(ctx)==="off"?0:s.reviewQueue(scopeFor(ctx.cwd)).length;
       if(pending)safe(ctx,"Auto-Learn: "+pending+" → /autolearn review");
     }
     catch{initError=true;safe(ctx,"Auto-Learn unavailable; existing knowledge left unchanged.","warning");}
@@ -1096,7 +1097,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
         if(cmd==="review"){
           const reviewSession=ctx.sessionManager.getSessionId();
           const legacy=arg==="legacy";
-          const pending=s.proposals(legacy?null:scope);
+          const pending=legacy?s.proposals(null):s.reviewQueue(scope,arg==="behavior");
           if(!pending.length){safe(ctx,"No staged proposals");return;}
           if(!ctx.hasUI){safe(ctx,pending.map(p=>p.id+" ("+p.kind+")").join("\n")+"\nInteractive review required.");return;}
           const optionsById=new Map(pending.map(p=>[p.id+" ("+p.kind+")",p]));
@@ -1144,7 +1145,7 @@ export default function autoLearn(pi:ExtensionAPI, agentDir=getAgentDir(),embedd
           }else throw Error("Behavioral proposals must be edited into user-owned instructions manually");
           safe(ctx,"Applied reviewed proposal "+p.id);return;
         }
-        if(cmd==="health"||!cmd||cmd==="status"){safe(ctx,"Auto-Learn | mode="+mode(ctx)+" | feedback="+(reviews(scope)?"review":"background")+" | skills="+s.names().length+" | judge="+(s.get("judge:"+scope,"")||"off")+" | semantic="+(s.get("semantic:"+scope,"")||"off")+" | suggestions="+(s.get("suggest:"+scope,false)?"on":"off")+" | promotion="+(promotionOn(scope)?"on":"off")+" | pending="+s.proposals(scope).length+"\n"+helperStatus(helpers(scope))+"\nStore: "+state+"\nSkills: "+root+"\nProject writer: "+writerStatus(ctx)+"\nProject classifier: "+(modelSelection(ctx,"classifier")||"not configured"));return;}
+        if(cmd==="health"||!cmd||cmd==="status"){safe(ctx,"Auto-Learn | mode="+mode(ctx)+" | feedback="+(reviews(scope)?"review":"background")+" | skills="+s.names().length+" | judge="+(s.get("judge:"+scope,"")||"off")+" | semantic="+(s.get("semantic:"+scope,"")||"off")+" | suggestions="+(s.get("suggest:"+scope,false)?"on":"off")+" | promotion="+(promotionOn(scope)?"on":"off")+" | pending="+s.reviewQueue(scope).length+"\n"+helperStatus(helpers(scope))+"\nStore: "+state+"\nSkills: "+root+"\nProject writer: "+writerStatus(ctx)+"\nProject classifier: "+(modelSelection(ctx,"classifier")||"not configured"));return;}
         safe(ctx,"Unknown or not yet implemented command; use /autolearn status.","warning");
       }catch{safe(ctx,"Auto-Learn command refused or deferred. Existing knowledge preserved.","warning");}
     }
