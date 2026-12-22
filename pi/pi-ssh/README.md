@@ -14,7 +14,7 @@ Remote file tools expect a Unix-like server with a quiet noninteractive shell, `
 
 ## Private Proxmox console
 
-Ask Pi: **“Generate a secure root password for media-worker, store it in Proton Pass and configure it through the Proxmox console of VM 103.”** Select the verified **Proxmox host**, never the guest, if there is no active connection. The [Proton Pass extension](../proton-pass/) handles the dedicated Viewer and Editor credentials. The local authorization dialog shows the SSH account, VM name and ID, SMBIOS UUID, guest account, credential and exact operation. It grants one operation only; remote text cannot authorize anything.
+Ask Pi: **“Generate a secure root password for media-worker, store it in Proton Pass and configure it through the Proxmox console of VM 103.”** Select the verified **Proxmox host**, never the guest, if there is no active connection. The [Proton Pass extension](../proton-pass/) handles the dedicated Viewer and Editor credentials. The native Pi review overlay (Cancel by default, **→** then **Enter** to authorize) shows the SSH account, VM name and ID, SMBIOS UUID, guest account, credential and exact operation. It grants one operation only; remote text cannot authorize anything.
 
 ### Prerequisites
 

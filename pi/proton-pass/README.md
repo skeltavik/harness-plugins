@@ -7,8 +7,8 @@ Use SSH keys, generate logins, save items and authorize [Proxmox console operati
 Install the catalog or `pi install ./pi/proton-pass` from the repository root, not both. Remove any older standalone copy from extension discovery. Restart Pi after installation.
 
 - Pi 1.10+, Node.js 22.18+ with native TypeScript support (Node 26 recommended), OpenSSH and the [official Proton Pass CLI](https://developer.proton.me/pass-cli/guides/install) with agent tokens, `--share-id` and `--socket-path`. The CLI is discovered in `~/.local/bin`, `/opt/homebrew/bin` (macOS), `/usr/local/bin` or `/usr/bin`. Bundled Pi builds also need Node installed in a standard system or Homebrew location.
-- **macOS:** the plugin uses a native hidden-answer dialog, Keychain and `pbcopy`. macOS may ask to allow access to the keychain. Check that the selected SSH algorithms are available in the system OpenSSH.
-- **Linux:** use a graphical session, a private `/run/user/<uid>` and Zenity. Remembering a credential uses Secret Service (`secret-tool`); copying a public key requires `wl-copy`.
+- **macOS:** the plugin uses Keychain and `pbcopy`. macOS may ask to allow access to the keychain. Check that the selected SSH algorithms are available in the system OpenSSH.
+- **Linux:** use a private `/run/user/<uid>`. Pi prompts do not require a graphical session. Remembering a credential uses Secret Service (`secret-tool`); copying a public key requires `wl-copy`.
 
 Create `proton-pass.json` in your **private Pi agent directory** (normally `~/.pi/agent/`). Make it owner-only (`chmod 600`), not a symlink. Do not put this file in a project, Git, chat or a tool argument. Both fields are required. Replace the example vault with the exact name of a dedicated vault:
 
@@ -22,13 +22,13 @@ From an authorized owner environment **outside Pi**, create a restricted Viewer 
 pass-cli agent create pi-proton-pass --expiration 1m --vault 'AI Agent'
 ```
 
-Give it no other vault, folder or item grants. Never paste the output, token or account password into chat or command arguments. Ask Pi to sign in to Proton Pass and enter **only the agent token** into the separate masked system dialog. Choose a one-time sign-in or explicitly remember the validated reader token in the desktop credential store. A remembered token can renew the temporary session until it expires or is revoked. Credentials are shared by the OS user's desktop credential store, not isolated from other processes with that user's access.
+Give it no other vault, folder or item grants. Never paste the output, token or account password into chat or command arguments. Ask Pi to sign in to Proton Pass and enter **only the agent token** into the masked Proton Pass overlay in the Pi terminal. Choose a one-time sign-in or explicitly remember the validated reader token in the desktop credential store. A remembered token can renew the temporary session until it expires or is revoked. Credentials are shared by the OS user's desktop credential store, not isolated from other processes with that user's access.
 
 ### Separate Editor authorization
 
 Use a second [scoped agent](https://developer.proton.me/pass-cli/guides/ai-agents) named `pi-proton-pass-create` with **Editor** access to only that same dedicated vault. Provision both grants from an authorized owner environment outside Pi. Do not assign access to Personal, any additional vault or individual items. The plugin checks the agent identity, single grant, configured vault and role before using it. It rejects Personal, full-account sessions and role mismatches. It never changes grants or promotes a Viewer.
 
-Ask Pi to authorize the Editor, or let the first requested write open its masked prompt. **Session only** is the default. Choose **Remember** explicitly to store the validated token in Secret Service on Linux or Keychain on macOS, separately from the Viewer. An active CLI session is reused and its scope rechecked. A missing or expired session can be renewed on demand with its own remembered token; invalid or revoked credentials do not trigger account fallback. Replace expired tokens through the issuer, then ask Pi to forget the affected role before signing in again.
+Ask Pi to authorize the Editor, or let the first requested write open its masked prompt. **Session only** is the default. Press **Ctrl+R** in the Editor token overlay to opt in to store the validated token in Secret Service on Linux or Keychain on macOS, separately from the Viewer. An active CLI session is reused and its scope rechecked. A missing or expired session can be renewed on demand with its own remembered token; invalid or revoked credentials do not trigger account fallback. Replace expired tokens through the issuer, then ask Pi to forget the affected role before signing in again.
 
 | Request | Action | Effect |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ The `proton_pass` tool accepts an `action`, public metadata for `generate_login`
 
 ### Generate a password without handling it
 
-Ask “Generate and store a login for the backup service as ops.” Pi calls `generate_login` with **public metadata only**. Check the vault, title, account and policy in the local authorization dialog. For an integrated VM operation, ask for [Proxmox provisioning](../pi-ssh/#private-proxmox-console) directly instead of generating twice.
+Ask “Generate and store a login for the backup service as ops.” Pi calls `generate_login` with **public metadata only**. Check the vault, title, account and policy in the Pi review overlay. For an integrated VM operation, ask for [Proxmox provisioning](../pi-ssh/#private-proxmox-console) directly instead of generating twice.
 
 ```json
 {"action":"generate_login","title":"Backup service","username":"ops","website":"https://example.test/","policy":{"length":32,"symbols":true}}
@@ -66,15 +66,25 @@ Title and username are required. The optional public website accepts HTTP(S) wit
 
 The bridge checks active titles across types, refuses ambiguous or duplicate titles and serializes local creation. It passes a new login to Proton over private stdin and verifies the stored item, username and password before success. There is **no overwrite or plaintext retrieval tool**. Concurrent writes from other machines cannot be prevented by a local lock; uncertain results are not retried. Check Proton Pass before any recovery attempt. A stale `pi-proton-pass-generate.lock` directory in the per-user runtime directory blocks new generation after a hard crash until the lock is cleared.
 
+### Private terminal prompts
+
+On Linux and macOS, token entry, item forms and broker approvals open in the current Pi TUI. No Zenity, AppleScript, external form, chat fallback or headless approval. The OS may still ask to unlock its own credential store.
+
+- **Review:** check the full destination, action and policy or command. Cancel is selected initially. Use **← / →** or **Tab** to select Authorize, then **Enter** to confirm. If the review cannot fit, enlarge the terminal or cancel. Hidden content cannot be approved.
+- **Input:** type or paste into the named overlay, never the chat editor. **Enter** advances or submits, **Tab / Shift+Tab** changes fields, **Backspace** deletes and **Ctrl+U** clears the current field. The Editor remember toggle defaults to off.
+- **Cancel:** **Esc / Ctrl+C** dismisses the overlay. Reviews time out after 90 seconds; forms after 180 seconds. A timeout, UI failure and explicit cancellation have separate statuses. Never retry an uncertain operation automatically.
+
+Form values travel to the Node bridge over a dedicated inherited pipe, not tool arguments, chat history or the SSH event bus. The overlay uses temporary byte buffers, not the normal editor or kill ring, and clears buffers after use. This is not memory isolation: manually entered data passes through the Pi process and terminal. Trust your terminal, OS and loaded extensions. JavaScript strings cannot be reliably erased. Generated passwords stay inside the bridge.
+
 ### Save a new item
 
 Ask Pi to **save a login**, **store an API key** or **create a secure note**. Do not include any values in your request. The tool takes only the action. It cannot retrieve or update existing items.
 
 - `save_login`: title, optional username or email, optional HTTP(S) website and a masked password.
 - `save_secret`: title and a masked, single-line secret. Stored in the password field of a login without a username or website.
-- `save_note`: title and note text. Unlike a password, the note is visible while you edit it. Linux requires Zenity 4.2+ for multiline entry.
+- `save_note`: title and masked note text. Use **Ctrl+J** for a line break or paste a multiline note.
 
-These actions and SSH key creation use the dedicated Editor session described above. Only after the vault and Editor grant are verified will the separate item form open. On Linux this is a Zenity form; macOS uses native dialogs. Cancelling stops the operation. The bridge sends [the item template](https://developer.proton.me/pass-cli/reference/item-create) to the CLI over stdin, not via a command argument, environment variable or template file. Only a fixed status goes back to Pi. Check Proton Pass after an uncertain result; repeating the request could create a duplicate.
+These actions and SSH key creation use the dedicated Editor session described above. The item overlay opens only after the vault and Editor grant are verified. Titles, usernames and websites are visible during entry; passwords, API keys and note bodies are masked. Cancelling stops the operation. The bridge sends [the item template](https://developer.proton.me/pass-cli/reference/item-create) to the CLI over stdin, not via a command argument, environment variable or template file. Only a fixed status goes back to Pi. Check Proton Pass after an uncertain result; repeating the request could create a duplicate.
 
 **Vault permissions still apply.** The configured Viewer and other vault members may read the new items outside this plugin. Only store items appropriate for that vault. The private form keeps values out of the model, not out of reach of other processes running as your user.
 
@@ -117,4 +127,4 @@ DNS names and IPv4 addresses are accepted, not SSH aliases from configuration fi
 
 The TypeScript bridge runs in a separate Node process with a minimal environment. Only `pass-cli login` receives a token in its environment. Separate randomized Viewer and Editor sessions, a short-lived agent socket and a private OpenSSH control socket are kept under the user runtime directory. The private key remains under CLI control; Pi sees public key metadata for local selection. The CLI may load multiple SSH keys from the selected vault. Vault metadata checks cannot prove the absence of individual item grants. Use a dedicated OS account for stronger isolation. This plugin does not constrain other Pi tools.
 
-Run `node --test tests/*.test.mjs` offline. Tests use synthetic inputs, mocked desktop and CLI calls, simulated serial streams and (on Linux with util-linux) a disposable local PTY. They do not access a real vault, keychain, display, SSH server or VM. See [Contributing](../../CONTRIBUTING.md) for type and catalog checks.
+Run `node --test tests/*.test.mjs` offline. Tests use synthetic inputs, simulated Pi overlays, a real private pipe, mocked keyring and CLI calls, simulated serial streams and (on Linux with util-linux) a disposable local PTY. They do not access a real vault, keychain, display, SSH server or VM. See [Contributing](../../CONTRIBUTING.md) for type and catalog checks.
