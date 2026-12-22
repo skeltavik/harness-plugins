@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { desktop, type Run } from './desktop.ts';
-import { check, reader, Refused, verifyAgent, verifyVault } from './policy.ts';
+import type { Ask } from './dialogs.ts';
+import { check, Refused, verifyAgent, verifyVault } from './policy.ts';
 
 export function privateDir(dir: string) {
   const st = lstatSync(dir, {throwIfNoEntry:false});
@@ -10,7 +11,7 @@ export function privateDir(dir: string) {
 
 // One credential store entry and one private CLI session directory per role. No role fallback.
 export function scopedSession(editor: boolean, runtime: string, session: string, vault: string | undefined,
-    env: NodeJS.ProcessEnv, mac: boolean, run: Run, findCli: () => string) {
+    env: NodeJS.ProcessEnv, mac: boolean, run: Run, findCli: () => string, ask: Ask) {
   const dir = join(runtime, (editor ? 'pi-pp-editor-' : 'pi-proton-pass-') + session);
   const ui = desktop(mac,run,editor);
   const scoped = {...env, PROTON_PASS_SESSION_DIR:dir,
@@ -42,11 +43,15 @@ export function scopedSession(editor: boolean, runtime: string, session: string,
     let raw: string;
     let remember = mode === 'remember';
     if (mode === 'resume') raw = await ui.lookup();
-    else if (editor) {
-      const answer = await ui.editorToken();
-      raw = answer.token;
-      remember = answer.remember;
-    } else raw = await ui.prompt(reader);
+    else {
+      const answer = await ask({kind: editor ? 'editor' : 'viewer', vault});
+      check(answer.length === (editor ? 2 : 1), 'format');
+      raw = answer[0];
+      if (editor) {
+        check(['Session only','Remember'].includes(answer[1]), 'format');
+        remember = answer[1] === 'Remember';
+      }
+    }
     const token = raw.trim().replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/,'');
     check(/^pst_[^:\s\0]+::[^:\s\0]+$/.test(token), 'format');
     await logout();

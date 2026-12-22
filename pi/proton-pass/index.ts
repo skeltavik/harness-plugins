@@ -1,3 +1,6 @@
+import type { Duplex } from 'node:stream';
+import { serveDialogs } from './dialogs.ts';
+import { prompt } from './prompt.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -6,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { basename, join } from 'node:path';
 import { Type } from 'typebox';
 import { StringEnum } from '@earendil-works/pi-ai';
-import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { messages, modelActions, workflow, type Request, type Reply } from './workflow.ts';
 import { hostBook } from './hosts.ts';
 import type { Login } from './logins.ts';
@@ -27,7 +30,7 @@ function sessionBridge() {
   let current: Connection | undefined;
   let used = false;
 
-  function launch(request: Request, signal?: AbortSignal): Promise<Reply> {
+  function launch(request: Request, signal?: AbortSignal, ctx?: ExtensionContext): Promise<Reply> {
     return new Promise(resolve => {
       if (!node) return resolve({code:'node'});
       if (signal?.aborted) return resolve({code:'cancelled'});
@@ -38,14 +41,26 @@ function sessionBridge() {
       // Fixed launcher only; no shell interpolation of user input.
       const child = spawn('/bin/sh', ['-c', 'ulimit -c 0 && exec "$@"', 'proton-pass', node,
         helper, join(getAgentDir(), 'proton-pass.json')], {
-        env, cwd: home, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
+        env, cwd: home, detached: true, stdio: ['pipe', 'pipe', 'ignore', 'pipe'],
       });
+      const {stdin, stdout} = child;
+      if (!stdin || !stdout || !child.stdio[3]) {
+        child.kill();
+        return resolve({code:'dialog'});
+      }
+      const dialogs = new AbortController();
+      serveDialogs(child.stdio[3] as Duplex, (request, active) => {
+        if (!ctx || !ctx.hasUI || ctx.mode !== 'tui') throw new Error('dialog');
+        return prompt(ctx, request, active);
+      }, dialogs.signal);
+      child.once('exit', () => dialogs.abort());
       let output = '';
       let cancelled = false;
       let connection: Connection | undefined;
       let pending: ((code:Reply['code']) => void) | undefined;
       const stop = () => {
         cancelled = true;
+        dialogs.abort();
         if (child.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already stopped */ } }
       };
       const timer = setTimeout(stop, 420000);
@@ -55,8 +70,8 @@ function sessionBridge() {
         signal?.removeEventListener('abort', stop);
       };
       const closed = new Promise<void>(done => child.once('close', () => done()));
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', chunk => {
+      stdout.setEncoding('utf8');
+      stdout.on('data', chunk => {
         if (output.length + chunk.length > 65536) return stop();
         output += chunk;
         if (!output.endsWith('\n') || cancelled || (!connection && signal?.aborted)) return;
@@ -80,7 +95,7 @@ function sessionBridge() {
               profile: parsed.profile, signal: lifetime.signal,
               async console(job, cancel) {
                 if (pending) return 'busy';
-                if (cancel.aborted || lifetime.signal.aborted || !child.stdin.writable) return 'cancelled';
+                if (cancel.aborted || lifetime.signal.aborted || !stdin.writable) return 'cancelled';
                 const frame = JSON.stringify(job) + '\n';
                 if (Buffer.byteLength(frame) > 4096) return 'denied';
                 return new Promise<Reply['code']>(done => {
@@ -93,18 +108,18 @@ function sessionBridge() {
                     pending = undefined;
                     done(code);
                   };
-                  child.stdin.write(frame);
+                  stdin.write(frame);
                 });
               },
-              close: async () => { lifetime.abort(); child.stdin.end(); await closed; },
+              close: async () => { lifetime.abort(); dialogs.abort(); stdin.end(); await closed; },
             };
             current = connection;
-          } else if (request.action === 'ssh') child.stdin.end();
+          } else if (request.action === 'ssh') stdin.end();
           cleanup();
           resolve(parsed);
         } catch { stop(); }
       });
-      child.stdin.on('error', () => {});
+      stdin.on('error', () => {});
       child.on('error', () => resolve({code:'failed'}));
       child.on('close', () => {
         cleanup();
@@ -112,18 +127,18 @@ function sessionBridge() {
         if (connection && current === connection) current = undefined;
         resolve({code:cancelled || signal?.aborted ? 'cancelled' : 'failed'});
       });
-      child.stdin.write(JSON.stringify({...request, session}) + '\n');
-      if (request.action !== 'ssh') child.stdin.end();
+      stdin.write(JSON.stringify({...request, session}) + '\n');
+      if (request.action !== 'ssh') stdin.end();
     });
   }
 
-  async function call(req: Request, signal?: AbortSignal): Promise<Reply> {
+  async function call(req: Request, signal?: AbortSignal, ctx?: ExtensionContext): Promise<Reply> {
     if (['disconnect','logout','shutdown','viewer_logout','forget_viewer'].includes(req.action)) {
       await current?.close();
       if (req.action === 'disconnect' || !used && req.action === 'shutdown') return {code:'disconnected'};
     }
     used = true;
-    return launch(req, signal);
+    return launch(req, signal, ctx);
   }
   return {call, connection: () => current?.signal.aborted ? undefined : current};
 }
@@ -166,8 +181,8 @@ export default function protonPass(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'proton_pass',
     label: 'Proton Pass',
-    description: 'Manage SSH and create Proton Pass items with private desktop forms. ssh reuses the selected connection or offers contextual and saved accounts locally. forget_host removes a saved destination. disconnect closes SSH; logout clears Viewer access. editor_login authorizes Editor explicitly, viewer_logout/editor_logout end only that role’s session, forget_viewer/forget_editor also remove that role’s stored token. Never supply secrets.',
-    promptSnippet: 'Manage SSH and Proton Pass. Save logins, API keys or notes through local forms without exposing their contents to Pi.',
+    description: 'Manage SSH and create Proton Pass items with private Pi TUI overlays. ssh reuses the selected connection or offers contextual and saved accounts locally. forget_host removes a saved destination. disconnect closes SSH; logout clears Viewer access. editor_login authorizes Editor explicitly, viewer_logout/editor_logout end only that role’s session, forget_viewer/forget_editor also remove that role’s stored token. Never supply secrets.',
+    promptSnippet: 'Manage SSH and Proton Pass. Save logins, API keys or notes in Pi overlays without sending their contents to the model.',
     promptGuidelines: [
       'Use generate_login for an explicitly requested new random password in Proton Pass. Supply only public title, username, optional website and policy, never a password. For Proxmox provisioning use the dedicated proxmox_console workflow instead. Never retry cancelled or uncertain operations. Sign out or forget a specific credential only on explicit request.',
       'On explicit request to store a new Proton Pass item, use save_login for a login/password, save_secret for an API key or token, or save_note for a secure note. Pass only the action. All fields are entered privately. Never request or pass item contents in chat or tool arguments. Do not retry on cancellation or uncertain writes. Use create only for SSH keys.',

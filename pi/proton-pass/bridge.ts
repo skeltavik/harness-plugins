@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdtempSync, rmSync, writ
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { privateDialogs } from './dialogs.ts';
 import { desktop, type Run } from './desktop.ts';
 import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, Refused } from './policy.ts';
 import { isSaveAction, type Request, type Reply } from './workflow.ts';
@@ -35,6 +36,11 @@ const run: Run = (file, args, opts = {}) => new Promise((resolve, reject) => {
   child.stdin?.on('error', () => {}).end(opts.input);
 });
 const ui = desktop(mac, run);
+const dialogs = privateDialogs(signal);
+async function approve(message: string) {
+  const reply = await dialogs.ask({kind:'approve', message});
+  check(reply.length === 1 && reply[0] === '', 'denied');
+}
 
 function findCli() {
   const locations = [join(home, '.local/bin'), ...(mac ? ['/opt/homebrew/bin'] : []), '/usr/local/bin', '/usr/bin'];
@@ -71,7 +77,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   check(isAbsolute(runtime), 'runtime');
   privateDir(runtime);
   env.XDG_RUNTIME_DIR = runtime;
-  const role = (editor: boolean) => scopedSession(editor,runtime,req.session,config?.vault,env,mac,run,findCli);
+  const role = (editor: boolean) => scopedSession(editor,runtime,req.session,config?.vault,env,mac,run,findCli,dialogs.ask);
   const viewer = role(false);
   const editor = role(true);
   if (action === 'shutdown') {
@@ -94,7 +100,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   }
   if (action === 'generate_login') {
     const login = req.login!;
-    await ui.approve(['Generate and store a NEW login (no overwrite)', 'Vault: ' + config.vault,
+    await approve(['Generate and store a NEW login (no overwrite)', 'Vault: ' + config.vault,
       'Title: ' + login.title, 'Username: ' + login.username, 'Website: ' + (login.website ?? 'none'),
       'Policy: ' + JSON.stringify(login.policy ?? {length:32})].join('\n'));
     const share = await editor.ensure();
@@ -106,7 +112,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
     if (action === 'create') check(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title), 'title');
     const share = await editor.ensure();
     if (isSaveAction(action)) {
-      await createItem(action, mac, run, cli, editor.env, share);
+      await createItem(action, dialogs.ask, config.vault, run, cli, editor.env, share);
       return {code:'saved'};
     }
     await run(cli, ['item','create','ssh-key','generate','--share-id',share,'--key-type','ed25519',
@@ -179,7 +185,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
       endpoint:req.target + ':' + (req.port ?? 22), vault:config.vault, signal,
       inspect:vm => { live(); return inspectVM(run,control,vm); },
       open:vmid => { live(); return openSerial(control,vmid,signal); },
-      approve:ui.approve,
+      approve,
       async create(login) {
         live();
         const share = await editor.ensure();
@@ -243,6 +249,7 @@ try {
 } catch (error) {
   process.stdout.write(JSON.stringify({code:error instanceof Refused ? error.code : 'failed'}) + '\n');
 } finally {
+  dialogs.close();
   process.stdin.destroy();
   if (master) {
     master.kill('SIGTERM');

@@ -45,6 +45,8 @@ export const messages = Object.freeze({
   title: 'Use an alphanumeric title with optional spaces, dots, underscores or hyphens (63 characters maximum).',
   create: 'Key creation not confirmed. Check the vault before retrying.', created: 'Ed25519 key created in configured vault.',
   copied: 'Public SSH key copied locally.', clipboard: 'Could not copy the public key.',
+  dialog: 'Private Pi dialog unavailable. No automatic retry.',
+  dialogTimeout: 'Private Pi dialog timed out. No automatic retry.',
   cancelled: 'Cancelled. No automatic retry.', denied: 'Access denied.', failed: 'Proton Pass operation failed.',
   busy: 'A Proton Pass operation is already in progress.', tui: 'Proton Pass requires the local Pi TUI.',
   listed: 'SSH key selection ready.',
@@ -60,7 +62,7 @@ export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login };
 export type Identity = { fp: string; label: string; kind: string };
 export type Reply = { code: Status; keys?: Identity[]; profile?: string };
-export type Call = (request: Request, signal?: AbortSignal) => Promise<Reply>;
+export type Call = (request: Request, signal?: AbortSignal, ctx?: ExtensionContext) => Promise<Reply>;
 const fpPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 function stop(code: Status): never { throw new Error(code); }
@@ -76,7 +78,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
     function check() { if (closed || signal?.aborted) stop('cancelled'); }
     async function run(action: string, args: Omit<Request, 'action'> = {}) {
       check();
-      const result = await call({ action, ...args }, signal);
+      const result = await call({ action, ...args }, signal, ctx);
       check();
       if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady'].includes(result.code)) {
         stop(result.code);
@@ -121,7 +123,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       try { await run('status'); return; } catch (e) { if (!(e instanceof Error) || e.message !== 'session') throw e; }
       try { await run('resume'); } catch (e) {
         if (!(e instanceof Error) || e.message !== 'missing') throw e;
-        const choice = await pick('Proton Pass | Viewer token in the separate private prompt, never in chat.',
+        const choice = await pick('Proton Pass | Viewer token in the masked Pi overlay, never in chat.',
           ['Sign in once', 'Remember restricted token in the desktop keyring']);
         await run(choice === 'Sign in once' ? 'login' : 'remember');
       }

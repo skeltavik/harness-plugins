@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,17 +92,6 @@ test('reject Personal, excessive, wrong-vault and wrong-role grants',()=>{
   assert.throws(()=>verifyVault([grant,grant],'AI Agent',true),/scope/);
 });
 
-test('macOS can compile the Editor and approval prompts without displaying them', {skip:process.platform!=='darwin'}, async t=>{
-  const dir=scratch(t);
-  let count=0;
-  const ui=desktop(true,async(_,args)=>{
-    execFileSync('/usr/bin/osacompile',['-o',join(dir,`prompt-${++count}.scpt`),'-e',args[1]],{timeout:10000});
-    return 'Session only\nfixture\n';
-  },true);
-  await ui.editorToken();
-  await ui.approve('fixture');
-});
-
 for (const mac of [false,true]) test(`${mac?'Keychain':'Secret Service'}: Editor is opt-in and separate; renew only a validated role`,async t=>{
   const dir = scratch(t);
   let remember=false, expired=false, wrong=false, prompts=0, stores=0, logins=0, cleared=0;
@@ -124,11 +112,6 @@ for (const mac of [false,true]) test(`${mac?'Keychain':'Secret Service'}: Editor
       if (args[0]==='logout') return '';
       assert.fail('unexpected CLI action');
     }
-    if (file.endsWith('zenity') || file.endsWith('osascript')) {
-      prompts++;
-      const button=remember?'Remember':'Session only';
-      return mac ? button+'\n'+token+'\n' : token+'\x1f'+button+'\n';
-    }
     assert.ok((args.join(' ')+(args[0]==='-i'?opts.input:'')).includes('editor'));
     if (['lookup','find-generic-password'].includes(args[0])) {
       if (!stores) throw new Refused('missing');
@@ -138,7 +121,11 @@ for (const mac of [false,true]) test(`${mac?'Keychain':'Secret Service'}: Editor
     if (['store','-i'].includes(args[0])) stores++;
     return '';
   };
-  const role = editor=>scopedSession(editor,dir,'fixture','AI Agent',{},mac,run,()=> 'pass-cli');
+  const role = editor=>scopedSession(editor,dir,'fixture','AI Agent',{},mac,run,()=> 'pass-cli',async request=>{
+    assert.deepEqual(request,{kind:'editor',vault:'AI Agent'});
+    prompts++;
+    return [token,remember?'Remember':'Session only'];
+  });
   const viewer = role(false), editor = role(true);
   assert.notEqual(viewer.env.PROTON_PASS_SESSION_DIR,editor.env.PROTON_PASS_SESSION_DIR);
   assert.equal(await editor.ensure(),'id');
