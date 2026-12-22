@@ -69,8 +69,8 @@ if (process.argv[2] !== '--isolated') {
         }
         const pass = tools.filter(t => t.name === 'proton_pass');
         assert.equal(pass.length, 1);
-        assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action','destination']);
-        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','logout','forget_host','test','copy_public','create','save_login','save_secret','save_note']);
+        assert.deepEqual(Object.keys(pass[0].parameters.properties), ['action','title','username','website','policy','destination']);
+        assert.deepEqual(pass[0].parameters.properties.action.enum, ['status','login','ssh','disconnect','logout','forget_host','test','copy_public','create','save_login','save_secret','save_note','generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer']);
         const denied = await pass[0].execute('fixture', {action:'exec', command:'version'}, undefined, undefined, {mode:'tui', hasUI:true});
         assert.deepEqual(denied.details, {code:'denied'});
         const tui = {mode:'tui', hasUI:true, ui:{select:async (_title, options) => {
@@ -78,7 +78,7 @@ if (process.argv[2] !== '--isolated') {
           return options[1];
         }}};
         const destination = 'user@server.example.test';
-        for (const args of [{action:'ssh',destination:123}, {action:'logout',destination}, {action:'save_login',destination}, {action:'save_secret',value:'fixture'}, {action:'ssh',extra:true}]) {
+        for (const args of [{action:'ssh',destination:123}, {action:'logout',destination}, {action:'save_login',destination}, {action:'save_secret',value:'fixture'}, {action:'generate_login',password:'fixture'}, {action:'ssh',extra:true}]) {
           const invalid = await pass[0].execute('fixture', args, undefined, undefined, tui);
           assert.deepEqual(invalid.details, {code:'denied'});
         }

@@ -1,24 +1,17 @@
-import { check, reader } from './policy.ts';
+import { check, reader, writer } from './policy.ts';
 import type { Status } from './workflow.ts';
 
 export type Run = (file: string, args: string[], options?: {
   env?: NodeJS.ProcessEnv; input?: string; timeout?: number; error?: Status; missingExit?: number;
 }) => Promise<string>;
 
-const dialog = `on run argv
-  set agentName to item 1 of argv
-  return text returned of (display dialog ("Proton Pass | " & agentName & " agent token") default answer "" with hidden answer buttons {"Cancel", "Sign in"} default button "Sign in" cancel button "Cancel")
-end run`;
-
-export function desktop(mac: boolean, run: Run) {
-  const attributes = ['service', 'proton-pass', 'application', reader, 'purpose', 'viewer-agent'];
-  const account = ['-s', 'pi-proton-pass.viewer', '-a', reader];
+export function desktop(mac: boolean, run: Run, editor = false) {
+  const role = editor ? 'editor' : 'viewer';
+  // The keyring and clipboard stay platform-specific; all prompts live in Pi.
+  const name = editor ? writer : reader;
+  const attributes = ['service', 'proton-pass', 'application', name, 'purpose', role + '-agent'];
+  const account = ['-s', 'pi-proton-pass.' + role, '-a', name];
   return {
-    prompt(name: string) {
-      const opts = {timeout: 180000, error: 'cancelled'} as const;
-      return mac ? run('/usr/bin/osascript', ['-e', dialog, name], opts)
-        : run('/usr/bin/zenity', ['--password', '--title=Proton Pass | ' + name + ' agent token'], opts);
-    },
     lookup() {
       // Keychain errSecItemNotFound (-25300) has exit status 44. Denial is not a cache miss.
       return mac ? run('/usr/bin/security', ['find-generic-password', ...account, '-w'], {error:'keyring', missingExit:44})
@@ -26,7 +19,7 @@ export function desktop(mac: boolean, run: Run) {
     },
     async store(token: string) {
       if (!mac) {
-        await run('/usr/bin/secret-tool', ['store', '--label=Pi Proton Pass - restricted SSH agent', ...attributes], {input:token, error:'store'});
+        await run('/usr/bin/secret-tool', ['store', '--label=Pi Proton Pass - restricted ' + role, ...attributes], {input:token, error:'store'});
         return;
       }
       // security -i reads commands from a private pipe, never argv. -X accepts only hex.

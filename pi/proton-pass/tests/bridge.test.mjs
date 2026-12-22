@@ -83,38 +83,27 @@ test('only public key data is copied and labels cannot inject terminal controls'
   assert.throws(() => publicKeys('not a valid key'),/keys/);
 });
 
-for (const mac of [false,true]) test(`${mac ? 'macOS' : 'Linux'} uses a masked prompt and pipes secrets, never argv`, async () => {
+for (const mac of [false,true]) test(`${mac ? 'macOS' : 'Linux'} keeps keyring secrets off argv without UI subprocesses`, async () => {
   const calls = [];
   const adapter = desktop(mac, async (file,args,opts) => { calls.push({file,args,opts}); return ''; });
   const value = 'synthetic-only';
-  await adapter.prompt('reader');
   await adapter.lookup();
   await adapter.store(value);
   await adapter.clear();
   await adapter.copy('public');
   assert.deepEqual(calls.map(c => c.file.split('/').pop()), mac
-    ? ['osascript','security','security','security','pbcopy']
-    : ['zenity','secret-tool','secret-tool','secret-tool','wl-copy']);
-  assert(calls[0].args.join(' ').includes(mac ? 'with hidden answer' : '--password'));
-  assert.equal(calls[0].opts.error,'cancelled');
-  assert(calls[2].opts.input.includes(mac ? Buffer.from(value).toString('hex') : value));
-  assert.equal(calls[4].opts.input,'public');
+    ? ['security','security','security','pbcopy']
+    : ['secret-tool','secret-tool','secret-tool','wl-copy']);
+  assert(calls[1].opts.input.includes(mac ? Buffer.from(value).toString('hex') : value));
+  assert.equal(calls[3].opts.input,'public');
   for (const {args} of calls) {
     assert(!args.join(' ').includes(value));
     assert(!args.join(' ').includes(Buffer.from(value).toString('hex')));
   }
   if (mac) {
-    assert.deepEqual(calls[2].args,['-i']);
+    assert.deepEqual(calls[1].args,['-i']);
     await assert.rejects(adapter.store('x'.repeat(3000)),/store/);
   }
-});
-
-test('macOS can compile the hidden-input dialog without opening it', {skip:process.platform !== 'darwin'}, async t => {
-  const {dir} = fixture(t);
-  await desktop(true, async (_, args) => {
-    execFileSync('/usr/bin/osacompile', ['-o', join(dir,'prompt.scpt'), '-e', args[1]], {timeout:10000});
-    return '';
-  }).prompt('reader');
 });
 
 test('client profile is scoped to the session alias and never tries a fresh login', t => {

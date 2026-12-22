@@ -1,14 +1,18 @@
 // Never pipe Proton CLI output, SSH diagnostics or exception text to Pi.
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { privateDialogs } from './dialogs.ts';
 import { desktop, type Run } from './desktop.ts';
-import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, reader, Refused, verifyAgent, verifyVault, writer } from './policy.ts';
+import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, Refused } from './policy.ts';
 import { isSaveAction, type Request, type Reply } from './workflow.ts';
 import { createItem } from './items.ts';
+import { privateDir, scopedSession } from './sessions.ts';
+import { validateLogin, vaultLogins } from './logins.ts';
+
 
 const home = homedir();
 const mac = process.platform === 'darwin';
@@ -31,6 +35,11 @@ const run: Run = (file, args, opts = {}) => new Promise((resolve, reject) => {
   child.stdin?.on('error', () => {}).end(opts.input);
 });
 const ui = desktop(mac, run);
+const dialogs = privateDialogs(signal);
+async function approve(message: string) {
+  const reply = await dialogs.ask({kind:'approve', message});
+  check(reply.length === 1 && reply[0] === '', 'denied');
+}
 
 function findCli() {
   const locations = [join(home, '.local/bin'), ...(mac ? ['/opt/homebrew/bin'] : []), '/usr/local/bin', '/usr/bin'];
@@ -41,98 +50,73 @@ function findCli() {
   throw new Refused('cli');
 }
 
-function privateDir(dir: string) {
-  const st = lstatSync(dir, {throwIfNoEntry:false});
-  check(st?.isDirectory() && st.uid === process.getuid!() && !(st.mode & 0o077), 'runtime');
-}
-
-// This process owns one foreground OpenSSH master. It never requests a remote
-// command, shell or terminal. The parent keeps stdin open for the connection lifetime.
 let master: ReturnType<typeof spawn> | undefined;
 let masterClosed: Promise<unknown> | undefined;
 let masterDir: string | undefined;
 
+
 async function operation(req: Request & {session:string}): Promise<Reply> {
-  if (isSaveAction(req.action)) {
+  if (req.action === 'generate_login') {
+    check(Object.keys(req).every(k => ['action','session','login'].includes(k)) && req.login, 'denied');
+    validateLogin(req.login);
+  } else if (isSaveAction(req.action) || ['editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer'].includes(req.action)) {
     check(Object.keys(req).every(k => k === 'action' || k === 'session'), 'denied');
   } else {
     check(['status','shutdown','logout','login','remember','resume','create','list','copy','test','ssh'].includes(req.action) &&
       Object.keys(req).every(k => ['action','session','fp','port','target','title'].includes(k)), 'denied');
   }
   check(typeof req.session === 'string' && /^[a-f0-9]{32}$/.test(req.session), 'denied');
-  const config = ['shutdown','logout'].includes(req.action) ? undefined : configuration(process.argv[2]);
+  const {action} = req;
+  const clearing = ['shutdown','logout','editor_logout','viewer_logout','forget_editor','forget_viewer'].includes(action);
+  const config = clearing ? undefined : configuration(process.argv[2]);
   const runtime = mac ? (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], {error:'runtime'})).trim()
     : `/run/user/${process.getuid!()}`;
   check(isAbsolute(runtime), 'runtime');
   privateDir(runtime);
   env.XDG_RUNTIME_DIR = runtime;
-  const session = join(runtime, 'pi-proton-pass-' + req.session);
-  const sessionEnv = (dir: string) => ({...env, PROTON_PASS_SESSION_DIR:dir,
-    PROTON_PASS_AGENT_REASON:isSaveAction(req.action) ? 'Create a vault item from a local private form' : 'SSH authentication or key management in Pi'});
-  const {action} = req;
-  async function logout(dir: string) {
-    if (!existsSync(dir)) return true;
-    privateDir(dir);
-    try {
-      await run(findCli(), ['logout', '--force'], {env:sessionEnv(dir), timeout:12000});
-      return true;
-    } catch { return false; }
-    finally { rmSync(dir, {recursive:true, force:true}); }
+  const role = (editor: boolean) => scopedSession(editor,runtime,req.session,config?.vault,env,mac,run,findCli,dialogs.ask);
+  const viewer = role(false);
+  const editor = role(true);
+  if (action === 'shutdown') {
+    await Promise.all([viewer.logout(),editor.logout()]);
+    return {code:'signedOut'};
   }
-  if (action === 'shutdown' || action === 'logout') {
-    const ok = await logout(session);
-    if (action === 'logout') await ui.clear();
-    return {code:ok ? 'out' : 'localOnly'};
+  if (clearing) {
+    const target = action === 'editor_logout' || action === 'forget_editor' ? editor : viewer;
+    return {code:await target.logout(action === 'logout' || action.startsWith('forget_'))};
   }
   check(config, 'config');
-  const {vault} = config;
   const cli = findCli();
-  async function authorize(dir: string, create = false) {
-    const metadata = async (...args: string[]) => JSON.parse(await run(cli, [...args, '--output','json'],
-      {env:sessionEnv(dir), error:'session'}));
-    verifyAgent(await metadata('info'), create);
-    const {shares} = await metadata('share','list','--only-vaults','true');
-    return verifyVault(shares, vault, create);
-  }
-  async function login(dir: string, create = false) {
-    const raw = action === 'resume' ? await ui.lookup() : await ui.prompt(create ? writer : reader);
-    const token = raw.trim().replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/,'');
-    check(/^pst_[^:\s\0]+::[^:\s\0]+$/.test(token), 'format');
-    if (existsSync(dir)) await logout(dir);
-    mkdirSync(dir, {mode:0o700});
-    try {
-      // Only the login process receives this variable. No --pat, no shell or Pi input.
-      await run(cli, ['login'], {env:{...sessionEnv(dir), PROTON_PASS_PERSONAL_ACCESS_TOKEN:token}, timeout:55000, error:'login'});
-      const share = await authorize(dir, create);
-      if (!create && action === 'remember') await ui.store(token);
-      return share;
-    } catch (error) { await logout(dir); throw error; }
-  }
-  if (['login','remember','resume'].includes(action)) {
-    await login(session);
+  if (action === 'login' || action === 'remember' || action === 'resume') {
+    await viewer.login(action);
     return {code:'ready'};
+  }
+  if (action === 'editor_login') {
+    await editor.ensure();
+    return {code:'editorReady'};
+  }
+  if (action === 'generate_login') {
+    const login = req.login!;
+    await approve(['Generate and store a NEW login (no overwrite)', 'Vault: ' + config.vault,
+      'Title: ' + login.title, 'Username: ' + login.username, 'Website: ' + (login.website ?? 'none'),
+      'Policy: ' + JSON.stringify(login.policy ?? {length:32})].join('\n'));
+    const share = await editor.ensure();
+    await vaultLogins(run,cli,editor.env,share,runtime).create(login);
+    return {code:'saved'};
   }
   if (action === 'create' || isSaveAction(action)) {
     const title = req.title ?? '';
     if (action === 'create') check(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title), 'title');
-    const tmp = mkdtempSync(join(runtime, 'pi-pp-write-'));
-    const dir = join(tmp, 'session');
-    try {
-      const id = await login(dir, true);
-      if (isSaveAction(action)) {
-        await createItem(action, mac, run, cli, sessionEnv(dir), id);
-        return {code:'saved'};
-      }
-      await run(cli, ['item','create','ssh-key','generate','--share-id',id,'--key-type','ed25519',
-        '--title',title,'--comment',title], {env:sessionEnv(dir), error:'create'});
-      return {code:'created'};
-    } finally {
-      try { await logout(dir); } finally { rmSync(tmp, {recursive:true, force:true}); }
+    const share = await editor.ensure();
+    if (isSaveAction(action)) {
+      await createItem(action, dialogs.ask, config.vault, run, cli, editor.env, share);
+      return {code:'saved'};
     }
+    await run(cli, ['item','create','ssh-key','generate','--share-id',share,'--key-type','ed25519',
+      '--title',title,'--comment',title], {env:editor.env, error:'create'});
+    return {code:'created'};
   }
-  check(existsSync(session), 'session');
-  privateDir(session);
-  const id = await authorize(session);
+  const id = await viewer.authorize();
   if (action === 'status') return {code:'ready'};
   check(['list','copy','test','ssh'].includes(action), 'denied');
   const pin = req.target === undefined ? undefined : pinFor(config, req.target, req.port ?? 22);
@@ -140,7 +124,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   const socket = join(tmp, 'a.sock');
   const sshEnv = {...env, SSH_AUTH_SOCK:socket};
   const agent = spawn(cli, ['ssh-agent','start','--share-id',id,'--socket-path',socket],
-    {env:sessionEnv(session), cwd:home, stdio:'ignore'});
+    {env:viewer.env, cwd:home, stdio:'ignore'});
   const closed = once(agent, 'close').catch(() => undefined);
   try {
     const deadline = Date.now() + 12000;
@@ -209,6 +193,8 @@ try {
   }
   const req = JSON.parse(input);
   if (req.action === 'ssh') {
+    // The remaining pipe is a lifetime signal, not a command channel.
+    process.stdin.once('data', () => abort.abort());
     process.stdin.once('end', () => abort.abort());
     process.stdin.resume();
     if (process.stdin.readableEnded) abort.abort();
@@ -218,10 +204,12 @@ try {
   process.stdout.write(JSON.stringify(reply) + '\n');
   if (reply.code === 'connected' && !signal.aborted) {
     await Promise.race([masterClosed, once(signal, 'abort')]);
+    abort.abort();
   }
 } catch (error) {
   process.stdout.write(JSON.stringify({code:error instanceof Refused ? error.code : 'failed'}) + '\n');
 } finally {
+  dialogs.close();
   process.stdin.destroy();
   if (master) {
     master.kill('SIGTERM');

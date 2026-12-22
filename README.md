@@ -14,7 +14,7 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) |
 | Load skill instructions on demand from a compact index | [Dynamic Context](pi/dynamic-context/) |
 | Run remote commands and edit files over the existing Proton Pass connection | [Pi SSH](pi/pi-ssh/) (Linux and macOS) |
-| Use scoped SSH keys and save logins, API keys and notes in Proton Pass | [Proton Pass](pi/proton-pass/) (Linux and macOS) |
+| Generate and store logins, save secrets and use scoped SSH keys in Proton Pass | [Proton Pass](pi/proton-pass/) (Linux and macOS) |
 | Enter passwords locally for sudo, encrypted archives or fixed CLI presets | [Secure Input](pi/secure-input/) (Linux) |
 | Keep shell commands, Pi tools and agent tasks running after closing Pi | [Async Workloads](pi/async-workloads/) (Linux, optional) |
 | Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |

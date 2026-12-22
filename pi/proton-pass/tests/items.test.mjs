@@ -1,10 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createItem, itemForm } from '../items.ts';
+import { createItem } from '../items.ts';
 import { Refused } from '../policy.ts';
 import { workflow } from '../workflow.ts';
 
@@ -14,27 +10,26 @@ const title = 'Private fixture';
 const note = 'First line\nSecond line\n';
 const env = {PROTON_PASS_SESSION_DIR:'/fixture/session'};
 const cli = '/fixture/pass-cli';
-const form = (...fields) => fields.join('\x1f') + '\n';
+const form = (...fields) => fields;
 const replies = {
   save_login:form(title,'fixture-user','https://example.test/',secret),
   save_secret:form(title,secret),
   save_note:form(title,note),
 };
 
-for (const mac of [false,true]) test(`${mac ? 'macOS' : 'Linux'} keeps all item fields inside the form and CLI stdin`, async () => {
+test('keeps all item fields inside the private form and CLI stdin', async () => {
   for (const action of actions) {
     const calls = [];
     const run = async (file,args,opts) => {
       calls.push({file,args,opts});
-      if (file !== cli) return replies[action];
+      assert.equal(file,cli);
       if (args.includes('--get-template')) return JSON.stringify({title:'',note:''});
       return 'SENSITIVE CLI OUTPUT';
     };
-    assert.equal(await createItem(action,mac,run,cli,env,'vault-id'),undefined);
-    const ui = calls.find(c => c.file !== cli);
-    assert.equal(ui.file, mac ? '/usr/bin/osascript' : '/usr/bin/zenity');
-    assert.equal(ui.opts.error,'cancelled');
-    if (action !== 'save_note') assert(ui.args.join(' ').includes(mac ? 'with hidden answer' : '--add-password='));
+    await createItem(action,async request=>{
+      assert.deepEqual(request,{kind:action,vault:'Example'});
+      return replies[action];
+    },'Example',run,cli,env,'vault-id');
     const write = calls.at(-1);
     assert.deepEqual(write.args,['item','create',action === 'save_note' ? 'note' : 'login','--share-id','vault-id','--from-template','-']);
     assert.deepEqual(write.opts.env,env);
@@ -66,10 +61,12 @@ test('invalid forms, cancelled input and unsupported templates never issue a wri
     const run = async (file,args) => {
       if (args.includes('--get-template')) return '{"title":""}';
       if (file === cli) writes++;
+    };
+    const ask = async () => {
       if (reply === null) throw new Refused('cancelled');
       return reply;
     };
-    await assert.rejects(createItem(action,false,run,cli,env,'vault-id'),reason);
+    await assert.rejects(createItem(action,ask,'Example',run,cli,env,'vault-id'),reason);
   }
   assert.equal(writes,0);
 });
@@ -86,15 +83,4 @@ test('Pi initiates an action only; no TUI item data, viewer session or SSH acces
   assert.deepEqual(calls, actions.map(action => ({action})));
   const failed = workflow(async () => { throw new Error(secret); }, () => false);
   assert.equal(await failed.perform('save_login',ctx),'failed');
-});
-
-test('macOS can compile item dialogs without opening them', {skip:process.platform !== 'darwin'}, async t => {
-  const dir = mkdtempSync(join(tmpdir(),'pass-dialog-'));
-  t.after(() => rmSync(dir,{recursive:true,force:true}));
-  for (const action of actions) {
-    await itemForm(true, async (_,args) => {
-      execFileSync('/usr/bin/osacompile',['-o',join(dir,`${action}.scpt`),'-e',args[1]],{timeout:10000});
-      return replies[action];
-    },action);
-  }
 });

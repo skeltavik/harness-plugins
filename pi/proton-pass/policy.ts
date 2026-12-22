@@ -28,7 +28,7 @@ export function configuration(path: string): Config {
       check(st.isFile() && st.uid === process.getuid!() && !(st.mode & 0o077) && st.size <= 65536, 'config');
       const data = JSON.parse(readFileSync(fd, 'utf8'));
       check(Object.keys(data).length === 2 && typeof data.vault === 'string' && data.vault.trim() &&
-        data.vault.length <= 256 && !/\p{C}/u.test(data.vault) && Array.isArray(data.pins), 'config');
+        data.vault.length <= 256 && !personal(data.vault) && !/\p{C}/u.test(data.vault) && Array.isArray(data.pins), 'config');
       const pins = new Map<string, Pin>();
       for (const rule of data.pins) {
         check(Object.keys(rule).every(key => fields.has(key)) && host(rule.alias) &&
@@ -56,11 +56,14 @@ export function verifyAgent(info: Record<string, unknown>, create: boolean) {
   check(info.id === 'N/A' && !('username' in info) && !('email' in info) &&
     info.personal_access_token_name === '[Agent] ' + (create ? writer : reader), 'identity');
 }
+function personal(name: string) { return name.normalize('NFKC').trim().toLowerCase() === 'personal'; }
 export function verifyVault(shares: unknown, vault: string, create: boolean): string {
-  check(Array.isArray(shares) && shares.length === 1 && shares[0]?.name === vault &&
+  check(!personal(vault) && Array.isArray(shares) && shares.length === 1 && shares[0]?.name === vault &&
+    shares[0].is_personal !== true && shares[0].is_primary !== true &&
+    (shares[0].share_type === undefined || String(shares[0].share_type).toLowerCase() === 'vault') &&
     shares[0].share_role === (create ? 'Editor' : 'Viewer'), 'scope');
   const id = shares[0].id;
-  check(typeof id === 'string' && id && !id.startsWith('-'), 'scope');
+  check(typeof id === 'string' && /^[A-Za-z0-9_+/=][A-Za-z0-9_+/=-]{0,511}$/.test(id), 'scope');
   return id;
 }
 
