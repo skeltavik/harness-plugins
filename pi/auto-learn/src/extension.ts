@@ -1,3 +1,4 @@
+import { ProactiveRecall } from "./proactive.ts";
 import { forget, grounded, notes, relevantNotes, saveNote } from "./promotion.ts";
 import type { EmbeddingAdapters } from "./pi-embeddings.ts";
 import { inspectV2, readV2 } from "./migrate.mjs";
@@ -75,7 +76,9 @@ export function register(
   type Draft = {content:string;question:string;intent?:string[];grant?:string};
   type Batch = NonNullable<ReturnType<Store["comparisonBatch"]>>;
   type Exposure = {name:string;version:string|null};
+  const reminders=new Map<string,string>();
   type Turn = {
+    proactive?:ProactiveRecall;
     scope:string; session:string; text:string; helpers:Helpers; limits:Thresholds;
     skill?:Exposure|null; retrieved?:boolean; previousSkill?:Exposure|null; previousRecall?:boolean;
     queued?:boolean; priorAnswer?:string; offer?:string; promoted?:boolean; feedback?:FeedbackGrant; exchange?:Record<string,string>;
@@ -302,6 +305,7 @@ export function register(
   pi.registerFlag("no-autolearn",{type:"boolean",description:"Disable Auto-Learn for this session",default:false});
   const disabled=()=>pi.getFlag("no-autolearn")===true||initError;
   pi.on("session_start",(_e,ctx)=>{
+    reminders.clear();
     cancelLearning();
     inputTurn=activeTurn=undefined;
     turnSkills=undefined;
@@ -371,6 +375,7 @@ export function register(
     if(!observing(ctx,turn))return;
     turn.queued=false;
     activeTurn=turn;
+    if(store().get("proactive:"+turn.scope,false)===true)turn.proactive=new ProactiveRecall(reminders);
   });
   pi.on("model_select",(_event,ctx)=>{
     cancelLearning();
@@ -379,6 +384,35 @@ export function register(
   pi.on("session_before_compact",()=>{cancelLearning();controller?.abort();});
   pi.on("session_tree",()=>{cancelLearning();controller?.abort();inputTurn=activeTurn=undefined;});
   pi.on("agent_start",(_e,ctx)=>{cancelLearning();controller?.abort();tools=[];count=0;lastStart=Math.max(0,ctx.sessionManager.getBranch().length-1);});
+  function canRecall(ctx:ExtensionContext,turn:Turn){
+    return observing(ctx,turn)&&!turn.queued&&!ctx.hasPendingMessages()&&
+      store().get("proactive:"+turn.scope,false)===true;
+  }
+  pi.on("tool_result",(event,ctx)=>{
+    try{
+      const turn=activeTurn;
+      if(!turn?.proactive||event.parentToolCallId||!canRecall(ctx,turn))return;
+      turn.proactive.observe(event,event.toolCallId,ctx.cwd,store(),turn.scope);
+    }catch{/* Optional recall never changes tool execution. */}
+  });
+  pi.on("context",(event,ctx)=>{
+    try{
+      const turn=activeTurn, recall=turn?.proactive;
+      if(!turn||!recall||!canRecall(ctx,turn))return;
+      const messages=event.messages.slice();
+      let changed=false;
+      for(let i=messages.length-1;i>=0;i--){
+        const message=messages[i];
+        if(message.role==="user")break;
+        if(message.role!=="toolResult")continue;
+        const text=recall.hint(message.toolCallId,store(),turn.scope);
+        if(!text||message.content.some(c=>c.type==="text"&&c.text===text))continue;
+        messages[i]={...message,content:[...message.content,{type:"text",text}]};
+        changed=true;
+      }
+      if(changed)return {messages};
+    }catch{/* Never persist reminders in the tool transcript. */}
+  });
   pi.on("tool_call",(event,ctx)=>{
     if(disabled())return;
     try{
@@ -683,6 +717,10 @@ export function register(
         }
         const {facts:matches,linked}=result;
         const sections=event.systemPromptOptions.sections;
+        if(turn&&store().get("proactive:"+turn.scope,false)===true&&canRecall(ctx,turn)){
+          turn.proactive=new ProactiveRecall(reminders);
+          for(const fact of matches)turn.proactive.seen.add(fact.content);
+        }
         if(turn&&observing(ctx,turn)&&!turn.review&&!reviews(turn.scope)&&promotionOn(turn.scope)){
           sections["auto-learn"]+=" For an explicit request to remember a durable fact or standing preference, use manage_skill with action fact or behavior and descriptive content. Inspect or forget automatic notes via project_memory. Never ask for IDs; look them up.";
           const rows=relevantNotes(store(),turn.scope,prompt,!matches.length&&!result.abstained&&!turn.comparison?.miss);
@@ -857,7 +895,10 @@ export function register(
       try{
         if(disabled()||mode(ctx)==="off")throw Error("Disabled");
         const turn=activeTurn?.text===params.query?activeTurn:undefined;
-        const facts=lookup(ctx,params.query,turn).facts.map(x=>x.content).filter(x=>deterministic(x).status==="clean");return {content:[{type:"text",text:JSON.stringify(facts)}],details:{count:facts.length}};}
+        const facts=lookup(ctx,params.query,turn).facts.map(x=>x.content).filter(x=>deterministic(x).status==="clean");
+        if(activeTurn?.proactive&&activeTurn.scope===scopeFor(ctx.cwd))
+          for(const fact of facts)activeTurn.proactive.seen.add(fact);
+        return {content:[{type:"text",text:JSON.stringify(facts)}],details:{count:facts.length}};}
       catch{return {content:[{type:"text",text:"Facts unavailable."}],details:{count:0},isError:true};}
     }
   });
@@ -973,6 +1014,22 @@ export function register(
           return;
         }
         if(cmd==="memory"){
+          if(rest[0]==="proactive"&&rest[1]==="feedback"){
+            const [, ,id,verdict]=rest;
+            if(!id){
+              safe(ctx,JSON.stringify([...reminders].filter(([key])=>s.activeFact(scope,key))));return;
+            }
+            if(!reminders.has(id)||!s.activeFact(scope,id)||!["used","known","outdated"].includes(verdict)){
+              safe(ctx,"Choose a shown project fact ID and used, known or outdated.","warning");return;
+            }
+            reminders.set(id,verdict);
+            safe(ctx,"Session feedback recorded. Reviewed facts unchanged.");return;
+          }
+          if(arg==="proactive on"||arg==="proactive off"){
+            inputTurn=activeTurn=undefined;
+            s.set("proactive:"+scope,arg==="proactive on");
+            safe(ctx,"Project "+arg+". Applies to new interactive requests in proposal mode.");return;
+          }
           if(arg==="compare off"){
             inputTurn=activeTurn=undefined;
             s.setComparison(scope,"");
@@ -1037,11 +1094,11 @@ export function register(
           if(arg==="reset"){cancelLearning();controller?.abort();inputTurn=activeTurn=undefined;s.clearRecall(scope);safe(ctx,"Cleared this project's recall examples, project notes and correction hints.");return;}
           if(!arg||arg==="status"){
             const calibration=s.get("recall-order-model:"+scope,{threshold:null,supported:0,total:0});
-            safe(ctx,JSON.stringify({...calibration,projectIntents:s.intentCoverage(scope),
+            safe(ctx,JSON.stringify({...calibration,proactive:s.get("proactive:"+scope,false),projectIntents:s.intentCoverage(scope),
               comparisonSupport:s.thresholds(scope).support,oneConfirmedLink:!!grantFor(ctx,scope)&&s.adaptiveSupport(scope),
               comparison:!s.comparison(scope).id?"off":grantFor(ctx,scope)?"selected":"different model"}));return;
           }
-          safe(ctx,"Use memory status|reset|thresholds, memory guardian on|off|status, memory decision|embedding provider/model|off [remote], or memory semantic|compare|judge|suggest on|off.","warning");return;
+          safe(ctx,"Use memory status|reset|thresholds, memory proactive on|off, memory guardian on|off|status, memory decision|embedding provider/model|off [remote], or memory semantic|compare|judge|suggest on|off.","warning");return;
         }
         if(["on","off","propose","passive","auto"].includes(cmd)){cancelLearning();inputTurn=activeTurn=undefined;if(cmd==="on")s.set("observe:"+scope,true);s.set("mode:"+scope,cmd==="on"?"propose":cmd==="auto"?"propose":cmd);controller?.abort();safe(ctx,cmd==="auto"?"Background feedback is available. Skill edits still require review.":"Mode: "+mode(ctx));return;}
         if(cmd==="model"||cmd==="classifier"){

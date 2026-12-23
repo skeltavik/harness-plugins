@@ -23,6 +23,29 @@ The project writer receives screened transcript excerpts. Managed skill attachme
 
 By default, the store lives in the Pi agent directory under `autolearn/` with skills under `autolearn/managed-skills/`. Override the locations with `AUTOLEARN_HOME` and `AUTOLEARN_SKILLS_DIR`. A shared root must have a shared state directory and only one compatible writer protocol. Add the absolute managed-skills root to the host's skill discovery settings explicitly. Auto-Learn checks same-name skills against Pi's loaded index, including configured skill paths and installed packages. Use Pi's `/reload` after changing the host's skill configuration.
 
+## Proactive recall during tool use
+
+Enable with `/autolearn on` and `/autolearn memory proactive on` in the project.
+The default is off. Check `/autolearn memory status` or disable with
+`/autolearn memory proactive off`. Changes apply to new interactive requests.
+
+After a top-level read, edit or write, a local lookup uses the filename and
+parent module. A failed operation (including bash) can trigger a lookup by
+diagnostic code such as TS2345. Commands and raw output are never stored or
+sent to a separate model by this feature. A single matching reviewed project
+fact can appear alongside the tool result in the next model context. The
+session provider sees that fact and its ID. The saved tool result is unchanged.
+Ambiguous candidates, potentially truncated results, global facts, unreviewed
+notes and learned abstentions produce no reminder. Existing review and comparison controls still apply.
+
+Each interactive request allows 24 distinct lookups, three reminders and 600
+characters of fact text. The last 64 shown IDs are suppressed on later requests
+in the session. Use `/autolearn memory proactive feedback` to list IDs and
+`/autolearn memory proactive feedback <id> used|known|outdated` to record a
+session verdict. Outdated hides the current reminder on subsequent model calls.
+Verdicts never edit stored knowledge. Inspect with `/autolearn facts` and
+explicitly retire a stale fact with `/autolearn facts delete <id>`.
+
 ## Background feedback
 
 In enabled projects, **feedback runs without a confirmation dialog by default**. Correct Pi in conversation and continue working. You do not need to approve each correction. Auto-Learn can still miss a correction or misunderstand it.
