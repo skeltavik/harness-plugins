@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show Kimi For Coding subscription quota windows in the provider usage meter.
+
 ## [1.0.0]
 
 - Initial modular extraction of `pi-nerd-footer` as a standalone Pi package.

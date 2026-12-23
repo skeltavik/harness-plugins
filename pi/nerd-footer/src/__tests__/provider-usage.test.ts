@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { codexUsage, parseCodexUsage } from "../providers/quota/codex.ts";
+import { kimiCodingUsage, parseKimiCodingUsage } from "../providers/quota/kimi-coding.ts";
 import { openCodeGoUsage, parseOpenCodeGoUsage } from "../providers/quota/opencode-go.ts";
 import { ProviderUsageTracker, type ProviderUsageAdapter } from "../providers/quota/tracker.ts";
 import { createDefaultSettings } from "../settings.ts";
@@ -13,6 +14,11 @@ const codexPayload = { rate_limit: {
 	secondary_window: null,
 } };
 const goPayload = { usage: { rolling: { percent: 0.5 }, weekly: null, monthly: { percent: 100 } } };
+const kimiPayload = {
+	usage: { limit: "100", remaining: "100", resetTime: "2026-12-27T12:59:23.800324Z" },
+	limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "3" } }],
+	usages: { limit_5h: { used_ratio: 0.25 }, limit_month_total: { used_ratio: 0.4 } },
+};
 
 function context(getKey: (id: string) => string | undefined, baseUrl?: string): ExtensionContext {
 	return {
@@ -48,22 +54,51 @@ test("parses just the reported windows, with Codex durations and unscaled Go per
 	expect(parseCodexUsage({ rate_limit: { primary_window: { used_percent: "5" } } })).toEqual([]);
 });
 
+test("normalizes Kimi subscription count and ratio windows without duplicates", () => {
+	expect(parseKimiCodingUsage(kimiPayload)).toEqual([
+		{ kind: "percent", window: { unit: "hour", count: 5 }, remaining: 75 },
+		{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 100 },
+		{ kind: "percent", window: { unit: "month", count: 1 }, remaining: 60 },
+	]);
+	expect(parseKimiCodingUsage({
+		usage: { limit: "200", remaining: "50" },
+		limits: [
+			{ window: { duration: 2, timeUnit: "TIME_UNIT_HOUR" }, detail: { limit: 200, used: 50 } },
+			{ window: { duration: 1, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: "100" } },
+		],
+	})).toEqual([
+		{ kind: "percent", window: { unit: "hour", count: 2 }, remaining: 75 },
+		{ kind: "percent", window: { unit: "day", count: 1 }, remaining: 100 },
+		{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 25 },
+	]);
+	expect(parseKimiCodingUsage({ usages: {
+		limit_7d: { used_ratio: 0.4 }, limit_week: { used_ratio: 0.2 },
+	} })).toEqual([{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 80 }]);
+	expect(parseKimiCodingUsage({ usage: { limit: "100", used: "invalid" } })).toEqual([]);
+	expect(parseKimiCodingUsage({ usages: { limit_5h: { used_ratio: 2 } } })).toEqual([]);
+});
+
 test("loads the first-party endpoints with the corresponding Pi credentials only", async () => {
 	const requests = new Map<string, Headers>();
 	mockFetch((url, init) => {
 		expect(init?.redirect).toBe("error");
 		requests.set(url, new Headers(init?.headers));
-		return Response.json(url.startsWith("https://chatgpt.com/") ? codexPayload : goPayload);
+		return Response.json(url.startsWith("https://chatgpt.com/") ? codexPayload
+			: url.startsWith("https://api.kimi.com/") ? kimiPayload : goPayload);
 	});
-	const ctx = context(id => id === codexUsage.id ? jwt : "fixture-go-key");
+	const ctx = context(id => id === codexUsage.id ? jwt : id === kimiCodingUsage.id ? "fixture-kimi-key" : "fixture-go-key");
 	const signal = new AbortController().signal;
 	expect(await codexUsage.load(ctx, signal)).toEqual(parseCodexUsage(codexPayload));
+	expect(await kimiCodingUsage.load(ctx, signal)).toEqual(parseKimiCodingUsage(kimiPayload));
 	expect(await openCodeGoUsage.load(ctx, signal)).toEqual(parseOpenCodeGoUsage(goPayload));
 	const codexHeaders = requests.get("https://chatgpt.com/backend-api/wham/usage");
 	expect(codexHeaders?.get("Authorization")).toBe(`Bearer ${jwt}`);
 	expect(codexHeaders?.get("ChatGPT-Account-Id")).toBe("fixture-account");
+	expect(requests.get("https://api.kimi.com/coding/v1/usages")?.get("Authorization")).toBe("Bearer fixture-kimi-key");
 	expect(requests.get("https://opencode.ai/zen/go/v1/usage")?.get("Authorization")).toBe("Bearer fixture-go-key");
 	requests.clear();
+	expect(await kimiCodingUsage.load(context(() => undefined), signal)).toEqual([]);
+	expect(await kimiCodingUsage.load(context(() => "proxy-key", "https://proxy.example/"), signal)).toEqual([]);
 	expect(await openCodeGoUsage.load(context(() => undefined), signal)).toEqual([]);
 	expect(await openCodeGoUsage.load(context(() => "proxy-key", "https://proxy.example/"), signal)).toEqual([]);
 	expect(await codexUsage.load(context(() => "not-a-codex-token"), signal)).toEqual([]);
