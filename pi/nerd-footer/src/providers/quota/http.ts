@@ -46,5 +46,12 @@ export async function firstPartyApiKey(
 	if (providerUrl && new URL(providerUrl).origin !== origin) return;
 	const auth = (await registry.getProviderAuth(provider))?.auth;
 	if (auth?.baseUrl && new URL(auth.baseUrl).origin !== origin) return;
-	return auth?.apiKey;
+	if (auth?.apiKey) return auth.apiKey;
+
+	// OAuth providers such as Kimi For Coding expose a bearer header instead of an API key.
+	for (const [name, value] of Object.entries(auth?.headers ?? {})) {
+		if (name.toLowerCase() !== "authorization" || !value) continue;
+		const match = /^Bearer\s+(\S+)$/i.exec(value);
+		if (match) return match[1];
+	}
 }

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show Kimi For Coding subscription quota windows in the provider usage meter.
+- Resolve Kimi For Coding OAuth bearer credentials when polling subscription quota.
 
 ## [1.0.0]
 
