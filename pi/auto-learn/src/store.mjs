@@ -24,6 +24,7 @@ const utf8=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
 export function validExpiry(value){
   return value===null||(Number.isSafeInteger(value)&&value>Date.now()&&value<=8_640_000_000_000_000);
 }
+export const FACT_LOOKUP_LIMIT=8;
 export class Store {
   constructor(stateDir,root){
     mkdirSync(stateDir,{recursive:true,mode:0o700});this.stateDir=realpathSync(stateDir);
@@ -274,7 +275,7 @@ export class Store {
   facts(scope,query){
     const terms=(query.match(/[\p{L}\p{N}]{2,}/gu)??[]).slice(0,20).map(t=>'"'+t+'"');
     if(!terms.length)return [];
-    return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT 8").all(terms.join(" OR "),scope,Date.now())
+    return this.db.prepare("SELECT f.* FROM facts_fts JOIN facts f ON f.id=facts_fts.id WHERE facts_fts MATCH ? AND f.dismissed=0 AND (f.scope=? OR f.scope='global') AND (f.expires_at IS NULL OR f.expires_at>?) ORDER BY bm25(facts_fts) LIMIT ?").all(terms.join(" OR "),scope,Date.now(),FACT_LOOKUP_LIMIT)
       .flatMap(row=>typeof row.id==="string"&&typeof row.content==="string"?[{...row,id:row.id,content:row.content}]:[]);
   }
   feedbackCandidates(scope,query){

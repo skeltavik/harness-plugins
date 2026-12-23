@@ -1,6 +1,6 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { deterministic } from "./security.mjs";
-import type { Store } from "./store.mjs";
+import { FACT_LOOKUP_LIMIT, type Store } from "./store.mjs";
 
 type Result = {
   toolName:string; input:Record<string,unknown>; isError:boolean;
@@ -60,7 +60,8 @@ export class ProactiveRecall {
     if(!cue||this.checked.has(cue.key))return;
     this.checked.add(cue.key);
     const result=db.lookup(scope,cue.query,"",false);
-    if(result.abstained||result.linked)return;
+    // A full page may hide another project match below higher-ranked global hits.
+    if(result.abstained||result.linked||result.facts.length>=FACT_LOOKUP_LIMIT)return;
     const rows:readonly {content:string}[]=result.facts;
     const candidates=rows.filter((f):f is {id:string;content:string}=>
       "id" in f&&typeof f.id==="string"&&"scope" in f&&f.scope===scope&&cue.matches(f.content)&&

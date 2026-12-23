@@ -90,6 +90,18 @@ test("abstain for ambiguous matches, private paths, stale turns and upfront fact
   await start();result("Cargo.lock");assert.equal(render(),undefined);
 });
 
+test("global hits cannot hide a second project match beyond the lookup limit",async t=>{
+  const {p,db,add,start,result,render}=await setup(t);
+  add("Cargo.lock is versioned.");
+  add("Keep the firmware project's separate Cargo.lock in its own directory.");
+  for(let i=0;i<7;i++)add("Cargo.lock "+i,"global");
+  const hits=db.lookup(p.scope,"cargo","",false).facts;
+  assert.equal(hits.length,8);
+  assert.equal(hits.filter(f=>f.scope===p.scope).length,1);
+  await start();result("Cargo.lock");
+  assert.equal(render(),undefined);
+});
+
 test("bound both reminder count and payload across parallel results",async t=>{
   const {add,start,result,render}=await setup(t);
   for(let i=0;i<5;i++)add("TS300"+i+" "+String.fromCharCode(97+i).repeat(i===0?550:14));

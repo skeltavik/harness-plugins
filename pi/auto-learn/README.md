@@ -35,8 +35,8 @@ diagnostic code such as TS2345. Commands and raw output are never stored or
 sent to a separate model by this feature. A single matching reviewed project
 fact can appear alongside the tool result in the next model context. The
 session provider sees that fact and its ID. The saved tool result is unchanged.
-Ambiguous candidates, global facts, unreviewed notes and learned abstentions
-produce no reminder. Existing review and comparison controls still apply.
+Ambiguous candidates, potentially truncated results, global facts, unreviewed
+notes and learned abstentions produce no reminder. Existing review and comparison controls still apply.
 
 Each interactive request allows 24 distinct lookups, three reminders and 600
 characters of fact text. The last 64 shown IDs are suppressed on later requests
