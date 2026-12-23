@@ -2,7 +2,12 @@
   "name": "harness-roam",
   "version": "0.1.0",
   "private": true,
-  "exports": { "./dynamic-context/contract": "./dynamic-context/contract.ts" },
+  "exports": {
+    "./dynamic-context/contract": "./dynamic-context/contract.ts",
+    "./nerd-footer/contract": "./nerd-footer/contract.ts",
+    "./codex-web-search/contract": "./codex-web-search/contract.ts",
+    "./next-prompt/contract": "./next-prompt/contract.ts"
+  },
   "type": "module",
   "peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" },
   "devDependencies": {

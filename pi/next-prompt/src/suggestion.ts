@@ -1,10 +1,10 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-
 type ConversationEntry = {
 	type: string;
 	message?: { role: string; stopReason?: string; content?: unknown };
 };
 
+export const PREDICTION_DELAY_MS = 300;
+const BASE_MAX_TOKENS = 140;
 const MAX_MESSAGES = 6;
 const MAX_MESSAGE_CHARS = 1_000;
 const MAX_CONTEXT_CHARS = 4_000;
@@ -31,7 +31,11 @@ export function conversationExcerpt(branch: readonly ConversationEntry[]): strin
 	return selectExcerpt(() => branch[--cursor]);
 }
 
-type SessionPath = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
+type LinkedEntry = ConversationEntry & { parentId: string | null };
+type SessionPath = {
+	getLeafEntry(): LinkedEntry | undefined;
+	getEntry(id: string): LinkedEntry | undefined;
+};
 
 export function sessionExcerpt(session: SessionPath): string | undefined {
 	// Resolve parents on demand: the selector can typically stop close to the active leaf.
@@ -100,4 +104,39 @@ export function matchingSuffix(suggestion: string | undefined, draft: string, co
 	if (!suggestion || draft.includes("\n") || col !== draft.length ||
 		suggestion.slice(0, draft.length).toLowerCase() !== draft.toLowerCase() || suggestion.length <= draft.length) return;
 	return suggestion.slice(draft.length);
+}
+
+type PredictionModel = {
+	api: string;
+	reasoning: boolean;
+	thinkingLevelMap?: { off?: string | null; minimal?: string | null };
+	maxTokens: number;
+};
+
+export function predictionShape(model: PredictionModel) {
+	const off = model.reasoning ? model.thinkingLevelMap?.off : undefined;
+	const requiresReasoning = model.reasoning === true && off === null;
+	const reasoning = model.thinkingLevelMap?.minimal === null ? "low" as const : "minimal" as const;
+	const maxTokens = requiresReasoning
+		? Math.min(model.maxTokens || Number.MAX_SAFE_INTEGER, Math.max(BASE_MAX_TOKENS + 1024, BASE_MAX_TOKENS * 4))
+		: BASE_MAX_TOKENS;
+	return { off, requiresReasoning, reasoning, maxTokens, timeoutMs: requiresReasoning ? 12_000 : 8_000 };
+}
+
+export function predictionOptions(model: PredictionModel, signal: AbortSignal) {
+	const { off, requiresReasoning, reasoning, maxTokens } = predictionShape(model);
+	return {
+		signal,
+		maxTokens,
+		...(requiresReasoning ? { reasoning } : {}),
+		disableContinuation: true,
+		maxRetries: 0,
+		...(typeof off === "string" && (model.api === "openai-responses" || model.api === "openai-codex-responses" || model.api === "openai-completions")
+			? { onPayload: (payload: unknown) => payload && typeof payload === "object"
+				? model.api !== "openai-completions"
+					? { ...payload, reasoning: { effort: off } }
+					: { ...payload, reasoning_effort: off }
+				: payload }
+			: {}),
+	};
 }

@@ -1,10 +1,10 @@
 # Harness plugins
 
-**Small extensions for Pi.**
+**Extensions for Pi TUI and Pi Roam.**
 
 See model and quota information in your terminal, or pick up the conversation with an editable follow-up.
 
-## Pick a plugin
+## Pick a Pi TUI plugin
 
 | If you want to… | Plugin |
 | --- | --- |
@@ -22,9 +22,28 @@ See model and quota information in your terminal, or pick up the conversation wi
 
 ## Pi Roam
 
-[Dynamic Context](roam/dynamic-context/) is available as a native Roam plugin. From the repository root, run `pi-roam plugin install "$PWD"` and apply the change on the Plugins page. Point Roam at the whole checkout, not the `pi/` or `roam/` subfolder. Only the plugins listed in `chord.plugins` load in Roam. The Pi TUI catalog below is separate.
+Install the **whole checkout**, not the individual folders. Roam loads the native plugins registered in `chord.plugins`; it does not load the Pi TUI extensions or need a terminal profile.
 
-## Pi
+| Plugin | What it adds | Where to configure it |
+| --- | --- | --- |
+| [Dynamic Context](roam/dynamic-context/) | A compact skill index and on-demand `load_skill` | Settings → Agent tools |
+| [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
+| [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
+| [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
+
+**Upgrading from the standalone footer?** Remove the standalone `roam-quotas` source and apply before loading this catalog. Both provide `bram.quotas`; do not install two copies. If the repository is already a source, update it instead of adding it twice.
+
+From the repository root:
+
+```sh
+pi-roam plugin install "$PWD"
+```
+
+Apply on the Plugins page. Keep the checkout in place. Use the plugin switches to choose which ones load. Roam settings and sign-ins are independent of Pi TUI.
+
+Codex Web Search sends the query to OpenAI even when chatting with a local model. It does not attach conversation history. Next Prompt, if enabled, sends excerpts of your message and the final reply to your session model. Both features may consume quota. Nerd Footer checks account limits for supported providers for the owner; a saved reset is only redeemed after confirmation.
+
+## Pi TUI
 
 **Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, Secure Input (Linux), [Proton Pass](pi/proton-pass/) and [Pi SSH](pi/pi-ssh/) (Linux and macOS, requires local setup). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
 

@@ -5,11 +5,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { CustomEditor, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { decorateEditor, supportsGhostText } from "./editor.ts";
-import { INSTRUCTIONS, parseSuggestion, sessionExcerpt } from "./suggestion.ts";
+import { INSTRUCTIONS, parseSuggestion, PREDICTION_DELAY_MS, predictionOptions, predictionShape, sessionExcerpt } from "./suggestion.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
-const PREDICTION_DELAY_MS = 300;
-const BASE_MAX_TOKENS = 140;
 type ChatModel = NonNullable<ExtensionContext["model"]>;
 type ModelSpec = `${string}/${string}`;
 type ModelPreference = "session" | "small" | ModelSpec;
@@ -102,35 +100,11 @@ async function decide(ctx: ExtensionContext, spec: ModelSpec, excerpt: string, s
 	return answer.probability >= 0.5 ? undefined : "no clear next step";
 }
 
-function predictionShape(model: ChatModel) {
-	const off = model.reasoning ? model.thinkingLevelMap?.off : undefined;
-	const requiresReasoning = model.reasoning === true && off === null;
-	const reasoning = model.thinkingLevelMap?.minimal === null ? "low" as const : "minimal" as const;
-	const maxTokens = requiresReasoning
-		? Math.min(model.maxTokens || Number.MAX_SAFE_INTEGER, Math.max(BASE_MAX_TOKENS + 1024, BASE_MAX_TOKENS * 4))
-		: BASE_MAX_TOKENS;
-	return { off, requiresReasoning, reasoning, maxTokens, timeoutMs: requiresReasoning ? 12_000 : 8_000 };
-}
-
 function requestPrediction(ctx: ExtensionContext, model: ChatModel, excerpt: string, signal: AbortSignal) {
-	const { off, requiresReasoning, reasoning, maxTokens } = predictionShape(model);
 	return ctx.modelRegistry.streamSimple(model, {
 		systemPrompt: INSTRUCTIONS,
 		messages: [{ role: "user", content: excerpt, timestamp: Date.now() }],
-	}, {
-		signal,
-		maxTokens,
-		...(requiresReasoning ? { reasoning } : {}),
-		disableContinuation: true,
-		maxRetries: 0,
-		...(typeof off === "string" && (model.api === "openai-responses" || model.api === "openai-codex-responses" || model.api === "openai-completions")
-			? { onPayload: (payload: unknown) => payload && typeof payload === "object"
-				? model.api !== "openai-completions"
-					? { ...payload, reasoning: { effort: off } }
-					: { ...payload, reasoning_effort: off }
-				: payload }
-			: {}),
-	}).result();
+	}, predictionOptions(model, signal)).result();
 }
 
 function saveSettings(dir: string, path: string, settings: Settings): void {

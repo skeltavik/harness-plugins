@@ -1,0 +1,17 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "bram.quotas",
+  "version": "1.2.0",
+  "title": "Nerd Footer for Pi Roam",
+  "description": "Per-user composer footer with thinking colors, context, cache, account limits, saved Codex resets and optional Git and MCP status.",
+  "requires": [
+    "pi.transcript",
+    "pi.things",
+    "pi.harness",
+    "pi.providers",
+    "pi.preferences",
+    "pi.sessions",
+    "pi.vcs",
+    "pi.mcp"
+  ]
+}
