@@ -73,7 +73,8 @@ jobs:
 
   catalog-macos:
     name: Pi catalog / macOS / latest
-    runs-on: macos-latest
+    # The hosted arm64 pool can time out before a job starts.
+    runs-on: macos-26-intel
     if: github.event_name != 'schedule'
     timeout-minutes: 10
     steps:
@@ -95,6 +96,8 @@ jobs:
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
+      - name: Install Proton Pass locked dependencies
+        run: bun install --cwd pi/proton-pass --frozen-lockfile --registry https://registry.npmjs.org --ignore-scripts
       - name: Test Proton Pass platform adapters with isolated fixtures
         run: node --test pi/proton-pass/tests/*.test.mjs
       - name: Check catalog in a disposable Pi profile
