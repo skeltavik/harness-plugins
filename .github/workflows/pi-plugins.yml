@@ -73,7 +73,8 @@ jobs:
 
   catalog-macos:
     name: Pi catalog / macOS / latest
-    runs-on: macos-latest
+    # The hosted arm64 pool can time out before a job starts.
+    runs-on: macos-26-intel
     if: github.event_name != 'schedule'
     timeout-minutes: 10
     steps:
