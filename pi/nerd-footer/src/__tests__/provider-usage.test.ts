@@ -126,6 +126,22 @@ test("loads the first-party endpoints with the corresponding Pi credentials only
 	expect(requests.size).toBe(0);
 });
 
+test("loads Kimi usage with OAuth bearer headers", async () => {
+	const requests: Headers[] = [];
+	mockFetch((_url, init) => {
+		requests.push(new Headers(init?.headers));
+		return Response.json(kimiPayload);
+	});
+	const ctx = {
+		modelRegistry: {
+			getProvider: () => ({ baseUrl: "https://api.kimi.com/coding/v1" }),
+			getProviderAuth: async () => ({ auth: { headers: { Authorization: "Bearer fixture-oauth-token" } } }),
+		},
+	} as unknown as ExtensionContext;
+	expect(await kimiCodingUsage.load(ctx, new AbortController().signal)).toEqual(parseKimiCodingUsage(kimiPayload));
+	expect(requests[0]?.get("Authorization")).toBe("Bearer fixture-oauth-token");
+});
+
 test("Kimi does not send gateway credentials or publish an old account's usage", async () => {
 	const controller = new AbortController();
 	let calls = 0;

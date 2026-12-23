@@ -124,7 +124,9 @@ declare module "@earendil-works/pi-coding-agent" {
 		getContextUsage(): { percent: number | null; contextWindow?: number } | undefined;
 		modelRegistry: {
 			getProvider(provider: string): { baseUrl?: string } | undefined;
-			getProviderAuth(provider: string): Promise<{ auth: { apiKey?: string; baseUrl?: string } } | undefined>;
+			getProviderAuth(provider: string): Promise<{
+				auth: { apiKey?: string; baseUrl?: string; headers?: Record<string, string | null> };
+			} | undefined>;
 		};
 		sessionManager: {
 			getCwd(): string;
