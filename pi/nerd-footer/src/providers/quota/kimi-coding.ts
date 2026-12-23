@@ -2,6 +2,8 @@ import type { ProviderUsageMeter, UsageWindow } from "../../types.ts";
 import { fetchUsageJson, finite, firstPartyApiKey, percentRemaining, record } from "./http.ts";
 import type { ProviderUsageAdapter } from "./tracker.ts";
 
+type PercentMeter = Extract<ProviderUsageMeter, { kind: "percent" }> & { window: UsageWindow };
+
 const ID = "kimi-coding";
 const ORIGIN = "https://api.kimi.com";
 
@@ -31,7 +33,7 @@ function parseWindow(value: unknown): UsageWindow | undefined {
 	}
 }
 
-function countMeter(value: unknown, window: UsageWindow): ProviderUsageMeter | undefined {
+function countMeter(value: unknown, window: UsageWindow): PercentMeter | undefined {
 	const row = record(value);
 	const limit = nonNegativeInteger(row?.limit);
 	if (!row || !limit) return;
@@ -39,11 +41,11 @@ function countMeter(value: unknown, window: UsageWindow): ProviderUsageMeter | u
 	const remaining = nonNegativeInteger(row.remaining);
 	if ((row.used !== undefined && used === undefined) || (row.remaining !== undefined && remaining === undefined)) return;
 	// Proto JSON omits zero-valued counters, so a bare limit represents an untouched window.
-	const effectiveUsed = used ?? (remaining === undefined ? 0 : Math.max(0, limit - remaining));
+	const effectiveUsed = Math.max(used ?? 0, remaining === undefined ? 0 : limit - remaining);
 	return { kind: "percent", window, remaining: percentRemaining((effectiveUsed / limit) * 100) };
 }
 
-function ratioMeter(value: unknown, window: UsageWindow): ProviderUsageMeter | undefined {
+function ratioMeter(value: unknown, window: UsageWindow): PercentMeter | undefined {
 	const usedRatio = finite(record(value)?.used_ratio);
 	if (usedRatio === undefined || usedRatio < 0 || usedRatio > 1) return;
 	return { kind: "percent", window, remaining: percentRemaining(usedRatio * 100) };
@@ -63,11 +65,19 @@ function windowMinutes(window: UsageWindow): number {
 export function parseKimiCodingUsage(payload: unknown): ProviderUsageMeter[] {
 	const root = record(payload);
 	if (!root) return [];
-	const byWindow = new Map<number, ProviderUsageMeter>();
-	const add = (meter: ProviderUsageMeter | undefined, replace = false) => {
-		if (!meter?.window) return;
-		const key = windowMinutes(meter.window);
-		if (replace || !byWindow.has(key)) byWindow.set(key, meter);
+	const byWindow = new Map<string, PercentMeter>();
+	const add = (meter: PercentMeter | undefined, preferWindow = false) => {
+		if (!meter) return;
+		// Calendar months are not fixed 30-day windows.
+		const key = meter.window.unit === "month" ? `month:${meter.window.count}` : `minutes:${windowMinutes(meter.window)}`;
+		const previous = byWindow.get(key);
+		if (!previous) { byWindow.set(key, meter); return; }
+		// Kimi can report stale zero ratios alongside exhausted counters. Use
+		// the more-consumed valid report, but keep canonical ratio window labels.
+		byWindow.set(key, {
+			...(preferWindow ? meter : previous),
+			remaining: Math.min(previous.remaining, meter.remaining),
+		});
 	};
 
 	add(countMeter(root.usage, { unit: "week", count: 1 }));
@@ -82,7 +92,7 @@ export function parseKimiCodingUsage(payload: unknown): ProviderUsageMeter[] {
 	// Newer plans include precise ratios alongside count rows for the same windows.
 	const usages = record(root.usages);
 	for (const [key, window] of RATIO_WINDOWS) add(ratioMeter(usages?.[key], window), true);
-	return Array.from(byWindow.values()).sort((a, b) => windowMinutes(a.window!) - windowMinutes(b.window!));
+	return Array.from(byWindow.values()).sort((a, b) => windowMinutes(a.window) - windowMinutes(b.window));
 }
 
 export const kimiCodingUsage: ProviderUsageAdapter = {

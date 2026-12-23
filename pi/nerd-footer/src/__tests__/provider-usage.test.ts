@@ -73,9 +73,30 @@ test("normalizes Kimi subscription count and ratio windows without duplicates", 
 	]);
 	expect(parseKimiCodingUsage({ usages: {
 		limit_7d: { used_ratio: 0.4 }, limit_week: { used_ratio: 0.2 },
-	} })).toEqual([{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 80 }]);
+	} })).toEqual([{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 60 }]);
 	expect(parseKimiCodingUsage({ usage: { limit: "100", used: "invalid" } })).toEqual([]);
 	expect(parseKimiCodingUsage({ usages: { limit_5h: { used_ratio: 2 } } })).toEqual([]);
+});
+
+test("contradictory Kimi counts and ratios never overstate remaining quota", () => {
+	// Kimi's usage endpoint can return a stale zero ratio despite exhausted counters.
+	expect(parseKimiCodingUsage({
+		usage: { limit: "100", used: "100" },
+		limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "85" } }],
+		usages: { limit_5h: { used_ratio: 0 }, limit_7d: { used_ratio: 0 } },
+	})).toEqual([
+		{ kind: "percent", window: { unit: "hour", count: 5 }, remaining: 15 },
+		{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 0 },
+	]);
+	expect(parseKimiCodingUsage({ usage: { limit: 100, used: 10, remaining: 20 } }))
+		.toEqual([{ kind: "percent", window: { unit: "week", count: 1 }, remaining: 20 }]);
+	expect(parseKimiCodingUsage({
+		limits: [{ window: { duration: 30, timeUnit: "TIME_UNIT_DAY" }, detail: { limit: 100, used: 25 } }],
+		usages: { limit_month_total: { used_ratio: 0.6 } },
+	})).toEqual([
+		{ kind: "percent", window: { unit: "day", count: 30 }, remaining: 75 },
+		{ kind: "percent", window: { unit: "month", count: 1 }, remaining: 40 },
+	]);
 });
 
 test("loads the first-party endpoints with the corresponding Pi credentials only", async () => {
@@ -103,6 +124,29 @@ test("loads the first-party endpoints with the corresponding Pi credentials only
 	expect(await openCodeGoUsage.load(context(() => "proxy-key", "https://proxy.example/"), signal)).toEqual([]);
 	expect(await codexUsage.load(context(() => "not-a-codex-token"), signal)).toEqual([]);
 	expect(requests.size).toBe(0);
+});
+
+test("Kimi does not send gateway credentials or publish an old account's usage", async () => {
+	const controller = new AbortController();
+	let calls = 0;
+	mockFetch(() => { calls++; return Response.json(kimiPayload); });
+	const gateway = {
+		modelRegistry: {
+			getProvider: () => ({ baseUrl: "https://api.kimi.com/coding/v1" }),
+			getProviderAuth: async () => ({ auth: { apiKey: "fixture-gateway-key", baseUrl: "https://proxy.example/" } }),
+		},
+	} as unknown as ExtensionContext;
+	expect(await kimiCodingUsage.load(gateway, controller.signal)).toEqual([]);
+	expect(calls).toBe(0);
+	let key = "fixture-original";
+	const started = Promise.withResolvers<void>();
+	const response = Promise.withResolvers<Response>();
+	mockFetch(() => { started.resolve(); return response.promise; });
+	const pending = kimiCodingUsage.load(context(() => key), controller.signal);
+	await started.promise;
+	key = "fixture-replacement";
+	response.resolve(Response.json(kimiPayload));
+	expect(await pending).toEqual([]);
 });
 
 test("discards a response if credentials change while the request is in flight", async () => {
