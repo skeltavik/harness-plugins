@@ -7,6 +7,8 @@ import { messages, switches, Tools } from "./contract.ts";
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
   toolCard(self, switches[0], {
+    // The collapsed chat activity uses summary, not the Steps panel's describe.
+    summary: (count) => ({ message: messages.message("activity", count), count }),
     describe({ args }) {
       const query = args.kind === "object" ? args.value.query : undefined;
       const object = typeof query === "string" && query.length <= 120 ? query.trim() : "";
