@@ -31,7 +31,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 
-**Upgrading from the standalone footer?** Remove the standalone `roam-quotas` source and apply before loading this catalog. Both provide `bram.quotas`; do not install two copies. If the repository is already a source, update it instead of adding it twice.
+If this repository is already a plugin source, update it instead of installing it again.
 
 From the repository root:
 

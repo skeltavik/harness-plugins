@@ -1,8 +1,8 @@
 # Nerd Footer for Pi Roam
 
-**Remove the standalone Nerd Footer (`roam-quotas`) from Pi Roam's plugin sources and apply that change before enabling this repository's copy.** Both use `bram.quotas` to keep existing preferences. Use only one replacement for `ComposerFooterView`; Roam does not compose replacements. Disable this plugin to return to the built-in footer.
-
 Install the repository root as the plugin source, not this directory. In **Your settings → Nerd Footer**, choose which features to show. The model and thinking controls and the context and cache detail panels stay available.
+
+Enable only one plugin that replaces the composer footer at a time. Disable Nerd Footer to restore the built-in footer.
 
 - **Thinking** colors reflect the selected level.
 - **Context** shows the percentage used and window size. The bar turns amber above 70% and red above 90%.
