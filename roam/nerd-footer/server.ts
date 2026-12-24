@@ -1,12 +1,12 @@
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
-import { FooterOptions } from "./options.ts";
+import { FooterOptions, PreviousDisplay } from "./options.ts";
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { AccountLimits, WorkerLimits, type Snapshot } from "./contract.ts";
 
 // Keep quota information private even in shared sessions. No sign-in material crosses this RPC.
 export default defineFacet((host, plugin) => {
-  plugin.contribute(Preferences, [FooterOptions]);
+  plugin.contribute(Preferences, [FooterOptions, PreviousDisplay]);
   // Coordinate redemptions across sessions, not access to an account's data.
   const pending = new Set<string>();
   const revisions = new Map<string, number>();

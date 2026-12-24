@@ -1,6 +1,6 @@
-import { quotas } from "./plugin.ts";
+import { nerdFooter } from "./plugin.ts";
 
-export const messages = quotas.messages({
+export const messages = nerdFooter.messages({
   en: {
     brand: "Nerd Footer",
     thinkingColor: "Thinking level colors",

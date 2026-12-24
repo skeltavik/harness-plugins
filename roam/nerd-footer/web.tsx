@@ -41,11 +41,9 @@ import {
   type Snapshot,
 } from "./contract.ts";
 import { Glyph } from "./symbol.tsx";
-import { FooterOptions, defaults, type Options } from "./options.ts";
-import {
-  preferenceSection,
-  usePreference,
-} from "@earendil-works/pi-roam/v1/web/preferences";
+import { FooterOptions, PreviousDisplay, defaults, type Options } from "./options.ts";
+import { preferenceSection } from "@earendil-works/pi-roam/v1/web/preferences";
+import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import { RowList, SwitchRow, ErrorLine } from "@earendil-works/pi-roam/v1/web";
 import { Mcp, Branch } from "./extras.tsx";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -71,10 +69,28 @@ type Picker = {
 };
 const NONE = [] as const;
 
+// Read through the person's own Roam preferences. Copy on the first edit,
+// not on mount: opening another tab must never overwrite a newer choice.
+function useDisplay() {
+  const current = useHeld(MyPreferences, { key: FooterOptions.name }, ["current"]);
+  const row = current.kind === "ready" ? current.held.data.current : undefined;
+  const saved = row?.version === FooterOptions.version
+    ? readPreferenceValue(FooterOptions, row) : undefined;
+  const previous = useHeld(
+    MyPreferences, saved === null ? { key: PreviousDisplay.name } : undefined, ["current"],
+  );
+  const prior = previous.kind === "ready" ? previous.held.data.current : undefined;
+  const opts = saved ?? (prior?.version === PreviousDisplay.version
+    ? readPreferenceValue(PreviousDisplay, prior) : undefined);
+  const write = current.kind === "ready" ? current.held.plain.set : undefined;
+  return { opts, write };
+}
+
 function Footer(props: ComposerFooterViewProps) {
   const { BuiltIn, figures, pickers } = props;
   const me = useMe();
-  const [opts] = usePreference(FooterOptions);
+  const { opts } = useDisplay();
+  if (!opts) return <BuiltIn {...props} />;
   const place = isValidElement<{ conversation?: ConversationKey }>(
     props.location,
   )
@@ -507,9 +523,10 @@ function Limits({
 }
 
 function Settings() {
-  const [opts, set] = usePreference(FooterOptions);
+  const { opts, write } = useDisplay();
   const { t } = useMessages(messages);
   const action = useAction();
+  if (!opts || !write) return null;
   return (
     <>
       <RowList>
@@ -520,7 +537,10 @@ function Settings() {
             checked={opts[name]}
             disabled={action.pending}
             onChange={(value) =>
-              void action.run((ctx) => set({ ...opts, [name]: value }, ctx))
+              void action.run((ctx) => write({
+                version: FooterOptions.version,
+                value: { ...opts, [name]: value },
+              }, ctx))
             }
           />
         ))}

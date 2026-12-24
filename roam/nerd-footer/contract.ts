@@ -13,7 +13,7 @@ import {
   type Static,
 } from "@earendil-works/pi-roam/v1";
 import { ProviderId } from "@earendil-works/pi-roam/v1/providers";
-import { quotas } from "./plugin.ts";
+import { nerdFooter } from "./plugin.ts";
 
 const Meter = obj({
   period: oneOf("clock", "week", "month", "long", "short"),
@@ -36,14 +36,14 @@ const read = method(obj({ provider: ProviderId }), Snapshot);
 const selection = { provider: ProviderId, id: creditId };
 const params = { session: SessionId };
 
-export const AccountLimits = quotas.remote("account-limits", {
+export const AccountLimits = nerdFooter.remote("account-limits", {
   version: 2,
   params,
   hostAddress: () => Server(),
   admission: obj({}),
   methods: { read, redeem: method(obj(selection), Redemption) },
 });
-export const WorkerLimits = quotas.remote("worker-limits", {
+export const WorkerLimits = nerdFooter.remote("worker-limits", {
   version: 2,
   params,
   hostAddress: ({ session }) => Session({ session }),
