@@ -33,7 +33,12 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
     await browser.wait(`document.querySelector('${field}')`);
     const panel = "[data-todos-panel]";
     const node = `document.querySelector('${panel}')`;
-    const above = `${node}?.getBoundingClientRect().bottom <= document.querySelector("[data-composer-field]").getBoundingClientRect().top`;
+    const aligned = `(() => {
+      const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
+      const panel = ${node}.getBoundingClientRect();
+      const dot = ${node}.querySelector("button > span").getBoundingClientRect();
+      return panel.bottom <= field.top && Math.abs(dot.left - field.left) < 1 && Math.abs(panel.right - field.right) < 1;
+    })()`;
     assert.equal(await browser.evaluate(node), null);
     await browser.type(field, "Track the work.");
     await browser.enter();
@@ -42,16 +47,17 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
     await browser.reload();
     await browser.wait(`${node}?.innerText.includes("Todos (1/4)")`);
     await browser.wait(`document.querySelector('${field}')`);
-    assert.equal(await browser.evaluate(above), true);
+    assert.equal(await browser.evaluate(aligned), true);
     assert.deepEqual(await browser.evaluate(`Array.from(${node}.querySelectorAll('li'), li => li.innerText)`), items.map(i => i.text));
     await browser.click(panel + " button");
     await browser.wait(`${node}.querySelector('ul').hidden`);
+    assert.equal(await browser.evaluate(aligned), true);
     assert.match(await browser.evaluate<string>(`${node}.innerText`), /Implement the checklist/);
     await browser.click(panel + " button");
     await browser.size(PHONE);
     await browser.wait(`!${node}.querySelector('ul').hidden`);
     assert.equal(await browser.evaluate(`${node}.scrollWidth <= ${node}.clientWidth`), true);
-    assert.equal(await browser.evaluate(above), true);
+    assert.equal(await browser.evaluate(aligned), true);
     await browser.type(field, "Clear the list.");
     await browser.click("[data-composer-send]");
     await browser.wait(`!${node}`);

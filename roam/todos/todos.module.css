@@ -8,7 +8,8 @@
 }
 .panel {
   min-inline-size: 0;
-  max-inline-size: 100%;
+  /* Follow the chat field's outer edges, including in narrow panes. */
+  margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
   color: var(--semantic-color-text-secondary);
   font: var(--semantic-typography-ui-secondary);
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
@@ -34,7 +35,7 @@
   flex: none;
   inline-size: 0.62em;
   block-size: 0.62em;
-  margin-inline: 0.2em;
+  margin-inline-end: 0.4em;
   border-radius: 50%;
   background: currentColor;
 }
@@ -68,7 +69,7 @@
 .panel li::before, .panel li::after {
   content: "";
   position: absolute;
-  inset-inline-start: 0.5em;
+  inset-inline-start: calc(0.31em - var(--semantic-dimension-border-width-default) / 2);
   background: var(--semantic-color-border-secondary);
 }
 .panel li::before {
@@ -79,7 +80,7 @@
 .panel li::after {
   inset-block-start: 50%;
   block-size: var(--semantic-dimension-border-width-default);
-  inline-size: 0.78em;
+  inline-size: 0.97em;
 }
 .panel li span, .hint {
   white-space: nowrap;
