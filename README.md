@@ -30,6 +30,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
+| [Goal](roam/goal/) | Automatically continue a session goal, with an optional token budget | `/goal <objective>` in the main conversation |
 
 If this repository is already a plugin source, update it instead of installing it again.
 

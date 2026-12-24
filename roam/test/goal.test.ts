@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { join } from "node:path";
+import { catalog } from "./catalog.ts";
+import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
+import { owner, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { fauxAssistantMessage as reply, type FauxResponseStep } from "@earendil-works/pi-roam/v1/worker";
+import { answerEvent, FOLLOW, meter, parse, reduce, type Log } from "../goal/engine.ts";
+import { history } from "../goal/worker.ts";
+import { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
+import type { ConversationView, LiveState } from "@earendil-works/pi-roam/v1/worker";
+import { GoalStatus } from "../goal/contract.ts";
+
+function person(log: Log, text: string, id = 1) {
+  return reduce(log, { kind: "person", id, command: parse(text) });
+}
+test("optional budgets and controls", () => {
+  const start = person({}, "/goal --budget 42 check me");
+  assert.equal(meter(start, 1)?.status, "active");
+  assert.equal(meter(start, 2)?.status, "paused");
+  const limited = reduce(start, { kind: "answer", tokens: 42 });
+  assert.equal(meter(limited, 1)?.status, "budget");
+  assert.equal(meter(person(limited, "/goal resume", 2), 2)?.status, "budget");
+  assert.equal(meter(person(limited, "/goal resume --budget 100", 3), 3)?.used, 42);
+  assert.equal(meter(person(start, "/goal clear")), null);
+  assert.equal(meter(person(start, "new question"), 1)?.status, "paused");
+  assert.equal(meter(reduce(start, { kind: "reset" })), null);
+  for (const bad of ["/goal --budget 0 foo", "/goal --budget NaN", "/goal resume 500", "/goal --tokens -10 bad", "/goal --tokens 1k --tokens 1m bad", "/goal --tokens 0 bad", "/goal --tokens 2q bad"]) {
+    assert.equal(parse(bad)?.kind, "invalid");
+  }
+  assert.equal(parse("/goals yes"), undefined);
+  assert.equal(meter(reduce(start, answerEvent(reply("Need input\nGoal: blocked"))), 1)?.status, "blocked");
+  assert.deepEqual(parse("/goal --tokens 50k test"), {kind:"start", objective:"test", budget:50_000});
+  assert.deepEqual(parse("/goal test --tokens=1.5M"), {kind:"start", objective:"test", budget:1_500_000});
+  assert.deepEqual(parse("/goal resume --tokens 15M"), {kind:"resume", budget:15_000_000});
+  assert.equal(meter(person({}, "/goal test"), 1)?.budget, null);
+});
+
+test("no default token, continuation or no-tool limit", () => {
+  let s = person({}, "/goal keep working");
+  for (let i=0; i<1200; i++) {
+    s = reduce(s, { kind:"answer", tokens:10000 });
+    assert.equal(meter(s, 1)?.status, "active");
+    s = reduce(s, {kind:"follow"});
+  }
+  assert.equal(meter(s, 1)?.used, 12_000_000);
+  assert.equal(meter(s, 1)?.rounds, 1200);
+  assert.equal(meter(person(person(s, "/goal pause", 2), "/goal resume", 3), 3)?.budget, null);
+  assert.equal(meter(reduce(s, answerEvent(reply("Verified.\nGoal: complete"))), 1)?.status, "complete");
+});
+
+test("Only direct person inputs can start a loop, and only the armed run can continue", async () => {
+  const { event } = await import("../goal/engine.ts");
+  const { inputDraft } = await import("@earendil-works/pi-roam/v1/harness");
+  const person = {kind: "person", name: "Test", person: "p"} as const;
+  const draft = inputDraft(person as Parameters<typeof inputDraft>[0], "/goal check", []);
+  const entry = { ...draft.entry, id: 1, conversationId: 1, model: [{role:"user", content:draft.content, timestamp:1}] } as
+    unknown as import("@earendil-works/pi-roam/v1/worker").EntryRecord;
+  const e = event(entry);
+  assert.ok(e && e.kind === "person" && e.command?.kind === "start");
+  assert.equal(event({ ...entry, kind: "pi.user" }), undefined);
+  assert.equal(event({ ...entry, data: {author:{kind:"agent"}} }), undefined);
+  assert.equal(event({ ...entry, kind: "pi.compaction" }), undefined);
+  const a = reply("Working");
+  a.usage = { ...a.usage, totalTokens: 0, input: 1, output: 5, cacheWrite: 10, cacheRead: 20,
+    cacheWrite1h: 2, reasoning: 3 };
+  assert.equal(answerEvent(a).tokens, 36);
+  const state = reduce({}, e);
+  assert.equal(meter(state, 2)?.status, "paused");
+  assert.equal(meter(state)?.status, "paused");
+});
+
+test("real Roam worker, scripted model: continuation, completion, pause, restart, resume, clear", async testCase => {
+  const { repo } = await catalog(testCase);
+  const root = join(repo, "roam/goal");
+  const server = await testServer({plugins: [repo, TEST_MODEL_PROVIDER]}, ctx);
+  try {
+    const h = await testHarness(server, { plugins: [root], settings: "agent thing" }, ctx);
+    try {
+      const prompts: string[] = [];
+      const step = (text: string): FauxResponseStep => ({ messages }) => {
+        prompts.push(JSON.stringify(messages.at(-1)));
+        return reply(text);
+      };
+      async function ask(input: string, ...answers: string[]) {
+        const before = prompts.length;
+        h.respond(answers.map(step));
+        const result = await h.ask(input, ctx);
+        assert.equal(result.status, "done", JSON.stringify(result));
+        assert.equal(prompts.length - before, answers.length, JSON.stringify({prompts, errors:h.errors}));
+        const root = await (await h.harness(ctx)).durable.root(ctx);
+        return meter(await history()(root.id, root, ctx));
+      }
+      assert.equal(await ask("normal", "hello"), null);
+      const done = await ask("/goal Build it", "first step", "Verified.\nGoal: complete");
+      assert.match(prompts[1]!, /Goal mode/);
+      assert.equal(done?.status, "complete");
+      assert.equal(done?.rounds, 1);
+      const root = await (await h.harness(ctx)).durable.root(ctx);
+      const entries = (await root.entries({}, 20, undefined, ctx)).items;
+      assert.ok(entries.some(e => e.model?.[0]?.content === FOLLOW));
+      assert.equal((await ask("/goal Check this", "Explain?\nGoal: blocked"))?.status, "blocked");
+      await h.restart(ctx);
+      assert.equal((await ask("/goal status", "blocked"))?.objective, "Check this");
+      assert.match(prompts.at(-1)!, /Goal control only/);
+      assert.equal((await ask("/goal pause", "paused"))?.status, "paused");
+      assert.equal((await ask("/goal resume", "Check ok\nGoal: complete"))?.status, "complete");
+      assert.equal(await ask("/goal clear", "cleared"), null);
+      assert.equal(await ask("normal", "hello"), null);
+      const long = await ask("/goal keep going", ...Array(12).fill("partial"), "Verified.\nGoal: complete");
+      assert.equal(long?.status, "complete");
+      assert.equal(long?.rounds, 12);
+      assert.equal(long?.budget, null);
+      assert.equal((await ask("/goal --tokens 1 bounded", "partial"))?.status, "budget");
+      const settings = (await h.host.registry(SessionSettings, ctx)).value;
+      assert.ok(settings?.known);
+      assert.deepEqual(h.errors, []);
+      await h.close(ctx);
+      const principal = await owner(server, ctx);
+      await server.host.root(async scope => {
+        const status = await scope.get(GoalStatus, { session: h.session, conversation: settings.main });
+        const agent = await scope.get(AgentConversation, { session: h.session, conversation: settings.main });
+        await agent.submit!({ parts: ["/goal --tokens 1 bounded"], whenBusy: "followUp", requestId: "test-meter" }, scope);
+        await until(agent.view!, value => {
+          const v = value as ConversationView | null;
+          return !!v && !(v.docs["pi.live"] as LiveState)?.run && v.entries.at(-1)?.kind === "pi.assistant";
+        }, scope);
+        const value = await status.inspect!({}, scope);
+        assert.equal(value?.status, "budget");
+        assert.equal(value?.budget, 1);
+        assert.equal(value?.objective, "bounded");
+      }, ctx, { principal });
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
+});

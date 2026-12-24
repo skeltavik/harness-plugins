@@ -1,0 +1,11 @@
+{
+  "name": "bram.goal",
+  "version": "0.1.0",
+  "title": "Goal",
+  "description": "Session goals with automatic continuation, optional token budgets, manual pause and a live token meter.",
+  "requires": [
+    "pi.harness",
+    "pi.sessions",
+    "pi.transcript"
+  ]
+}

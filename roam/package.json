@@ -6,7 +6,8 @@
     "./dynamic-context/contract": "./dynamic-context/contract.ts",
     "./nerd-footer/contract": "./nerd-footer/contract.ts",
     "./codex-web-search/contract": "./codex-web-search/contract.ts",
-    "./next-prompt/contract": "./next-prompt/contract.ts"
+    "./next-prompt/contract": "./next-prompt/contract.ts",
+    "./goal/contract": "./goal/contract.ts"
   },
   "type": "module",
   "peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" },
