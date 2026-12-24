@@ -1,3 +1,7 @@
+## [0.3.0]
+
+- Manage objectives with the native `goal` tool instead of slash commands. Preserve existing objectives and the footer.
+
 ## [0.2.0]
 
 - Move Goal into the composer footer with an elapsed timer or compact token budget. Open the flag for details.

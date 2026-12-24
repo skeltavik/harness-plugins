@@ -5,7 +5,7 @@ import type { ModelId } from "@earendil-works/pi-roam/v1/providers";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
-  BROWSER_SKIP, PHONE, DESKTOP, openPage, owner, testModelProvider, TEST_MODEL_PROVIDER,
+  BROWSER_SKIP, callAnswer, PHONE, DESKTOP, openPage, owner, testModelProvider, TEST_MODEL_PROVIDER,
 } from "@earendil-works/pi-roam/v1/testing";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { FooterOptions, PreviousDisplay } from "../nerd-footer/options.ts";
@@ -18,7 +18,10 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
   try {
     const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
     const provider = await testModelProvider(server, {
-      workspace: pi, by: principal, script: ["Goal: complete", "Cleared."],
+      workspace: pi, by: principal, script: [
+        callAnswer("goal", { action: "start", tokens: 50000, objective: "test the entire application" }),
+        callAnswer("goal", { action: "complete" }), "Verified.", callAnswer("goal", { action: "clear" }), "Cleared.",
+      ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
       workspace: pi, name: "Test", by: { kind: "person", person: principal.person },
@@ -30,7 +33,7 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     const badge = "[data-composer-footer] [data-goal-status]";
     const node = `document.querySelector('${badge}')`;
     assert.equal(await browser.evaluate(node), null);
-    await browser.type(field, "/goal --tokens 50k test the entire application");
+    await browser.type(field, "Test the entire application as a goal.");
     await browser.enter();
     await browser.wait(`${node}?.dataset.goalStatus === "complete"`);
     assert.match(await browser.evaluate<string>(`${node}.textContent`), /50K/);
@@ -50,7 +53,7 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     await browser.escape();
     await browser.size(PHONE);
     await browser.wait(`${node}?.offsetWidth > 0 && ${node}.offsetWidth < 45`);
-    await browser.type(field, "/goal clear");
+    await browser.type(field, "Clear my goal.");
     await browser.click("[data-composer-send]");
     await browser.wait(`!${node}`);
     assert.deepEqual(browser.errors, []);

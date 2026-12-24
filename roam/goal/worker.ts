@@ -1,19 +1,21 @@
-import { type Context, contribute, defineFacet, until } from "@earendil-works/pi-roam/v1";
-import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { type Context, contribute, defineFacet, int, invalid, nul, obj, oneOf, opt, str, union, until } from "@earendil-works/pi-roam/v1";
+import { conversationId, conversationKey, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import {
   admitBySessionAccess, type ConversationId, type Cursor, defineExtension, type EntryId,
   GenerationTask, type GenerationHooks, hook, type HookApi, LiveDoc,
 } from "@earendil-works/pi-roam/v1/worker";
-import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { GoalStatus } from "./contract.ts";
-import { answerEvent, event, FOLLOW, type Log, meter, prompt, reading, reduce } from "./engine.ts";
+import { answered, defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
+import { GoalStatus, Reading } from "./contract.ts";
+import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
 // A projection, not a second store. On worker restart read back to the last start/clear/reset.
 // Keep only compact events while paging; never retain transcript entries, images or tool results.
-export function history() {
+export function history(boundary?: Boundary) {
   let cache: { id: ConversationId; last: EntryId; log: Log } | undefined;
   return async (id: ConversationId, source: Pick<HookApi, "entries">, ctx: Context): Promise<Log> => {
+    const through = await boundary?.(id, ctx);
     const old = cache?.id === id ? cache : undefined;
     let last: EntryId | undefined;
     let cursor: Cursor | undefined;
@@ -28,7 +30,7 @@ export function history() {
         if (entry.conversationId !== id) break scan;
         last ??= entry.id;
         if (entry.id === old?.last) { base = old.log; break scan; }
-        const item = event(entry);
+        const item = event(entry, through);
         if (!item) continue;
         events.push(item);
         if (item.kind === "reset" || (item.kind === "person" &&
@@ -72,21 +74,67 @@ export function handlers(read: ReturnType<typeof history>, main: (id: Conversati
 }
 
 export default defineFacet(host => {
-  const read = history();
   contribute(host, goal.id("logic"), self => {
     const settings = self.registry(SessionSettings);
+    const harness = self.registry(SessionHarness);
+    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value));
     const main = (id: ConversationId) => {
       const now = settings.value;
       return !!now?.known && !now.ended && now.main === conversationKey(id);
     };
+    const tool = defineTool({
+      name: "goal", direct: true, scope: "main", executionMode: "sequential",
+      description: "Manage the main conversation's autonomous objective. Read status freely. " +
+        "Only start or resume when the person asks for autonomous follow-through; it can keep running without a limit. " +
+        "start replaces the goal and needs objective. Optional tokens is a positive total budget for start or resume. " +
+        "Resume keeps usage. Call complete after verification, block when stuck, pause to stop or clear to forget.",
+      parameters: obj({
+        action: oneOf("status", "start", "pause", "resume", "clear", "complete", "block"),
+        objective: opt(str({ min: 1, max: 16000 })), tokens: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
+      }),
+      structuredOutputSchema: obj({ goal: union([Reading, nul()]), note: opt(str()) }),
+      async execute({ action, objective, tokens }, api, ctx) {
+        const id = api.conversationId;
+        const open = harness.value;
+        if (!open || !main(id)) throw invalid("args", "Goal is only available in the main conversation.");
+        if (action === "start" ? !objective?.trim() : objective !== undefined)
+          throw invalid("args", "Only start takes a non-empty objective.");
+        if (tokens !== undefined && action !== "start" && action !== "resume")
+          throw invalid("args", "Only start and resume take tokens.");
+        const source = await open.durable.conversation(id, ctx);
+        if (!source) throw invalid("args", "Conversation is not available.");
+        const live = (await api.snapshot(LiveDoc, id, ctx))?.run;
+        if (action !== "status") {
+          const command: Command = action === "start" ? { kind: action, objective: objective!.trim(), budget: tokens ?? null }
+            : action === "resume" && tokens !== undefined ? { kind: action, budget: tokens } : { kind: action };
+          const at = api.now();
+          await api.commit(async tx => {
+            if (!main(id) || !live?.first || (await tx.doc(LiveDoc, id)).run?.taskId !== live.taskId)
+              throw invalid("args", "The calling run has ended.");
+            // A subagent report, another session or a scheduled plugin send
+            // cannot by itself authorize an unbounded run.
+            if (action === "start" || action === "resume") {
+              const first = await tx.entry(live.first);
+              if (!first || first.kind !== INPUT_ENTRY || inputAuthor(first)?.kind !== "person")
+                throw invalid("args", "Starting or resuming needs a person-initiated run.");
+            }
+            await tx.appendEntry(GoalEntry, id, { data: { command, at } });
+          }, ctx);
+        }
+        const log = await read(id, source, ctx);
+        const note = action !== "status" && log.command?.note;
+        return answered({ goal: reading(log, live?.first, api.now()), ...(note ? { note } : {}) });
+      },
+    });
     self.contribute(HarnessPlugins, [defineExtension({
-      name: goal.id("loop"), hooks: [hook(GenerationTask, handlers(read, main))],
+      name: goal.id("loop"), tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
     })]);
   });
 
   host.serve(GoalStatus, ({ conversation }, _principal, _admitted, self) => {
     const harness = self.registry(SessionHarness);
     const settings = self.registry(SessionSettings);
+    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value));
     return {
       async inspect(_args, ctx) {
         const open = await until(harness, value => !!value, ctx);

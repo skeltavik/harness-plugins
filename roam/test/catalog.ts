@@ -12,7 +12,7 @@ export async function catalog(testCase: TestContext) {
   testCase.after(() => rm(repo, { recursive: true, force: true }));
   const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
   for (const file of [
-    "package.json", "roam/package.json", ...manifest.chord.plugins,
+    "package.json", "roam/package.json", "roam/shared", ...manifest.chord.plugins,
     "pi/codex-compact/src/protocol.ts", "pi/dynamic-context/src/core.ts", "pi/codex-web-search/src/core.ts", "pi/next-prompt/src/suggestion.ts",
   ]) {
     await cp(join(source, file), join(repo, file), { recursive: true });

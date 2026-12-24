@@ -5,7 +5,12 @@ import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { type Api, type EntryId, type EntryRecord, fauxAssistantMessage, type HookApi, type Model,
   type Models, type Message } from "@earendil-works/pi-roam/v1/worker";
 import { automatic, checked, foreground, prefixEnd, project, summaryItem, threshold, type Route } from "../codex-compact/remote.ts";
-import { change } from "../codex-compact/settings.ts";
+import { join } from "node:path";
+import { catalog } from "./catalog.ts";
+import { testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { CompactEntry, legacy } from "../codex-compact/settings.ts";
 import { hooks } from "../codex-compact/worker.ts";
 import { handlers, history } from "../goal/worker.ts";
 
@@ -101,7 +106,7 @@ function world() {
 
 test("Goal survives threshold compaction, native boundary replay and tool-free continuation", async () => {
   const { generation, compaction, api, entries } = world();
-  const goal = handlers(history(), () => true);
+  const goal = handlers(history(async () => 1), () => true);
   const cut = { reason: "threshold" as const, entries, messages, firstKept: 2 as EntryId };
   const decision = await compaction.beforeCompact!(cut, api, ctx);
   assert.equal(decision?.kind, "summary");
@@ -132,31 +137,116 @@ test("manual compaction stays native; failure falls back without starting anothe
 });
 
 test("settings and automatic threshold, command consumption and cache reset", async () => {
-  const id = 1 as EntryId;
   assert.equal(threshold(10000), 9000);
   assert.equal(threshold(10000, 20000), 9000);
   assert.equal(threshold(10000, 1500), 1500);
-  assert.equal(change({enabled:true}, id, "threshold 1").command?.value, "invalid");
-  const { api, generation, calls, entries } = world();
+  assert.equal(legacy(person("/codex-compact threshold 1", 1)), undefined);
+  const { api, generation, calls, entries, control } = world();
+  const tool = control(() => ({ durable: { conversation: async () => api } }) as unknown as OpenHarness);
+  const queue = () => tool.execute({ action:"v2" }, api as unknown as Parameters<typeof tool.execute>[1], ctx);
+  function update(data: EntryRecord["data"]) {
+    entries.push({kind:CompactEntry.kind, data, id:entries.length + 1, conversationId:1} as EntryRecord);
+  }
   async function send(text: string, inputBody = body) {
     entries.push(person(text, entries.length + 1));
     await generation.beforeRequest!({messages}, api, ctx);
     return generation.beforeProviderRequest!({payload:inputBody, model:sent}, api, ctx);
   }
   assert.equal(await send("/codex-compact v2"), undefined);
+  assert.equal(await send("just text"), undefined);
+  assert.equal(calls.length, 0);
+  await queue();
   assert.ok(await send("new"));
   assert.equal(calls.length, 1);
   assert.ok(await send("again"));
   assert.equal(calls.length, 1);
-  assert.equal(await send("/codex-compact reset"), undefined);
+  update({action:"reset"});
   assert.equal(await send("again"), undefined);
-  await send("/codex-compact threshold 1024");
+  update({action:"threshold", tokens:1024});
   entries.push(person("new exchange", entries.length + 1));
   const big = fauxAssistantMessage("old");
   big.usage = { ...big.usage, totalTokens: 1100 };
   await generation.beforeRequest!({messages:[big]}, api, ctx);
   assert.ok(await generation.beforeProviderRequest!({payload:body, model:sent}, api, ctx));
   assert.equal(calls.length, 2);
-  await send("/codex-compact off");
+  update({action:"off"});
   assert.equal(await send("new"), undefined);
+});
+
+test("agent controls persist, reject invalid thresholds and never queue V2 on another provider", async t => {
+  const { repo } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, { plugins: [join(repo, "roam/codex-compact")], settings: "agent thing" }, ctx);
+    try {
+      async function call(action: string, tokens?: number | string, nested = false) {
+        const args = { action, ...(tokens === undefined ? {} : { tokens }) };
+        const tool = nested ? fauxToolCall("codemode", { code: "return await tools.codex_compact(" + JSON.stringify(args) + ")" })
+          : fauxToolCall("codex_compact", args);
+        h.respond([fauxAssistantMessage([tool], { stopReason:"toolUse" }), fauxAssistantMessage("Done.")]);
+        assert.equal((await h.ask("Compact settings", ctx)).status, "done");
+        return h.results().at(-1)!;
+      }
+      const read = async (action: string, tokens?: number | string) => {
+        const result = await call(action, tokens);
+        assert.equal(result.isError, false, result.text);
+        return JSON.parse(result.text);
+      };
+      assert.equal((await read("v2")).nextV2, false);
+      assert.equal((await read("threshold", 50000)).cap, 50000);
+      assert.equal((await call("threshold", 12)).isError, true);
+      assert.equal((await call("off", 5000)).isError, true);
+      const off = await call("off", undefined, true);
+      assert.equal(off.isError, false, off.text);
+      assert.match(off.text, /"mode":\s*"off"/);
+      h.respond([fauxAssistantMessage("No tool.")]);
+      await h.ask("/codex-compact on", ctx);
+      await h.restart(ctx);
+      const old = await read("status");
+      assert.equal(old.mode, "off");
+      assert.equal(old.cap, 50000);
+      assert.equal((await read("reset")).enabled, false);
+      assert.equal((await read("on")).mode, "unavailable on this provider");
+      assert.equal((await read("threshold", "auto")).cap, undefined);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
+});
+
+test("migration keeps previous settings and a paused objective, but never reinterprets new slash text", async t => {
+  const { repo } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, {
+      plugins: [join(repo, "roam/goal"), join(repo, "roam/codex-compact")], settings: "agent thing",
+    }, ctx);
+    try {
+      const root = await (await h.harness(ctx)).durable.root(ctx);
+      await root.commit(async tx => {
+        for (const text of ["/codex-compact threshold 34567", "/goal --tokens 20k old objective", "/goal pause"]) {
+          const { kind, model, data } = person(text, 1);
+          await tx.appendEntry(root.id, { kind, model, data });
+        }
+      }, ctx);
+      async function inspect() {
+        h.respond([fauxAssistantMessage([
+          fauxToolCall("goal", {action:"status"}), fauxToolCall("codex_compact", {action:"status"}),
+        ], { stopReason:"toolUse" }), fauxAssistantMessage("Checked.")]);
+        await h.ask("Inspect both.", ctx);
+        const [goal, compact] = h.results().slice(-2).map(r => JSON.parse(r.text));
+        assert.equal(goal.goal.meter.objective, "old objective");
+        assert.equal(goal.goal.meter.status, "paused");
+        assert.equal(goal.goal.meter.budget, 20000);
+        assert.equal(compact.cap, 34567);
+      }
+      await inspect();
+      for (const text of ["/goal clear", "/codex-compact threshold auto"]) {
+        h.respond([fauxAssistantMessage("Plain text.")]);
+        await h.ask(text, ctx);
+      }
+      await h.restart(ctx);
+      await inspect();
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
 });

@@ -8,7 +8,7 @@ const Meter = obj({
 });
 export type Meter = Static<typeof Meter>;
 
-const Reading = obj({ meter: Meter, elapsedMs: int() });
+export const Reading = obj({ meter: Meter, elapsedMs: int() });
 export type Reading = Static<typeof Reading>;
 
 export const GoalStatus = goal.remote("status", {

@@ -1,26 +1,24 @@
 # Goal
 
-Native Pi Roam plugin inspired by [pi-goal](https://www.npmjs.com/package/pi-goal). No CLI extension or external service required.
+Ask the main agent in plain language: “Keep working until all tests pass, with a total budget of 50,000 tokens.” Ask it to pause, resume, report progress or clear the goal. **Stop** interrupts immediately. Hover over the footer flag for a live read without sending a message. The flag displays elapsed time or used / total tokens.
 
-In the main conversation, type:
+## Agent tool
 
-- `/goal Run the tests and fix the failing cases` — set or replace the goal and begin.
-- `/goal --tokens 50k Review the migration` — optionally set a total token threshold. Supports `k` and `m` suffixes. The old `--budget` spelling still works.
-- `/goal status` or `/goal` — request a summary. For a live read without sending a message, hover over or click the flag in the composer footer. Without a budget it shows elapsed time, excluding pauses between runs. With a budget it shows used / total tokens.
-- `/goal pause` — pause when the input reaches the agent. Use **Stop** to interrupt immediately.
-- `/goal resume` — explicitly re-arm an unfinished goal with the remaining budget.
-- `/goal resume --tokens 750k` — set a new total threshold and re-arm. This does not reset usage.
-- `/goal clear` — remove the tracked goal, not the transcript.
+The main agent can call `goal` directly or in Code Mode, e.g. `await tools.goal({action: "status"})`. The response contains the goal (meter and elapsed milliseconds) or null, and an optional note.
+
+- `start` replaces the current goal. Supply `objective` and optionally a positive integer `tokens`.
+- `status` only reads. `pause` stops automatic continuation; `resume` retains usage and optionally sets a new **total** token threshold.
+- `complete` records verified work, `block` records a blocker. Both end automatic continuation. `clear` removes the goal, not the transcript.
 
 ## Runtime
 
-Only direct person messages in the session's main conversation can arm the loop. Each command is an ordinary input and can cost a model turn. Queued messages take precedence over automatic continuation. Other messages (including status) interrupt automatic work; resume explicitly. No scheduling while idle. Subagents have no loop of their own.
+Starting or resuming requires a person-initiated run in the main conversation. The agent should do so only when asked. New person messages interrupt autonomous work; asking for a report is still a new message. A stopped or interrupted run never restarts on its own.
 
-The worker uses Durable's beforeRequest and onYield hooks. It asks for evidence and a final line of `Goal: complete` or `Goal: blocked`. These are model reports, not an independent verification. An unmarked final answer may trigger another turn. **By default there is no token or round limit, even across consecutive answers without tool calls.** This can incur ongoing costs until you stop the run, the model reports completion or a blocker, or another interruption occurs. A failed or interrupted run never starts another one automatically.
+Durable's beforeRequest and onYield hooks remind the agent and continue the active goal. Completion is an agent report, not independent verification. Final answers ending in `Goal: complete` or `Goal: blocked` also stop the loop for compatibility. **By default there is no token or round limit, even across consecutive answers without tool calls.** This can incur ongoing costs.
 
 An explicitly chosen budget is a **soft limit on automatic continuation**, not a spending cap. The meter counts recorded main-assistant usage while active, including cache tokens, not separate subagent, compaction, or auxiliary requests. Ongoing requests and tool rounds can exceed it. No model calls are made for the meter.
 
-State is reconstructed from the conversation log, never from embedded sender text or tool outputs. A cold read searches back to the most recent start, clear or context reset. Compaction alone does not clear a goal.
+State is reconstructed from typed control entries in the conversation log. Pre-upgrade person commands are read only up to the persisted migration boundary. New slash text has no special meaning. A cold read searches back to the most recent start, clear or context reset. Compaction alone does not clear a goal.
 
 ## Development
 

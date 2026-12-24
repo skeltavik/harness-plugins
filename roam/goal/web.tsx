@@ -3,7 +3,7 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { type ConversationView, type LiveState, Popover, usePopup, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
-import { composerPart, type ComposerButtonProps, type TextSourceProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { composerPart, type ComposerButtonProps, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
 import { GoalStatus, type Reading } from "./contract.ts";
 import { elapsed, tokens } from "./format.ts";
@@ -12,37 +12,27 @@ import { goal } from "./plugin.ts";
 
 const messages = goal.messages({
   en: {
-    title: "Goal", hint: "Set an objective · status, pause, resume, clear",
+    title: "Goal",
     active: "Pursuing goal", paused: "Goal paused", blocked: "Goal blocked", complete: "Goal achieved",
     budget: "Goal unmet", unlimited: "no limit",
-    more: "Automatic continuations", help: "Type /goal status, pause, resume or clear. Stop interrupts the current run.",
+    more: "Automatic continuations", help: "Ask the agent to pause, resume or clear the goal. Stop interrupts immediately.",
   },
   nl: {
-    title: "Doel", hint: "Stel een doel in · status, pause, resume, clear",
+    title: "Doel",
     active: "Doel actief", paused: "Doel gepauzeerd", blocked: "Doel geblokkeerd", complete: "Doel bereikt",
     budget: "Budget bereikt", unlimited: "onbeperkt",
-    more: "Automatische vervolgrondes", help: "Typ /goal status, pause, resume of clear. Stop onderbreekt de huidige run.",
+    more: "Automatische vervolgrondes", help: "Vraag de agent om het doel te pauzeren, hervatten of wissen. Stop onderbreekt meteen.",
   },
 });
 
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
   composerPart(self, { slot: "footer", part: goal.id("meter"), component: Indicator });
-  composerPart(self, {
-    slot: "suggestions", part: goal.id("command"), trigger: { character: "/", position: "start" },
-    completes: { kind: "text", title: messages.message("title"), source: Suggestion },
+  toolCard(self, "goal", {
+    describe: () => ({ kind: "tool", verb: messages.message("title") }),
+    summary: count => ({ message: messages.message("title"), count }),
   });
 });
-
-function Suggestion({ query, report }: TextSourceProps) {
-  const { t } = useMessages(messages);
-  const hint = t("hint");
-  useEffect(() => {
-    const item = { key: "goal", label: "goal", hint, score: 100, insert: "/goal " };
-    report({ query, done: true, items: "goal".startsWith(query.toLowerCase()) ? [item] : [] });
-  }, [query, report, hint]);
-  return null;
-}
 
 function Indicator({ where: { session, conversation } }: ComposerButtonProps) {
   if (!session || !conversation) return null;

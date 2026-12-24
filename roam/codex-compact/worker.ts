@@ -1,31 +1,33 @@
-import { type Context, contribute, defineFacet, reportError } from "@earendil-works/pi-roam/v1";
+import { type Context, contribute, defineFacet, bool, int, invalid, lit, obj, oneOf, opt, reportError, str, union } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
   type Api, type CompactionHooks, CompactionTask, defineExtension, type GenerationHooks,
-  GenerationTask, hook, type HookApi, LiveDoc, type Model, recordUsage, type Usage,
+  GenerationTask, hook, type HookApi, type Model, recordUsage, type Usage,
 } from "@earendil-works/pi-roam/v1/worker";
-import { HarnessPlugins, type InterfaceHeld, SessionHarness, SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { answered, defineTool, type OpenHarness, HarnessPlugins, type InterfaceHeld, SessionHarness, SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { compact } from "./plugin.ts";
 import { automatic, type Cache, checked, estimate, foreground, official, project, type Route, sameRoute, threshold } from "./remote.ts";
-import { controls, help, type Settings } from "./settings.ts";
+import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
+import { CompactEntry, controls, type Settings } from "./settings.ts";
 
 type Target = { provider: string; id: string; account: object };
-type Selected = (api: HookApi) => Target | undefined;
+type Request = Pick<HookApi, "conversationId" | "models" | "agent">;
+type Selected = (api: Request) => Target | undefined;
 type State = {
-  scope: string; account?: object; cache: Cache; head?: number; queued?: number; handled?: number;
+  scope: string; account?: object; cache: Cache; head?: number; queued?: boolean;
   paused?: boolean; last: string;
 };
 
-type RecordSpend = (api: HookApi, model: Model<Api>, usage: Usage, ctx: Context) => Promise<void>;
-export function hooks(main: (api: HookApi) => boolean, selected: Selected, record?: RecordSpend) {
-  const read = controls();
+type RecordSpend = (api: Request, model: Model<Api>, usage: Usage, ctx: Context) => Promise<void>;
+export function hooks(main: (api: Request) => boolean, selected: Selected, record?: RecordSpend, boundary?: Boundary) {
+  const read = controls(boundary);
   let current: State | undefined;
-  let attempt: { task: number; state: State; due: boolean; command: boolean; replayed?: boolean } | undefined;
+  let attempt: { task: number; state: State; due: boolean; replayed?: boolean } | undefined;
 
-  async function resolve(api: HookApi, ctx: Context) {
+  async function resolve(api: Request, source: Pick<HookApi, "entries">, ctx: Context) {
     if (!main(api)) return;
-    const settings = await read(api, ctx);
+    const settings = await read(api.conversationId, source, ctx);
     const target = selected(api);
     const ref = (await api.agent(ctx)).model;
     const model = target && ref?.provider === target.provider && ref.modelId === target.id
@@ -59,33 +61,22 @@ export function hooks(main: (api: HookApi) => boolean, selected: Selected, recor
     async beforeRequest({ messages }, api, ctx) {
       if (!main(api)) return;
       attempt = undefined;
-      const resolved = await resolve(api, ctx);
+      const resolved = await resolve(api, api, ctx);
       if (!resolved) return;
       const { state, settings, route } = resolved;
-      const cmd = settings.command;
-      const run = cmd && (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run;
-      const control = cmd && run?.first && cmd.id >= run.first ? cmd : undefined;
       const limit = route && threshold(route.model.contextWindow, settings.cap);
-      const enabled = !!(route && settings.enabled && !state.paused && limit);
-      if (enabled) attempt = { task: api.taskId, state, command: !!control, due: !control && estimate(messages) >= limit! };
-      if (!control) return;
-      if (control.value === "v2" && enabled && state.handled !== control.id) {
-        state.queued = control.id;
-        state.handled = control.id;
-      }
-      const content = control.value === "invalid" ? help : status(settings, state, route?.model, limit);
-      return { messages: [...messages, { role: "user", timestamp: api.now(),
-        content: '<sender kind="plugin" name="Codex Compact"/>\nControl only. Report this status briefly in the user’s language. Do not execute tasks or call tools. ' + content }] };
+      if (route && settings.enabled && !state.paused && limit)
+        attempt = { task: api.taskId, state, due: estimate(messages) >= limit };
     },
     async beforeProviderRequest({ payload, model }, api, ctx) {
       const pending = attempt;
-      if (!pending || pending.task !== api.taskId || pending.command) return;
-      const r = await resolve(api, ctx);
+      if (!pending || pending.task !== api.taskId) return;
+      const r = await resolve(api, api, ctx);
       if (!r?.route || r.state !== pending.state || !r.settings.enabled || r.state.paused || !sameRoute(r.route, model)) return;
       const body = checked(payload, model.id);
       if (!body) return;
-      const { state, route, settings } = r;
-      const manual = !!state.queued && (settings.person ?? 0) > state.queued;
+      const { state, route } = r;
+      const manual = state.queued;
       if (manual) state.queued = undefined;
       try {
         if (manual || pending.due) {
@@ -120,7 +111,7 @@ export function hooks(main: (api: HookApi) => boolean, selected: Selected, recor
   const compaction: Partial<CompactionHooks> = {
     async beforeCompact(cut, api, ctx) {
       if (cut.reason === "manual" || cut.instructions || !cut.messages.length) return;
-      const resolved = await resolve(api, ctx);
+      const resolved = await resolve(api, api, ctx);
       if (!resolved?.route || !resolved.settings.enabled || resolved.state.paused) return;
       const { state, route } = resolved;
       try {
@@ -139,20 +130,59 @@ export function hooks(main: (api: HookApi) => boolean, selected: Selected, recor
       return;
     },
   };
-  return { generation, compaction };
+  function control(open: () => OpenHarness | undefined) {
+    return defineTool({
+      name: "codex_compact", direct: true, scope: "main", executionMode: "sequential",
+      description: "Inspect or manage Remote V2 checkpoints in the main conversation. Read status freely. " +
+        "Only change settings or request maintenance when asked. on/off detach checkpoints. " +
+        "threshold needs tokens (integer >=1024 or auto for 90%). reset clears cached state and unpauses, " +
+        "preserving settings. v2 queues one attempt before the next eligible request, not an immediate result. " +
+        "Only built-in Codex OAuth; maintenance uses quota.",
+      parameters: obj({
+        action: oneOf("status", "on", "off", "threshold", "v2", "reset"),
+        tokens: opt(union([lit("auto"), int({ min: 1024, max: Number.MAX_SAFE_INTEGER })])),
+      }),
+      structuredOutputSchema: obj({
+        mode: str(), enabled: bool(), threshold: opt(int()), cap: opt(int()), checkpoint: bool(),
+        nextV2: bool(), last: str(),
+      }),
+      async execute({ action, tokens }, api, ctx) {
+        const id = api.conversationId;
+        if (!main(api)) throw invalid("args", "Codex Compact is only available in the main conversation.");
+        if ((action === "threshold") !== (tokens !== undefined))
+          throw invalid("args", "Only threshold takes tokens: auto or an integer of at least 1024.");
+        const source = await open()?.durable.conversation(id, ctx);
+        if (!source) throw invalid("args", "Conversation is not available.");
+        if (action !== "status" && action !== "v2") {
+          const data = action === "threshold" ? { action, tokens: tokens! } as const : { action } as const;
+          await api.commit(async tx => {
+            if (!main(api)) throw invalid("args", "Main conversation changed.");
+            await tx.appendEntry(CompactEntry, id, { data });
+          }, ctx);
+        }
+        const result = await resolve(api, source, ctx);
+        if (!result) throw invalid("args", "Conversation is not available.");
+        const { settings, state, route } = result;
+        const limit = route && threshold(route.model.contextWindow, settings.cap);
+        if (action === "v2" && settings.enabled && !state.paused && limit) state.queued = true;
+        return answered(status(settings, state, route?.model, limit));
+      },
+    });
+  }
+  return { generation, compaction, control };
 }
 
 function pause(state: State) {
   state.paused = true;
   state.cache = {};
   state.queued = undefined;
-  state.last = "Checkpoint failed; using Roam. Run /codex-compact reset to retry.";
+  state.last = "Checkpoint failed; using Roam. Use codex_compact with action reset to retry.";
 }
 
 function status(s: Settings, state: State, model?: Model<Api>, limit?: number) {
   const mode = !s.enabled ? "off" : !model || !limit ? "unavailable on this provider" : state.paused ? "paused" : "on";
-  return JSON.stringify({ mode, threshold: limit, checkpoint: !!(state.cache.prefix || state.cache.boundary),
-    nextV2: !!state.queued, last: state.last });
+  return { mode, enabled: s.enabled, ...(limit ? { threshold: limit } : {}), ...(s.cap ? { cap: s.cap } : {}),
+    checkpoint: !!(state.cache.prefix || state.cache.boundary), nextV2: !!state.queued, last: state.last };
 }
 
 export default defineFacet((host, self) => {
@@ -164,11 +194,11 @@ export default defineFacet((host, self) => {
   contribute(host, compact.id("logic"), part => {
     const session = part.registry(SessionSettings);
     const harness = part.registry(SessionHarness);
-    const main = (api: HookApi) => {
+    const main = (api: Request) => {
       const s = session.value;
       return !!s?.known && !s.ended && s.main === conversationKey(api.conversationId);
     };
-    const { generation, compaction } = hooks(main, () => {
+    const { generation, compaction, control } = hooks(main, () => {
       const s = session.value;
       if (!s?.known || !s.model || s.ended) return;
       const { provider, model: id } = s.model;
@@ -186,8 +216,8 @@ export default defineFacet((host, self) => {
       } catch (error) {
         if (!ctx.abortSignal?.aborted) reportError("Codex Compact: recording maintenance usage", error);
       }
-    });
-    part.contribute(HarnessPlugins, [defineExtension({ name: compact.id("v2"),
+    }, legacyBoundary(compact.id("legacy"), () => harness.value));
+    part.contribute(HarnessPlugins, [defineExtension({ name: compact.id("v2"), tools: [control(() => harness.value)],
       hooks: [hook(GenerationTask, generation), hook(CompactionTask, compaction)] })]);
   });
 });
