@@ -33,7 +33,7 @@ import { USAGE_ADAPTERS } from "./providers/quota/adapters.ts";
 import { ProviderUsageTracker } from "./providers/quota/tracker.ts";
 import { UsageTracker } from "./providers/usage.ts";
 import { renderExtensionStatusLine, renderStatusBar } from "./render.ts";
-import { loadSettings, saveSettings } from "./settings.ts";
+import { getSettingsPath, loadSettings, saveSettings } from "./settings.ts";
 import type { DaybreakStatus, FooterSettings, TextMeasureOps } from "./types.ts";
 
 export * from "./commands.ts";
@@ -70,6 +70,7 @@ function getDaybreakStatus(value: string | undefined): DaybreakStatus | null {
 
 export default function nerdFooterExtension(pi: ExtensionAPI) {
 	let settings: FooterSettings = loadSettings();
+	let pendingSave = Promise.resolve();
 	let isAgentWorking = false;
 
 	let activeTui: TUI | null = null;
@@ -233,13 +234,14 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
-		gitProvider.stop();
+		const gitStopped = gitProvider.stop();
 		mcpProvider.stop();
 		activeTui = null;
 		providerUsage.stop();
 		activeFooterData = null;
 		activeCtx = null;
 		usageTracker.invalidateCache();
+		await Promise.all([gitStopped, pendingSave]);
 	});
 
 	pi.on("agent_start", async (_event, ctx) => {
@@ -298,7 +300,9 @@ export default function nerdFooterExtension(pi: ExtensionAPI) {
 		getSettings: () => settings,
 		updateSettings: (next, ctx) => {
 			settings = next;
-			void saveSettings(settings);
+			// Capture the profile now and serialize writes without delaying the UI.
+			const path = getSettingsPath();
+			pendingSave = pendingSave.then(() => saveSettings(next, path));
 			syncProviders(ctx);
 			applyLayout(ctx);
 			updateTerminalTitle(ctx);

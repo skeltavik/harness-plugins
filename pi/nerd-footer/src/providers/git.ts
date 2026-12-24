@@ -57,7 +57,7 @@ export class GitStatusProvider {
 	private state: GitStatusState | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private cwd = process.cwd();
-	private running = false;
+	private running: Promise<void> | null = null;
 	private queued = false;
 	private generation = 0;
 	private readonly onChange: () => void;
@@ -86,9 +86,10 @@ export class GitStatusProvider {
 			return;
 		}
 
-		this.running = true;
+		const child = Promise.withResolvers<void>();
+		this.running = child.promise;
 		const generation = this.generation;
-		this.runStatus(cwd, (err, stdout) => {
+		const done = (err: Error | null, stdout: string) => {
 			try {
 				// A stopped or replaced provider must not publish an old result.
 				if (generation !== this.generation) return;
@@ -98,13 +99,22 @@ export class GitStatusProvider {
 					this.onChange();
 				}
 			} finally {
-				this.running = false;
+				this.running = null;
+				child.resolve();
 				if (this.queued) {
 					this.queued = false;
 					this.refresh();
 				}
 			}
-		});
+		};
+		try {
+			this.runStatus(cwd, done);
+		} catch (error) {
+			// A synchronous launch failure has no child callback to unblock shutdown.
+			if (this.running === child.promise) this.running = null;
+			child.resolve();
+			throw error;
+		}
 	}
 
 	start(cwd: string): void {
@@ -114,13 +124,15 @@ export class GitStatusProvider {
 		this.timer = setInterval(() => this.refresh(this.cwd), this.intervalMs);
 	}
 
-	stop(): void {
+	// Invalidate synchronously on restart, but let shutdown wait for Git to release its cwd.
+	stop(): Promise<void> {
 		this.generation++;
 		this.queued = false;
 		if (this.timer) {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
+		return this.running ?? Promise.resolve();
 	}
 
 	clear(): void {
