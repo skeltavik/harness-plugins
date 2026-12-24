@@ -83,7 +83,7 @@ function useDisplay() {
   const opts = saved ?? (prior?.version === PreviousDisplay.version
     ? readPreferenceValue(PreviousDisplay, prior) : undefined);
   const write = current.kind === "ready" ? current.held.plain.set : undefined;
-  return { opts, write };
+  return { opts: opts && { ...defaults, ...opts }, write };
 }
 
 function Footer(props: ComposerFooterViewProps) {
@@ -126,6 +126,8 @@ function Footer(props: ComposerFooterViewProps) {
       pickers={
         <div
           className={css.pickers}
+          data-hide-goal={!opts.goalStatus || undefined}
+          data-compact={opts.compact || undefined}
           data-thinking={
             opts.thinkingColor ? picker?.value?.thinking : undefined
           }

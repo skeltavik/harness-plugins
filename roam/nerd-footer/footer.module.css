@@ -153,6 +153,22 @@
   color: var(--semantic-color-text-negative);
 }
 
+/* Goal owns its native footer slot, even without Nerd Footer. Put the model
+   before its flag, as in the CLI, without moving or copying any React nodes. */
+[data-composer-footer]:has([data-goal-status]) > :has(> .pickers) {
+  order: -1;
+}
+[data-composer-footer]:has(.pickers[data-hide-goal]) [data-goal-status] {
+  display: none;
+}
+[data-composer-footer]:has(.pickers[data-compact]) [data-goal-status] {
+  --goal-open: "";
+  --goal-close: "";
+}
+[data-composer-footer]:has(.pickers[data-compact]) [data-goal-label] {
+  display: none;
+}
+
 /* Keep both native pickers in their original flex line. */
 .pickers {
   display: contents;

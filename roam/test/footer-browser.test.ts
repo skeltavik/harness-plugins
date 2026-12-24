@@ -27,19 +27,19 @@ test("Nerd Footer keeps existing choices across its ID change", { skip: BROWSER_
     const settings = "/?modal=pi.chrome.me/nerd-footer";
     const switches = `[...document.querySelectorAll('[role=switch]')].map(e => e.getAttribute("aria-checked") === "true")`;
     await page.open(settings);
-    await browser.wait(`${switches}.length === 7`);
-    assert.deepEqual(await browser.evaluate(switches), [true, false, true, true, true, true, true]);
+    await browser.wait(`${switches}.length === 8`);
+    assert.deepEqual(await browser.evaluate(switches), [true, false, true, true, true, true, true, true]);
     assert.equal(await read(FooterOptions.name), null);
 
     // Flip just the thinking colours; carry all other choices, even the hidden fields.
     await browser.click("[role=switch]");
     await browser.wait(`${switches}[0] === false`);
-    assert.deepEqual(await read(FooterOptions.name), { ...old, thinkingColor: false });
+    assert.deepEqual(await read(FooterOptions.name), { ...old, thinkingColor: false, goalStatus: true });
     assert.deepEqual(await read(PreviousDisplay.name), old);
 
     await browser.reload();
-    await browser.wait(`${switches}.length === 7`);
-    assert.deepEqual(await browser.evaluate(switches), [false, false, true, true, true, true, true]);
+    await browser.wait(`${switches}.length === 8`);
+    assert.deepEqual(await browser.evaluate(switches), [false, false, true, true, true, true, true, true]);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

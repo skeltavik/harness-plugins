@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { GoalStatus } from "./contract.ts";
-import { answerEvent, event, FOLLOW, type Log, meter, prompt, reduce } from "./engine.ts";
+import { answerEvent, event, FOLLOW, type Log, meter, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
 // A projection, not a second store. On worker restart read back to the last start/clear/reset.
@@ -97,7 +97,7 @@ export default defineFacet(host => {
         if (!source) return null;
         const log = await read(id, source, ctx);
         const live = await open.durable.snapshot(LiveDoc, id, ctx);
-        return meter(log, live?.run?.first);
+        return reading(log, live?.run?.first, Date.now());
       },
     };
   }, { admit: admitBySessionAccess(GoalStatus) });

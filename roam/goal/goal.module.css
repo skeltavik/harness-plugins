@@ -1,0 +1,69 @@
+.badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--semantic-dimension-space-control-gap-small);
+  padding: var(--semantic-dimension-space-control-padding-block-small) var(--semantic-dimension-space-gap-x-small);
+  border: none;
+  border-radius: var(--semantic-dimension-radius-small);
+  background: transparent;
+  color: var(--semantic-color-text-information);
+  font: var(--semantic-typography-ui-tertiary);
+  letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.badge svg {
+  align-self: center;
+  inline-size: 1em;
+  block-size: 1em;
+}
+.badge[data-goal-status="complete"] {
+  color: var(--semantic-color-text-positive);
+}
+.badge[data-goal-status="paused"] {
+  color: var(--semantic-color-text-secondary);
+}
+.badge:is([data-goal-status="blocked"], [data-goal-status="budget"]) {
+  color: var(--semantic-color-text-warning);
+}
+.badge:is(:hover, [data-popup-open]) {
+  background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+.badge:focus-visible {
+  outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring);
+}
+.badge .stat::before { content: var(--goal-open, "("); }
+.badge .stat::after { content: var(--goal-close, ")"); }
+@container (inline-size < 50rem) {
+  .badge [data-goal-label] { display: none; }
+  .badge .stat::before, .badge .stat::after { display: none; }
+}
+@container (inline-size < 35rem) {
+  .badge .stat { display: none; }
+}
+.panel {
+  display: grid;
+  gap: var(--semantic-dimension-space-gap-small);
+  inline-size: min(76vw, 22rem);
+  max-block-size: min(70vh, var(--available-height, 70vh));
+  overflow-y: auto;
+  font: var(--semantic-typography-ui-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.objective {
+  white-space: pre-wrap;
+  max-block-size: 32vh;
+  overflow-y: auto;
+}
+.panel progress {
+  inline-size: 100%;
+  block-size: var(--semantic-dimension-size-x-small);
+  accent-color: var(--semantic-color-text-information);
+}
+.help {
+  font: var(--semantic-typography-ui-tertiary);
+  color: var(--semantic-color-text-secondary);
+}

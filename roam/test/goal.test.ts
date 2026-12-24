@@ -5,12 +5,26 @@ import { catalog } from "./catalog.ts";
 import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
 import { owner, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage as reply, type FauxResponseStep } from "@earendil-works/pi-roam/v1/worker";
-import { answerEvent, FOLLOW, meter, parse, reduce, type Log } from "../goal/engine.ts";
+import { answerEvent, FOLLOW, meter, parse, reading, reduce, type Log } from "../goal/engine.ts";
 import { history } from "../goal/worker.ts";
 import { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, LiveState } from "@earendil-works/pi-roam/v1/worker";
 import { GoalStatus } from "../goal/contract.ts";
+import { elapsed, tokens } from "../goal/format.ts";
+
+test("footer clock follows active segments, freezes on completion and excludes idle time", () => {
+  const started = reduce({}, { kind: "person", id: 1, command: parse("/goal task"), at: 1000 });
+  assert.equal(reading(started, 1, 2000)?.elapsedMs, 1000);
+  const worked = reduce(started, { kind: "answer", at: 4000, tokens: 25 });
+  const paused = reduce(worked, { kind: "person", id: 2, command: parse("/goal pause"), at: 8000 });
+  assert.equal(reading(paused, 2, 10000)?.elapsedMs, 3000);
+  const resumed = reduce(paused, { kind: "person", id: 3, command: parse("/goal resume"), at: 21000 });
+  const done = reduce(resumed, answerEvent({ ...reply("Goal: complete"), timestamp: 22000, durationMs: 1200 }));
+  assert.equal(reading(done, 3, 90000)?.elapsedMs, 5200);
+  assert.deepEqual([59000, 60000, 3720000].map(elapsed), ["59s", "1m", "1h 2m"]);
+  assert.deepEqual([42, 50000, 1535830].map(tokens), ["42", "50K", "1.5M"]);
+});
 
 function person(log: Log, text: string, id = 1) {
   return reduce(log, { kind: "person", id, command: parse(text) });
@@ -128,7 +142,7 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
           const v = value as ConversationView | null;
           return !!v && !(v.docs["pi.live"] as LiveState)?.run && v.entries.at(-1)?.kind === "pi.assistant";
         }, scope);
-        const value = await status.inspect!({}, scope);
+        const value = (await status.inspect!({}, scope))?.meter;
         assert.equal(value?.status, "budget");
         assert.equal(value?.budget, 1);
         assert.equal(value?.objective, "bounded");

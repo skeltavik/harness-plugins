@@ -6,7 +6,7 @@ In the main conversation, type:
 
 - `/goal Run the tests and fix the failing cases` — set or replace the goal and begin.
 - `/goal --tokens 50k Review the migration` — optionally set a total token threshold. Supports `k` and `m` suffixes. The old `--budget` spelling still works.
-- `/goal status` or `/goal` — request a summary. For a live read without sending a message, expand the meter below the composer.
+- `/goal status` or `/goal` — request a summary. For a live read without sending a message, hover over or click the flag in the composer footer. Without a budget it shows elapsed time, excluding pauses between runs. With a budget it shows used / total tokens.
 - `/goal pause` — pause when the input reaches the agent. Use **Stop** to interrupt immediately.
 - `/goal resume` — explicitly re-arm an unfinished goal with the remaining budget.
 - `/goal resume --tokens 750k` — set a new total threshold and re-arm. This does not reset usage.

@@ -33,11 +33,13 @@ export function parse(text: string): Command | undefined {
   return { kind: "start", objective, budget };
 }
 
-type State = Meter & { armed: number };
+// Timestamps live in the log projection, not the model prompt. Resume starts a
+// new segment so idle time between the last answer and /goal resume never counts.
+type State = Meter & { armed: number; elapsedMs: number; lastAt: number };
 export type Log = { state?: State; command?: { id: number; kind: Command["kind"]; note?: string } };
-type Event = { kind: "person"; id: number; command?: Command } |
+type Event = { kind: "person"; id: number; at?: number; command?: Command } |
   { kind: "reset" | "follow" } |
-  { kind: "answer"; tokens: number; signal?: "complete" | "blocked" };
+  { kind: "answer"; at?: number; tokens: number; signal?: "complete" | "blocked" };
 
 export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"answer"}> {
   const text = message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim();
@@ -45,7 +47,7 @@ export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"an
   const tools = message.content.some(c => c.type === "toolCall");
   const u = message.usage;
   const tokens = u.totalTokens || (u.input + u.output + u.cacheRead + u.cacheWrite) || 0;
-  return { kind: "answer", tokens,
+  return { kind: "answer", tokens, at: message.timestamp + Math.round(message.durationMs ?? 0),
     signal: !tools && message.stopReason === "stop" && (result === "complete" || result === "blocked") ? result : undefined };
 }
 
@@ -58,7 +60,7 @@ export function event(entry: EntryRecord): Event | undefined {
   if (entry.kind === "pi.user" && message.content === FOLLOW) return { kind: "follow" };
   if (entry.kind !== INPUT_ENTRY || inputAuthor(entry)?.kind !== "person" || typeof message.content === "string") return;
   const text = saidParts(message.content, entry).flatMap(c => c.type === "text" ? [c.text] : []).join("");
-  return { kind: "person", id: entry.id, command: parse(text) };
+  return { kind: "person", id: entry.id, at: message.timestamp, command: parse(text) };
 }
 
 export function reduce(log: Log, e: Event): Log {
@@ -73,14 +75,14 @@ export function reduce(log: Log, e: Event): Log {
     if (c.kind === "pause" && s && s.status !== "complete") return { command, state: { ...s, status: "paused" } };
     if (c.kind === "start") return { command, state: {
       objective: c.objective, budget: c.budget, used: 0, status: "active",
-      armed: e.id, rounds: 0,
+      armed: e.id, rounds: 0, elapsedMs: 0, lastAt: e.at ?? 0,
     } };
     if (c.kind === "resume") {
       if (!s || s.status === "complete") return { state: s, command: { ...command, note: "No unfinished goal." } };
       const budget = c.budget ?? s.budget;
       if (budget !== null && s.used >= budget) return { state: { ...s, status: "budget" },
         command: { ...command, note: "Increase the total budget with /goal resume --tokens N." } };
-      return { command, state: { ...s, armed: e.id, budget, status: "active", rounds: 0 } };
+      return { command, state: { ...s, armed: e.id, lastAt: e.at ?? 0, budget, status: "active", rounds: 0 } };
     }
     return { state: paused, command: c.kind === "invalid" ? { ...command, note: HELP } : command };
   }
@@ -89,7 +91,17 @@ export function reduce(log: Log, e: Event): Log {
   if (e.kind !== "answer") return log;
   const used = s.used + e.tokens;
   const status = e.signal ?? (s.budget !== null && used >= s.budget ? "budget" : "active");
-  return { ...log, state: { ...s, status, used } };
+  const lastAt = Math.max(s.lastAt, e.at ?? 0);
+  const elapsedMs = s.elapsedMs + (s.lastAt ? lastAt - s.lastAt : 0);
+  return { ...log, state: { ...s, status, used, elapsedMs, lastAt } };
+}
+
+export function reading(log: Log, first: number | undefined, now: number) {
+  const m = meter(log, first);
+  const s = log.state;
+  if (!m || !s) return null;
+  const live = m.status === "active" && s.lastAt ? Math.max(0, now - s.lastAt) : 0;
+  return { meter: m, elapsedMs: s.elapsedMs + live };
 }
 
 export function meter(log: Log, first?: number): Meter | null {

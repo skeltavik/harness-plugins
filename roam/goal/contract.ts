@@ -8,11 +8,14 @@ const Meter = obj({
 });
 export type Meter = Static<typeof Meter>;
 
+const Reading = obj({ meter: Meter, elapsedMs: int() });
+export type Reading = Static<typeof Reading>;
+
 export const GoalStatus = goal.remote("status", {
-  version: 2,
+  version: 3,
   params: { session: SessionId, conversation: ConversationKey },
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),
-  methods: { inspect: method(obj({}), union([nul(), Meter])) },
+  methods: { inspect: method(obj({}), union([nul(), Reading])) },
   ticks: { read: { gives: ["inspect"] } },
 });
