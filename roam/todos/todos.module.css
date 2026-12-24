@@ -1,0 +1,92 @@
+/* Roam's auxiliary row is the only full-width composer slot. Flatten it
+   only while we have a list and order our panel before the input. */
+[data-composer-below]:has(.panel) {
+  display: contents;
+}
+[data-composer]:has(+ [data-composer-below] .panel) {
+  order: 1;
+}
+.panel {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--semantic-color-text-secondary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  font-variant-numeric: tabular-nums;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--semantic-dimension-space-gap-small);
+  max-inline-size: 100%;
+  padding: var(--semantic-dimension-space-gap-xx-small) 0;
+  border: none;
+  border-radius: var(--semantic-dimension-radius-small);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: var(--semantic-color-text-information);
+  white-space: nowrap;
+}
+.heading:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
+.heading:focus-visible { outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring); }
+.dot {
+  flex: none;
+  inline-size: 0.62em;
+  block-size: 0.62em;
+  margin-inline: 0.2em;
+  border-radius: 50%;
+  background: currentColor;
+}
+.panel[data-complete] .heading, .hint, .heading svg { color: var(--semantic-color-text-secondary); }
+.panel[data-complete] .dot {
+  box-sizing: border-box;
+  background: transparent;
+  border: var(--semantic-dimension-border-width-default) solid currentColor;
+}
+.panel svg {
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+}
+.heading[aria-expanded="true"] svg { transform: rotate(90deg); }
+.panel ul {
+  max-block-size: min(23vh, 15em);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0;
+}
+.panel li {
+  display: flex;
+  align-items: center;
+  position: relative;
+  gap: var(--semantic-dimension-space-gap-small);
+  padding-block: var(--semantic-dimension-space-gap-xx-small);
+  padding-inline-start: 1.65em;
+}
+.panel li::before, .panel li::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0.5em;
+  background: var(--semantic-color-border-secondary);
+}
+.panel li::before {
+  inset-block: 0;
+  inline-size: var(--semantic-dimension-border-width-default);
+}
+.panel li:last-child::before { inset-block-end: 50%; }
+.panel li::after {
+  inset-block-start: 50%;
+  block-size: var(--semantic-dimension-border-width-default);
+  inline-size: 0.78em;
+}
+.panel li span, .hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.panel [data-status="completed"] svg { color: var(--semantic-color-text-positive); }
+.panel [data-status="completed"] span { text-decoration: line-through; }
+.panel [data-status="in_progress"] { color: var(--semantic-color-text-primary); }
+.panel [data-status="in_progress"] svg { color: var(--semantic-color-text-information); }

@@ -31,6 +31,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs on the built-in Codex OAuth route | `/codex-compact status` in the main conversation |
+| [Todos](roam/todos/) | Live, collapsible checklist above the message field | `/todos` for a status report |
 | [Goal](roam/goal/) | Automatically continue a session goal, with an optional token budget | `/goal <objective>` in the main conversation |
 
 If this repository is already a plugin source, update it instead of installing it again.
