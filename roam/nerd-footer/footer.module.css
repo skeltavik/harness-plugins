@@ -102,8 +102,7 @@
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
   font-variant-numeric: tabular-nums;
 }
-.window,
-.list {
+.window {
   display: grid;
   gap: var(--semantic-dimension-space-gap-x-small);
 }
@@ -141,7 +140,6 @@
 .window,
 .note,
 .stamp > span,
-.path,
 .files {
   -webkit-user-select: text;
   user-select: text;
@@ -298,6 +296,9 @@
   font: var(--semantic-typography-ui-tertiary);
   letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
 }
+.extra[data-tone="low"] {
+  color: var(--semantic-color-text-negative);
+}
 .extra[data-tone="warn"] {
   color: var(--semantic-color-text-warning);
 }
@@ -321,8 +322,79 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.path {
+/* Match the native composer figures. Status is categorical, not a usage meter. */
+.mcpPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--semantic-dimension-space-gap-small);
+  min-inline-size: min(76vw, calc(5 * var(--semantic-dimension-size-x-large)));
+  max-inline-size: min(76vw, calc(8 * var(--semantic-dimension-size-x-large)));
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+.mcpHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--semantic-dimension-space-gap-medium);
+}
+.mcpCount {
+  flex: none;
+  font: var(--semantic-typography-heading-app-6);
+  letter-spacing: var(--semantic-typography-heading-app-6-letter-spacing);
+  font-variant-numeric: tabular-nums;
+}
+.mcpRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--semantic-dimension-space-gap-x-small);
+  margin: 0;
+  max-block-size: min(60vh, calc(8 * var(--semantic-dimension-size-x-large)));
+  overflow-y: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.mcpRows > div,
+.mcpRows dt {
+  display: flex;
+  align-items: center;
+  gap: var(--semantic-dimension-space-gap-small);
+}
+.mcpRows dt {
+  flex: 1;
+  color: var(--semantic-color-text-secondary);
+}
+.mcpRows dd {
+  margin: 0;
+  max-inline-size: 55%;
+  text-align: end;
+  color: var(--semantic-color-text-primary);
+}
+.mcpRows dt::before {
+  content: "";
+  flex: none;
+  inline-size: var(--semantic-dimension-size-xx-small);
+  block-size: var(--semantic-dimension-size-xx-small);
+  border-radius: var(--semantic-dimension-radius-full);
+  background: var(--mcp-dot, transparent);
+}
+.mcpRows [data-state="file"] dt::before {
+  box-sizing: border-box;
+  border: var(--semantic-dimension-border-width-default) solid currentColor;
+}
+.mcpRows [data-state="connected"] {
+  --mcp-dot: var(--semantic-color-text-positive);
+}
+.mcpRows [data-state="connecting"] {
+  --mcp-dot: var(--semantic-color-text-information);
+}
+.mcpRows [data-state="signIn"] {
+  --mcp-dot: var(--semantic-color-text-warning);
+}
+.mcpRows [data-state="failed"] {
+  --mcp-dot: var(--semantic-color-text-negative);
 }
 .figures[data-compact] :is([data-figure], .quota) {
   padding-inline: var(--semantic-dimension-space-gap-x-small);

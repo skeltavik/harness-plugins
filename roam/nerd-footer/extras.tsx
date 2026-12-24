@@ -19,6 +19,7 @@ import {
   useHeld,
   useHeldEach,
   useMessages,
+  usePopup,
   useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import {
@@ -29,6 +30,8 @@ import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { ChangesPaneToken } from "@earendil-works/pi-roam/v1/web/vcs";
 import { useSessionFileServerNames } from "@earendil-works/pi-roam/v1/web/mcp";
 import { useEffect, useMemo, useState } from "react";
+import { mcpSummary } from "./mcp.ts";
+import { messages } from "./messages.ts";
 import { Glyph } from "./symbol.tsx";
 import css from "./footer.module.css";
 
@@ -37,7 +40,9 @@ const CONVERSATIONS = ["conversations"] as const;
 const NONE = [] as const;
 
 export function Mcp({ session }: { session: SessionId }) {
+  const popup = usePopup();
   const { t } = useMessages(serverTexts);
+  const { t: label } = useMessages(messages);
   const list = useThings(session, { kind: McpServerKind });
   const params = useMemo(
     () =>
@@ -53,49 +58,73 @@ export function Mcp({ session }: { session: SessionId }) {
   const servers = holds.flatMap((h) =>
     h.kind === "ready" ? [h.held.data] : [],
   );
-  const connected = servers.filter((s) => s.status.kind === "connected").length;
-  // File-backed names have no public connectivity signal; never count them as healthy.
-  if (!servers.length && !names.length) return null;
+  const { files, count, tone, trigger } = mcpSummary(servers, names);
+  if (!count) return null;
   return (
-    <Popover.Root>
+    <Popover.Root popup={popup}>
       <Popover.Trigger
         className={css.extra}
         openOnHover
         delay={180}
         closeDelay={100}
-        data-tone={connected < servers.length ? "warn" : "ok"}
+        data-tone={tone}
+        aria-label={`${label("mcpStatus")}: ${count}`}
       >
         <span className={css.pair}>
           <Glyph name="plug" />
-          {servers.length ? connected + "/" + servers.length : "MCP"}
+          {trigger}
         </span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={4}>
           <Popover.Popup>
-            <div className={css.detail}>
-              <Popover.Title>MCP</Popover.Title>
-              {servers.map((s, i) => (
-                <div className={css.row} key={i}>
-                  <span className={css.path}>{s.name}</span>
-                  <span>{t(s.status.kind)}</span>
-                </div>
-              ))}
-              {!!names.length && (
-                <div className={css.list}>
-                  <strong>mcp.json</strong>
-                  {names.map((name, i) => (
-                    <span className={css.path} key={i}>
-                      {name}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+            <section className={css.mcpPanel}>
+              <header className={css.mcpHeader}>
+                <Popover.Title>{label("mcpStatus")}</Popover.Title>
+                <span className={css.mcpCount}>{count}</span>
+              </header>
+              <dl className={css.mcpRows}>
+                {servers.map(({ name, status }, i) => (
+                  <ServerRow
+                    key={`managed:${i}`}
+                    name={name}
+                    state={status.kind}
+                    detail={t(status.kind)}
+                  />
+                ))}
+                {files.map((name) => (
+                  <ServerRow
+                    key={`file:${name}`}
+                    name={name}
+                    state="file"
+                    detail="mcp.json"
+                  />
+                ))}
+              </dl>
+            </section>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+function ServerRow({
+  name,
+  state,
+  detail,
+}: {
+  name: string;
+  state: string;
+  detail: string;
+}) {
+  const title =
+    name === "rea" ? "REA" : name === "cloudflare" ? "Cloudflare" : name;
+  return (
+    <div data-state={state}>
+      <dt title={name}>{title}</dt>
+      <dd>{detail}</dd>
+    </div>
   );
 }
 

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mcpSummary } from "../nerd-footer/mcp.ts";
 import { parseUsage } from "../nerd-footer/usage.ts";
 import { readOffer, selectOffer, redeem } from "../nerd-footer/reset.ts";
 import {
@@ -206,4 +207,29 @@ test("Never invent a limit or return a raw provider payload", () => {
     [{ period: "week", seconds: 604800, left: 100 }],
   );
   assert.deepEqual(parseUsage("other", null), []);
+});
+
+test("MCP lists file names once across locations without claiming a connection", () => {
+  const names = ["rea", "cloudflare", "rea", "cloudflare"];
+  assert.deepEqual(mcpSummary([], names), {
+    files: ["rea", "cloudflare"], count: 2, tone: undefined, trigger: "MCP",
+  });
+  const server = { name: "cloudflare", status: { kind: "connected" } } as const;
+  assert.deepEqual(mcpSummary([server], names), {
+    files: ["rea"], count: 2, tone: undefined, trigger: "MCP",
+  });
+  assert.deepEqual(mcpSummary([server], ["cloudflare"]), {
+    files: [], count: 1, tone: "ok", trigger: "1/1",
+  });
+});
+
+test("MCP keeps distinct managed connections and surfaces failures even with files", () => {
+  const connected = { name: "a", status: { kind: "connected" } } as const;
+  const login = { name: "a", status: { kind: "signIn" } } as const;
+  assert.deepEqual(mcpSummary([connected, login], ["a"]), {
+    files: [], count: 2, tone: "warn", trigger: "1/2",
+  });
+  const failed = { name: "b", status: { kind: "failed" } } as const;
+  assert.equal(mcpSummary([login, failed], ["A"]).tone, "low");
+  assert.equal(mcpSummary([], []).count, 0);
 });
