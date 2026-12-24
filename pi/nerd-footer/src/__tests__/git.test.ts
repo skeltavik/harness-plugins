@@ -62,6 +62,30 @@ test("clear invalidates a late result and cancels outstanding trailing refresh",
 	expect(provider.getState()).toBeNull();
 });
 
+test("stop waits for the current child without publishing it or starting a queued refresh", async () => {
+	const { provider, calls, changes } = harness();
+	provider.refresh("/repo");
+	provider.refresh("/repo");
+	let stopped = false;
+	const stopping = Promise.resolve(provider.stop()).then(() => { stopped = true; });
+	await Promise.resolve();
+	expect(stopped).toBe(false);
+
+	calls[0].done(null, dirty);
+	await stopping;
+	expect(stopped).toBe(true);
+	expect(calls).toHaveLength(1);
+	expect(changes).toHaveLength(0);
+});
+
+test("a synchronous launch failure cannot leave shutdown waiting for a callback", async () => {
+	const provider = new GitStatusProvider(() => {}, 60_000, () => {
+		throw new Error("launch failed");
+	});
+	expect(() => provider.refresh()).toThrow("launch failed");
+	await provider.stop();
+});
+
 test("restart while a previous child is running ignores its result", () => {
 	const { provider, calls, changes } = harness();
 	try {

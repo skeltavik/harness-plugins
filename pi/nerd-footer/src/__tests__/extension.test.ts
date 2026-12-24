@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { describe, expect, mock, onTestFinished, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GitStatusProvider } from "../providers/git.ts";
+import { loadSettings } from "../settings.ts";
 import { SYMBOLS } from "../symbols.ts";
 
 mock.module("@earendil-works/pi-tui", () => ({
@@ -31,24 +34,9 @@ mock.module("@earendil-works/pi-coding-agent", () => ({
 
 const { default: nerdFooterExtension } = await import("../index.ts");
 
-const tempDirs: string[] = [];
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-
-afterEach(() => {
-	if (originalAgentDir === undefined) {
-		delete process.env.PI_CODING_AGENT_DIR;
-	} else {
-		process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-	}
-	while (tempDirs.length > 0) {
-		const dir = tempDirs.pop();
-		if (dir) rmSync(dir, { recursive: true, force: true });
-	}
-});
-
 function createHarness() {
+	const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const dir = mkdtempSync(join(tmpdir(), "pi-nerd-footer-ext-"));
-	tempDirs.push(dir);
 	process.env.PI_CODING_AGENT_DIR = dir;
 
 	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
@@ -130,6 +118,28 @@ function createHarness() {
 		},
 	};
 
+	async function fire(event: string, payload: unknown = {}) {
+		for (const h of handlers.get(event) ?? []) {
+			await h(payload, ctx);
+		}
+	}
+
+	let closing: Promise<void> | undefined;
+	const shutdown = () => (closing ??= fire("session_shutdown"));
+	onTestFinished(async () => {
+		// Keep the isolated profile active through shutdown, even after a failed assertion.
+		try {
+			await shutdown();
+		} finally {
+			if (originalAgentDir === undefined) {
+				delete process.env.PI_CODING_AGENT_DIR;
+			} else {
+				process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+			}
+			await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		}
+	});
+
 	nerdFooterExtension(pi as never);
 
 	return {
@@ -143,11 +153,8 @@ function createHarness() {
 		publish(name: string, payload: unknown) {
 			for (const listener of busListeners.get(name) ?? []) listener(payload);
 		},
-		async fire(event: string, payload: unknown = {}) {
-			for (const h of handlers.get(event) ?? []) {
-				await h(payload, ctx);
-			}
-		},
+		fire,
+		shutdown,
 	};
 }
 
@@ -259,6 +266,22 @@ describe("nerdFooterExtension lifecycle & /footer commands", () => {
 		expect(typeof h.getFooterFactory()).toBe("function");
 
 		footer.dispose();
-		await h.fire("session_shutdown");
+	});
+
+	test("shutdown flushes rapid changes in command order before removing the profile", async () => {
+		// A real Git process could give unawaited writes time to finish.
+		using git = spyOn(GitStatusProvider.prototype, "start").mockImplementation(() => {});
+		const h = createHarness();
+		await h.fire("session_start");
+		const footer = h.commands.get("footer")!;
+		await footer.handler("default", h.ctx);
+		await footer.handler("disable goal", h.ctx);
+		await footer.handler("disable editor", h.ctx);
+		await h.shutdown();
+
+		const saved = loadSettings();
+		expect(saved.style).toBe("default");
+		expect(saved.modules.goal).toBe(false);
+		expect(saved.modules.editor).toBe(false);
 	});
 });

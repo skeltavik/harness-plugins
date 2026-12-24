@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join, resolve } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { renderContextTrack } from "../context-track.ts";
 import {
@@ -55,19 +56,26 @@ describe("symbols & formatting", () => {
 	});
 
 	test("shortens cwd relative to home and abbreviates long intermediate segments", () => {
-		expect(formatCwd("/home/user/projects/app", 34, "/home/user")).toBe("~/projects/app");
-		expect(formatCwd("/home/user", 34, "/home/user")).toBe("~");
-		expect(
-			formatCwd("/home/user/workspace/very-long-directory/sub/my-app", 25, "/home/user"),
-		).toBe("~/w/v/s/my-app");
+		const home = resolve("home", "user");
+		expect(formatCwd(join(home, "projects", "app"), 34, home)).toBe(join("~", "projects", "app"));
+		expect(formatCwd(home, 34, home)).toBe("~");
+		const deep = join(home, "workspace", "very-long-directory", "sub", "my-app");
+		expect(formatCwd(deep, 25, home)).toBe(join("~", "w", "v", "s", "my-app"));
+	});
+
+	test("keeps a sibling with the same prefix outside the home directory", () => {
+		const home = resolve("home", "user");
+		const sibling = join(home + "-other", "app");
+		expect(formatCwd(sibling, sibling.length, home)).toBe(sibling);
 	});
 
 	test("sanitizes status text and formats terminal title", () => {
+		const project = resolve("home", "user", "pi-nerd-footer");
 		expect(sanitizeStatusText("  hello\n\tworld  foo  ")).toBe("hello world foo");
-		expect(formatTerminalTitle("/home/user/pi-nerd-footer", "main", "demo", true)).toBe(
+		expect(formatTerminalTitle(project, "main", "demo", true)).toBe(
 			"⠋ π pi-nerd-footer · main · demo",
 		);
-		expect(formatTerminalTitle("/home/user/pi-nerd-footer", null, undefined, false)).toBe(
+		expect(formatTerminalTitle(project, null, undefined, false)).toBe(
 			"π pi-nerd-footer",
 		);
 	});
