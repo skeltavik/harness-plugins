@@ -1,16 +1,16 @@
-import { Button, Composer, IconButton } from "@earendil-works/elanor-react";
+import { Composer, IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, type SessionId, Translations, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import {
-  CloseIcon, type ConversationView, type LiveState, useAction, useHeld, useMessages,
+  CheckIcon, type ConversationView, type LiveState, useAction, useHeld, useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import {
   PreferenceChoice, type PreferenceControlProps, preferenceView, usePreference,
 } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type ComposerButtonProps, composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PREDICTION_DELAY_MS } from "../../pi/next-prompt/src/suggestion.ts";
 import { accept } from "./composer.ts";
 import { messages, Mode, Suggestions } from "./contract.ts";
@@ -22,7 +22,7 @@ export default defineFacet((_host, self) => {
     preference: Mode, component: Picker, title: messages.message("title"),
     group: messages.message("group"), description: messages.message("note"),
   });
-  composerPart(self, { slot: "below", part: next.id("suggestion"), component: FollowUp });
+  composerPart(self, { slot: "controls", part: next.id("suggestion"), component: FollowUp });
 });
 
 function Picker(props: PreferenceControlProps) {
@@ -90,14 +90,58 @@ function Suggestion({ target, composer, model, answer }: {
     }, PREDICTION_DELAY_MS);
     return () => { clearTimeout(timer); cancel(); };
   }, [actions, answer, model, remote, run]);
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!text || !button.current) return;
+    // Composer parts get insert/focus, but no placeholder setter. Elanor draws
+    // aria-placeholder in its native muted colour; do not touch the editable
+    // children or put the suggestion in the draft until explicitly accepted.
+    const group = button.current.closest("[data-composer-field]");
+    const field = group?.querySelector<HTMLElement>("[data-message][contenteditable=true][data-empty]");
+    const original = field?.getAttribute("aria-placeholder");
+    const chat = group?.querySelector("[data-composer-chat-mode]");
+    const chatting = () => chat?.getAttribute("data-composer-chat-mode") === "on";
+    if (!field || original == null || actions.getValue().length || chatting()) {
+      show(null);
+      return;
+    }
+    field.setAttribute("aria-placeholder", text);
+    const current = () => field.getAttribute("aria-placeholder") === text &&
+      field.hasAttribute("data-empty") && !field.hasAttribute("data-composing") &&
+      !field.hasAttribute("data-popup-open") && !chatting() && !actions.getValue().length;
+    const insert = () => {
+      if (!current()) return;
+      show(null);
+      accept(composer, () => actions.getValue(), text);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !current()) return;
+      if (event.key === "Escape") show(null);
+      else if (event.key === "Tab" || event.key === "ArrowRight") insert();
+      else return;
+      event.preventDefault();
+    };
+    // Hand the placeholder back when Roam changes it (e.g. a chat-mode or
+    // language change), and never restore stale words over a newer value.
+    const changed = new MutationObserver(() => {
+      if (!current()) show(null);
+    });
+    changed.observe(field, { attributes: true, attributeFilter: ["aria-placeholder", "data-composing"] });
+    if (chat) changed.observe(chat, { attributes: true, attributeFilter: ["data-composer-chat-mode"] });
+    const trigger = button.current;
+    field.addEventListener("keydown", key);
+    trigger.addEventListener("click", insert);
+    return () => {
+      changed.disconnect();
+      field.removeEventListener("keydown", key);
+      trigger.removeEventListener("click", insert);
+      if (field.getAttribute("aria-placeholder") === text) field.setAttribute("aria-placeholder", original);
+    };
+  }, [actions, composer, text]);
   if (!text) return null;
-  return <>
-    <Button type="button" hierarchy="tertiary" density="compact" aria-label={t("insert", text)}
-      onClick={() => { show(null); accept(composer, () => actions.getValue(), text); }}>
-      <span style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{text}</span>
-    </Button>
-    <IconButton type="button" hierarchy="tertiary" aria-label={t("dismiss")} onClick={() => show(null)}>
-      <CloseIcon />
-    </IconButton>
-  </>;
+  return <IconButton ref={button} type="button" hierarchy="tertiary" data-next-prompt=""
+    aria-label={t("insert", text)} aria-keyshortcuts="Tab ArrowRight" title={t("insert", text) + " (Tab)"}>
+    <CheckIcon />
+  </IconButton>;
 }

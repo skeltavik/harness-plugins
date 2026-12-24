@@ -12,20 +12,18 @@ export const messages = next.messages({
   en: {
     title: "Next Prompt",
     group: "Composer",
-    note: "After replies to you, send excerpts to the same session model for a suggestion. Extra requests may cost money. Click to insert, not send.",
+    note: "After replies to you, send excerpts to the same session model for a suggestion. Extra requests may cost money. Press Tab to insert without sending.",
     off: "Off",
     session: "Session model",
     insert: (text: string) => `Insert suggestion: ${text}`,
-    dismiss: "Dismiss suggestion",
   },
   nl: {
     title: "Next Prompt",
     group: "Berichtveld",
-    note: "Stuur na antwoorden op je berichten fragmenten naar hetzelfde sessiemodel voor een suggestie. Extra aanvragen kunnen geld kosten. Klik om in te voegen, niet om te verzenden.",
+    note: "Stuur na antwoorden op je berichten fragmenten naar hetzelfde sessiemodel voor een suggestie. Extra aanvragen kunnen geld kosten. Druk op Tab om in te voegen zonder te verzenden.",
     off: "Uit",
     session: "Sessiemodel",
     insert: (text: string) => `Suggestie invoegen: ${text}`,
-    dismiss: "Suggestie sluiten",
   },
 });
 

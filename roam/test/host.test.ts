@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as ctx, type FolderPath, until } from "@earendil-works/pi-roam/v1";
 import { ThisDevice, type MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
@@ -19,8 +17,7 @@ import { PREDICTION_DELAY_MS } from "../../pi/next-prompt/src/suggestion.ts";
 import { Mode, Suggestions } from "../next-prompt/contract.ts";
 import { AccountLimits } from "../nerd-footer/contract.ts";
 import { Tools } from "../dynamic-context/contract.ts";
-
-const source = fileURLToPath(new URL("../../", import.meta.url));
+import { catalog } from "./catalog.ts";
 
 async function ask(h: TestHarness, name: string) {
   h.respond([
@@ -32,18 +29,9 @@ async function ask(h: TestHarness, name: string) {
 }
 
 test("Roam catalog: isolated skills, switches, provider access and opt-in predictions", async testCase => {
-  // Test a runtime checkout, without the development SDK's own built-in plugins under node_modules.
-  const repo = await mkdtemp(join(tmpdir(), "harness-roam-"));
-  testCase.after(() => rm(repo, { recursive: true, force: true }));
-  const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
-  for (const file of [
-    "package.json", "roam/package.json", ...manifest.chord.plugins,
-    "pi/dynamic-context/src/core.ts", "pi/codex-web-search/src/core.ts", "pi/next-prompt/src/suggestion.ts",
-  ]) {
-    await cp(join(source, file), join(repo, file), { recursive: true });
-  }
+  const { repo, plugins: paths } = await catalog(testCase);
   const plugins = [
-    ...manifest.chord.plugins.map((path: string) => join(repo, path)),
+    ...paths,
     ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin),
   ];
   const t = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);

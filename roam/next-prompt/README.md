@@ -2,7 +2,7 @@
 
 Next Prompt is **off by default**. In **Your settings → Preferences → Composer → Next Prompt**, choose **Session model**. This is your own Roam preference across devices, independent of Pi's terminal extension. Choose **Off** to stop.
 
-After the main agent answers your message, leave the composer empty for 300 ms. A short follow-up may appear below it. Click the suggestion to **insert it for editing**, or × to dismiss it. The plugin never sends a message or replaces a draft. Typing, attaching a file, changing the model or leaving the conversation drops the suggestion. There is no request just for opening a conversation.
+After the main agent answers your message, leave the composer empty for 300 ms. A short follow-up can replace “Message Pi…” in the same muted colour. It is a placeholder, not a draft. Press **Tab** or **→** in the empty field, or tap the **✓** control, to insert it for editing. **Esc** restores the usual placeholder. Enter is unchanged. The plugin never sends a message or replaces a draft. Typing, attaching a file, changing the model or leaving the conversation drops the suggestion. There is no request just for opening a conversation.
 
 ## Requests and privacy
 

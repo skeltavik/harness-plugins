@@ -1,8 +1,8 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.nextprompt",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Next Prompt",
-  "description": "Suggest a follow-up after your own turns, using the session model. Click to insert, never to send.",
+  "description": "Suggest a follow-up after your own turns, using the session model. Tab to insert, never to send.",
   "requires": ["pi.harness", "pi.preferences", "pi.sessions", "pi.transcript"]
 }
