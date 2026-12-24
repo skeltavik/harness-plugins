@@ -1,5 +1,5 @@
 import type { Api, Message, Model, Models, Usage } from "@earendil-works/pi-roam/v1/worker";
-import { Capture, fingerprint, items, object, replay, type Item, type Saved } from "../../pi/codex-compact/src/protocol.ts";
+import { Capture, validateInputBudget, items, object, replay, type Item, type Saved } from "../../pi/codex-compact/src/protocol.ts";
 
 const MAX_INPUT = 64 * 1024 * 1024;
 type Chat = Model<Api>;
@@ -98,7 +98,7 @@ async function request(route: Route, messages: readonly Message[], prepare: (inp
       const history = prepare(body.input);
       if (!history.length) throw Error("Empty checkpoint input");
       const input = [...history, { type: "compaction_trigger" }];
-      fingerprint(input, MAX_INPUT);
+      validateInputBudget(input, MAX_INPUT);
       prepared = true;
       return { ...body, input };
     },
@@ -120,7 +120,7 @@ export async function foreground(route: Route, input: Item[], cache: Cache) {
   const saved = capture.save(route.model.id, original, "v2");
   const wire = saved && replay(saved, input);
   if (!saved || !wire) throw Error("Invalid V2 prefix");
-  fingerprint(wire, MAX_INPUT);
+  validateInputBudget(wire, MAX_INPUT);
   return { saved, wire };
 }
 
@@ -148,7 +148,7 @@ export async function automatic(route: Route, messages: readonly Message[], cach
       const prompt = body?.input.at(-1);
       if (!body || prompt?.role !== "user" || !sameRoute(route, sent)) throw Error("Invalid handoff request");
       const input = [...body.input.slice(0, -1), cp, prompt];
-      fingerprint(input, MAX_INPUT);
+      validateInputBudget(input, MAX_INPUT);
       prepared = true;
       return { ...body, input };
     },
