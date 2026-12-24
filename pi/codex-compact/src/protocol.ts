@@ -5,8 +5,8 @@ export const object = (x: unknown): x is Item => !!x && typeof x === 'object' &&
 export const items = (x: unknown): x is Item[] => Array.isArray(x) && x.every(object);
 // Same v1 digest as JSON.stringify(array), without allocating a transcript-sized string.
 // Only JSON data is accepted. Bound each item independently before serialization.
-export function fingerprint(input: readonly unknown[], limit = Infinity) {
-  const hash = createHash('sha256').update('[');
+function measure(input: readonly unknown[], limit: number, hash?: ReturnType<typeof createHash>) {
+  hash?.update('[');
   let bytes = 2;
   for (let i = 0; i < input.length; i++) {
     let remaining = 32 * 1024 * 1024;
@@ -23,12 +23,25 @@ export function fingerprint(input: readonly unknown[], limit = Infinity) {
     };
     inspect(input[i], 0);
     const json = JSON.stringify(input[i]) ?? 'null';
-    if (i) { hash.update(','); bytes++; }
+    if (i) { hash?.update(','); bytes++; }
     bytes += Buffer.byteLength(json);
     if (bytes > limit) throw Error('Projected history exceeds byte budget');
-    hash.update(json);
+    hash?.update(json);
   }
-  return { bytes, hash: hash.update(']').digest('hex') };
+  hash?.update(']');
+  return bytes;
+}
+
+export function fingerprint(input: readonly unknown[], limit = Infinity) {
+  const hash = createHash('sha256');
+  const bytes = measure(input, limit, hash);
+  return { bytes, hash: hash.digest('hex') };
+}
+
+// Budget-only callers need the same serialization and structural checks,
+// but not a SHA-256 digest. Checkpoint creation and replay still hash.
+export function validateInputBudget(input: readonly unknown[], limit: number): void {
+  measure(input, limit);
 }
 const digest = (items: readonly unknown[]) => fingerprint(items).hash;
 const validCheckpoint = (x: unknown): x is Item => object(x) && x.type === 'compaction' &&

@@ -1,5 +1,5 @@
 import { buildSessionProjection, convertToLlm, type CompactionResult, type ExtensionContext, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
-import { Capture, fingerprint, items, object, replay, type Item, type Saved } from './protocol.ts';
+import { Capture, validateInputBudget, items, object, replay, type Item, type Saved } from './protocol.ts';
 import { notices } from './notices.ts';
 
 export const MAX_INPUT = 64 * 1024 * 1024;
@@ -24,7 +24,7 @@ export function nativeFits(event: SessionBeforeCompactEvent, ctx: ExtensionConte
   const budget = (ctx.model?.contextWindow ?? 0) - 8192;
   if (!Number.isSafeInteger(budget) || budget <= 0 || p.tokensBefore > budget) return false;
   try {
-    fingerprint([event.customInstructions, p.previousSummary, ...p.messagesToSummarize, ...p.turnPrefixMessages], Math.min(MAX_INPUT, budget));
+    validateInputBudget([event.customInstructions, p.previousSummary, ...p.messagesToSummarize, ...p.turnPrefixMessages], Math.min(MAX_INPUT, budget));
     return true;
   } catch { return false; }
 }
@@ -64,7 +64,7 @@ export async function requestV2(ctx: ExtensionContext, messages: Messages, signa
       const payload = prepare(checked(raw, ctx.model!.id));
       if (!items(payload.input) || !payload.input.length) throw Error('Missing V2 input');
       const input = [...payload.input, { type: 'compaction_trigger' }];
-      fingerprint(input, MAX_INPUT);
+      validateInputBudget(input, MAX_INPUT);
       prepared = true;
       return { ...payload, input };
     },
@@ -153,7 +153,7 @@ export async function automatic(event: SessionBeforeCompactEvent, ctx: Extension
       const prompt = payload.input.at(-1);
       if (prompt?.role !== 'user') throw Error('Missing handoff prompt');
       payload.input = [...payload.input.slice(0, -1), remote.checkpoint, prompt];
-      fingerprint(payload.input, MAX_INPUT);
+      validateInputBudget(payload.input, MAX_INPUT);
       prepared = true;
       return payload;
     },

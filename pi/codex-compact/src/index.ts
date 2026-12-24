@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Capture, fingerprint, items, object, replay, type Item, type Saved } from './protocol.ts';
+import { Capture, validateInputBudget, items, object, replay, type Item, type Saved } from './protocol.ts';
 import { automatic, CHECKPOINT, MAX_INPUT, nativeFits, pin, replayBoundary, requestV2 } from './automatic.ts';
 
 const SETTINGS = 'codex-compact/settings-v1';
@@ -141,7 +141,7 @@ export default function codexCompact(pi: ExtensionAPI) {
     let projected: Item[] | undefined;
     try {
       projected = saved ? replay(saved, input) : boundary && replayBoundary(boundary, input);
-      fingerprint(projected ?? input, MAX_INPUT);
+      validateInputBudget(projected ?? input, MAX_INPUT);
     } catch {
       ctx.abort();
       last = 'Oversized Codex context blocked. Compact or start a fresh session.';
@@ -164,7 +164,7 @@ export default function codexCompact(pi: ExtensionAPI) {
           const cp = remote?.capture.save(current.model, input.slice(0, -1), 'v2');
           const compact = cp && replay(cp, input);
           if (compact) {
-            fingerprint(compact, MAX_INPUT);
+            validateInputBudget(compact, MAX_INPUT);
             wire = compact;
             current.v2 = cp;
             last = 'Remote V2 applied';
