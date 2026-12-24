@@ -1,8 +1,8 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.todos",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "title": "Todos",
-  "description": "A live checklist per conversation, with a todo tool, /todos and a collapsible list above the message field.",
+  "description": "A live checklist per conversation, with an agent-operated todo tool and a collapsible list above the message field.",
   "requires": ["pi.harness", "pi.sessions", "pi.transcript"]
 }

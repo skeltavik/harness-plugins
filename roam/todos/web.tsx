@@ -2,21 +2,21 @@ import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-ro
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import {
-  composerPart, type ComposerButtonProps, type TextSourceProps, toolCard,
+  composerPart, type ComposerButtonProps, toolCard,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Checklist, type List } from "./contract.ts";
 import { todos } from "./plugin.ts";
 import css from "./todos.module.css";
 
 const messages = todos.messages({
   en: {
-    title: "Todos", hint: "Report the current checklist in chat",
+    title: "Todos",
     pending: "Pending", in_progress: "In progress", completed: "Completed",
     read: "Read todos", edit: "Update todos", summary: "Todos",
   },
   nl: {
-    title: "Todos", hint: "Geef de takenlijst weer in de chat",
+    title: "Todos",
     pending: "Open", in_progress: "Bezig", completed: "Afgerond",
     read: "Todos lezen", edit: "Todos bijwerken", summary: "Todos",
   },
@@ -24,11 +24,7 @@ const messages = todos.messages({
 
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
-  composerPart(self, { slot: "below", part: todos.id("counter"), component: Indicator });
-  composerPart(self, {
-    slot: "suggestions", part: todos.id("command"), trigger: { character: "/", position: "start" },
-    completes: { kind: "text", title: messages.message("title"), source: Suggestion },
-  });
+  composerPart(self, { slot: "below", part: todos.id("panel"), component: Indicator });
   toolCard(self, "todo", {
     describe({ args }) {
       const read = args.kind === "object" && args.value.items === undefined;
@@ -37,15 +33,6 @@ export default defineFacet((_host, self) => {
     summary: count => ({ message: messages.message("summary"), count }),
   });
 });
-
-function Suggestion({ query, report }: TextSourceProps) {
-  const hint = useMessages(messages).t("hint");
-  useEffect(() => {
-    const item = { key: "todos", label: "todos", hint, score: 100, insert: "/todos " };
-    report({ query, done: true, items: "todos".startsWith(query.toLowerCase()) ? [item] : [] });
-  }, [query, report, hint]);
-  return null;
-}
 
 function Indicator({ where: { session, conversation } }: ComposerButtonProps) {
   return session && conversation

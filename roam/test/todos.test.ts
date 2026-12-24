@@ -6,7 +6,7 @@ import { testHarness, TEST_MODEL_PROVIDER, testServer } from "@earendil-works/pi
 import { fauxAssistantMessage as reply, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { catalog } from "./catalog.ts";
 
-test("todo survives manual compaction and worker restart, /todos reads a fresh snapshot", async t => {
+test("agents can use todo directly and via Code Mode across compaction and restart", async t => {
   const { repo } = await catalog(t);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
@@ -31,13 +31,14 @@ test("todo survives manual compaction and worker restart, /todos reads a fresh s
       await durable.waitForIdle(ctx);
       assert.ok((await root.entries({}, 100, undefined, ctx)).items.some(e => e.kind === "pi.compaction"));
       await h.restart(ctx);
-      let prompt = "";
-      h.respond([({ messages }) => {
-        prompt = JSON.stringify(messages.at(-1));
-        return reply("One task.");
-      }]);
-      await h.ask("/todos", ctx);
-      assert.match(prompt, /Verify build/);
+      h.respond([reply([fauxToolCall("codemode", {
+        code: 'const items = await tools.todo({}); items[0].status = "completed"; return await tools.todo({ items });',
+      })], { stopReason: "toolUse" }), reply("Updated.")]);
+      await h.ask("Mark the task complete.", ctx);
+      const result = h.results().at(-1)!;
+      assert.equal(result.isError, false, result.text);
+      assert.match(result.text, /Verify build/);
+      items[0]!.status = "completed";
       assert.deepEqual(JSON.parse((await call({})).text), items);
       assert.deepEqual(JSON.parse((await call({ items: [] })).text), []);
       assert.deepEqual(JSON.parse((await call({})).text), []);
