@@ -8,7 +8,8 @@
       "roam/nerd-footer",
       "roam/codex-web-search",
       "roam/next-prompt",
-      "roam/goal"
+      "roam/goal",
+      "roam/codex-compact"
     ]
   },
   "keywords": [

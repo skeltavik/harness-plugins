@@ -1,5 +1,7 @@
 # Codex Compact for Pi
 
+Using **Pi Roam**? See the [native Roam plugin](../../roam/codex-compact/) instead. Its Goal integration does not use this TUI adapter.
+
 Pi 1.10.0+ extension for the official `openai-codex` ChatGPT OAuth route. Included in the [Pi catalog](../../README.md#pi). Remove any standalone copy before updating the catalog. Run `/reload` or restart Pi. No API key, Pi patch or third-party runtime dependency is needed. Do not load another compaction extension alongside this one.
 
 ## Pi Goal and Subagents

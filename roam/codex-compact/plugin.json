@@ -1,0 +1,11 @@
+{
+  "name": "skeltavik.codexcompact",
+  "version": "0.1.0",
+  "title": "Codex Compact",
+  "description": "Remote V2 checkpoints for the main Roam conversation on built-in OpenAI Codex OAuth.",
+  "requires": [
+    "pi.harness",
+    "pi.providers",
+    "pi.transcript"
+  ]
+}

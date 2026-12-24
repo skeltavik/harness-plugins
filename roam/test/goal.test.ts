@@ -76,7 +76,7 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
   const root = join(repo, "roam/goal");
   const server = await testServer({plugins: [repo, TEST_MODEL_PROVIDER]}, ctx);
   try {
-    const h = await testHarness(server, { plugins: [root], settings: "agent thing" }, ctx);
+    const h = await testHarness(server, { plugins: [root, join(repo, "roam/codex-compact")], settings: "agent thing" }, ctx);
     try {
       const prompts: string[] = [];
       const step = (text: string): FauxResponseStep => ({ messages }) => {
@@ -108,6 +108,8 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
       assert.equal((await ask("/goal resume", "Check ok\nGoal: complete"))?.status, "complete");
       assert.equal(await ask("/goal clear", "cleared"), null);
       assert.equal(await ask("normal", "hello"), null);
+      assert.equal(await ask("/codex-compact status", "Not Codex"), null);
+      assert.match(prompts.at(-1)!, /unavailable on this provider/);
       const long = await ask("/goal keep going", ...Array(12).fill("partial"), "Verified.\nGoal: complete");
       assert.equal(long?.status, "complete");
       assert.equal(long?.rounds, 12);

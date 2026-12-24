@@ -18,4 +18,4 @@ roam/node_modules/.bin/pi-roam plugin check .
 npm run check -- roam
 ```
 
-The host test builds a disposable checkout from the registered plugins and their shared modules, runs a temporary Roam server with a scripted model, and exercises the plugins together. It does not use a running Pi or a model subscription. Keep shared modules free of TUI host imports and include them in the host fixture and Roam workflow path filters. Run the owning package’s checks too: `npm run check -- pi/dynamic-context`, `npm run check -- pi/codex-web-search` or `npm run check -- pi/next-prompt` as appropriate.
+The host test builds a disposable checkout from the registered plugins and their shared modules, runs a temporary Roam server with a scripted model, and exercises the plugins together. It does not use a running Pi or a model subscription. Keep shared modules free of TUI host imports and include them in the host fixture and Roam workflow path filters. Run the owning package’s checks too: `npm run check -- pi/codex-compact`, `npm run check -- pi/dynamic-context`, `npm run check -- pi/codex-web-search` or `npm run check -- pi/next-prompt` as appropriate.
