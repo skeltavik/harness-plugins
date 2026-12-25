@@ -32,6 +32,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs on the built-in Codex OAuth route | Agent tool: `codex_compact` (main conversation) |
 | [Todos](roam/todos/) | Live, collapsible checklist above the message field | Agent tool: `todo` |
+| [Ask User Question](roam/ask-user-question/) | Interactive questions above the message field; the agent waits for your response | Agent tool: `ask_user_question` |
 | [Goal](roam/goal/) | Automatically continue a session goal, with an optional token budget | Agent tool: `goal` (main conversation) |
 
 If this repository is already a plugin source, update it instead of installing it again.

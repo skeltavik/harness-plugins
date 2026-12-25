@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import type { ModelId } from "@earendil-works/pi-roam/v1/providers";
+import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+  BROWSER_SKIP, callAnswer, PHONE, DESKTOP, openPage, owner, testModelProvider, TEST_MODEL_PROVIDER,
+} from "@earendil-works/pi-roam/v1/testing";
+import { catalog } from "./catalog.ts";
+
+test("Questions survive reload alongside Todos; edit, submit and cancel on desktop and phone", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const items = [{ text: "Confirm platforms", status: "in_progress" }];
+    const options: { label: string; description: string; preview?: string }[] = [
+      { label: "Desktop", description: "Keyboard and mouse", preview: "`Test` Tab order" },
+      { label: "Mobile", description: "Touch and small screens" },
+    ];
+    const ask = callAnswer("ask_user_question", { questions: [
+      { header: "Priority", question: "Which platform should we prioritize?", options },
+      { header: "Testing", question: "Which platforms should we test?", options, multiSelect: true },
+    ] });
+    const provider = await testModelProvider(server, {
+      workspace: pi, by: principal, script: [callAnswer("todo", { items }), ask, "Thanks.", ask, "Cancelled."],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi, name: "Test", by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: "faux-1" as ModelId, thinking: "off" }, location: null },
+    }, c), ctx);
+    await page.open(`/w/${pi}/${workspace}`);
+    const field = "[data-composer-field] [data-message][contenteditable=true]";
+    await browser.wait(`document.querySelector('${field}')`);
+    const node = "document.querySelector('[data-questionnaire]')";
+    const aligned = `(() => {
+      const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
+      const p = ${node}.getBoundingClientRect();
+      return p.top >= 0 && p.bottom <= field.top && Math.abs(p.left-field.left) < 1 &&
+        Math.abs(p.right-field.right) < 1 && ${node}.scrollWidth <= ${node}.clientWidth;
+    })()`;
+    const next = "[data-question-next]";
+    const fold = "[data-questionnaire] header button[aria-expanded]";
+    await browser.type(field, "Choose platforms.");
+    await browser.enter();
+    await browser.wait(node);
+    await browser.reload();
+    await browser.wait(node + " && document.querySelector('[data-todos-panel]')");
+    await browser.click("[data-questionnaire] summary");
+    await browser.wait(node + ".querySelector('details code')?.innerText === 'Test'");
+    await browser.click('[data-question-choice="0"]');
+    assert.equal(await browser.evaluate(aligned), true);
+    await browser.click("[data-add-note]");
+    await browser.type("[data-question-notes]", "Keyboard first");
+    await browser.click(next);
+    await browser.wait(node + ".innerText.includes('Which platforms')");
+    await browser.size(PHONE);
+    await browser.click('[data-question-choice="1"]');
+    await browser.click("[data-question-custom]");
+    await browser.type("[data-custom-text]", "Tablet\nPortrait");
+    await browser.click(fold);
+    await browser.wait("!" + node + ".querySelector('textarea')");
+    await browser.click(fold);
+    await browser.wait(node + ".querySelector('textarea')?.value.includes('Portrait')");
+    assert.equal(await browser.evaluate(aligned), true);
+    await browser.click(next);
+    await browser.wait(node + ".innerText.includes('Portrait') && " + node + ".innerText.includes('Keyboard first')");
+    await browser.type("[data-global-note]", "Use existing tests");
+    await browser.click(next);
+    await browser.wait("!" + node + " && document.body.innerText.includes('Thanks.')");
+    await browser.type(field, "Ask again.");
+    await browser.click("[data-composer-send]");
+    await browser.click("[data-question-cancel]");
+    await browser.wait("!" + node + " && document.body.innerText.includes('Cancelled.')");
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally { await page.close(ctx); }
+});

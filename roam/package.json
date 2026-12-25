@@ -8,7 +8,8 @@
     "./codex-web-search/contract": "./codex-web-search/contract.ts",
     "./next-prompt/contract": "./next-prompt/contract.ts",
     "./goal/contract": "./goal/contract.ts",
-    "./todos/contract": "./todos/contract.ts"
+    "./todos/contract": "./todos/contract.ts",
+    "./ask-user-question/contract": "./ask-user-question/contract.ts"
   },
   "type": "module",
   "peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" },
