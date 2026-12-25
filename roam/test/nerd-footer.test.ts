@@ -8,6 +8,34 @@ import {
   creditsURL,
   usageURL,
 } from "../nerd-footer/endpoints.ts";
+import { openCodeGoKeyFromModelsFile } from "../nerd-footer/models-file.ts";
+
+test("an unmodified models.json OpenCode Go entry can supply its literal key", () => {
+  assert.equal(
+    openCodeGoKeyFromModelsFile(
+      `{
+        // the official provider only
+        "providers": {
+          "opencode-go": { "apiKey": "sk-opencode-fixture" },
+        },
+      }`,
+    ),
+    "sk-opencode-fixture",
+  );
+  for (const text of [
+    `{ "providers": { "opencode-go": { "apiKey": "key", "baseUrl": "https://example.com" } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "key", "headers": {} } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "key", "models": [] } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "$OPENCODE_KEY" } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "!print-key" } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "key with space" } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "" } } }`,
+    `{ "providers": { "other": { "apiKey": "key" } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": 1 } } }`,
+    `{ "providers": { "opencode-go": { "apiKey": "key" } }`,
+  ])
+    assert.equal(openCodeGoKeyFromModelsFile(text), undefined);
+});
 
 test("only built-in accounts with the expected sign-in can check limits", () => {
   assert.equal(usageURL("other.provider", "openai-codex", "oauth"), undefined);

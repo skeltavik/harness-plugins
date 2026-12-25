@@ -1,8 +1,36 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { FooterOptions, PreviousDisplay } from "./options.ts";
-import { defineFacet } from "@earendil-works/pi-roam/v1";
-import { admitOwner, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { defineFacet, type Context } from "@earendil-works/pi-roam/v1";
+import { builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
+import {
+  admitOwner,
+  keyedThingId,
+  ServerRuntime,
+  Things,
+} from "@earendil-works/pi-roam/v1/server";
 import { AccountLimits, WorkerLimits, type Snapshot } from "./contract.ts";
+import { goUsageURL } from "./endpoints.ts";
+import { openCodeGoKeyFromModelsFile } from "./models-file.ts";
+import { parseUsage } from "./usage.ts";
+
+function modelsPath(): string | undefined {
+  const raw = process.env.PI_ROAM_PI_DIRS;
+  if (!raw) return;
+  try {
+    const dirs: unknown = JSON.parse(raw);
+    if (
+      typeof dirs === "object" &&
+      dirs !== null &&
+      "config" in dirs &&
+      typeof dirs.config === "string"
+    )
+      return join(dirs.config, "models.json");
+  } catch {
+    // No readable models.json path: the provider authorization is the only route.
+  }
+}
 
 // Keep quota information private even in shared sessions. No sign-in material crosses this RPC.
 export default defineFacet((host, plugin) => {
@@ -15,6 +43,72 @@ export default defineFacet((host, plugin) => {
     AccountLimits,
     ({ session }, _person, _access, self) => {
       const runtime = self.registry(ServerRuntime);
+      /**
+       * Roam's request-scoped authorization answers no-configuration
+       * providers. A built-in OpenCode Go kept from models.json has a file
+       * configuration even when its only setting is the API key. For that
+       * exact official provider, read the literal key from Roam's own file
+       * and call only its fixed usage endpoint; reject every custom route.
+       */
+      async function modelsFileGoUsage(
+        provider: string,
+        ctx: Context,
+      ): Promise<Snapshot | undefined> {
+        const path = modelsPath();
+        if (!path) return;
+        const pi = await runtime.value.host.root(
+          async (root) =>
+            (await root.get(Things, {})).pi({}, root),
+          ctx,
+        );
+        const official = keyedThingId(pi, {
+          kind: "keyed",
+          thingKind: builtInKindOf("opencode-go")!.name,
+          key: "opencode-go",
+        });
+        if (provider !== official) return;
+        let text: string;
+        try {
+          text = await readFile(path, "utf8");
+        } catch {
+          return;
+        }
+        const key = openCodeGoKeyFromModelsFile(text);
+        if (!key) return;
+        const unavailable = (status: Snapshot["status"]): Snapshot => ({
+          status,
+          at: Date.now(),
+          meters: [],
+        });
+        const signal = AbortSignal.any([
+          AbortSignal.timeout(10000),
+          ...(ctx.abortSignal ? [ctx.abortSignal] : []),
+        ]);
+        try {
+          const res = await fetch(goUsageURL, {
+            headers: {
+              Accept: "application/json",
+              Authorization: "Bearer " + key,
+              "User-Agent": "pi-nerd-footer",
+            },
+            signal,
+            redirect: "error",
+            cache: "no-store",
+          });
+          if (!res.ok) {
+            await res.body?.cancel();
+            return unavailable(
+              res.status === 401 ? "signed-out" : "unavailable",
+            );
+          }
+          const meters = parseUsage("opencode-go", await res.json());
+          return meters.length
+            ? { status: "ready", at: Date.now(), meters }
+            : unavailable("unavailable");
+        } catch {
+          return unavailable("unavailable");
+        }
+      }
       // A new session must go through its own worker, even for the same provider.
       const recent = new Map<string, { snapshot: Snapshot; revision: number }>();
       return {
@@ -42,12 +136,17 @@ export default defineFacet((host, plugin) => {
               const worker = await root.get(WorkerLimits, { session });
               return worker.read({ provider }, root);
             }, ctx);
+            let result = answer;
+            if (answer.status === "unavailable") {
+              const fallback = await modelsFileGoUsage(provider, ctx);
+              if (fallback) result = fallback;
+            }
             if ((revisions.get(provider) ?? 0) !== revision)
               return { status: "waiting", at: now, meters: [] };
-            if (answer.status === "ready")
-              recent.set(provider, { snapshot: answer, revision });
+            if (result.status === "ready")
+              recent.set(provider, { snapshot: result, revision });
             else recent.delete(provider);
-            return answer;
+            return result;
           } catch {
             return { status: "unavailable", at: now, meters: [] };
           }

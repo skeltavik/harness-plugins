@@ -14,7 +14,7 @@ Enable only one plugin that replaces the composer footer at a time. Disable Nerd
 
 ## Account limits and saved resets
 
-For the Pi owner, **Account limits instead of cost** is on by default for built-in, unmodified OpenAI Codex and OpenCode Go accounts. Hover, click or tap to see remaining and used amounts and any reset times. Orange means ≤25% left, red ≤10%. A dash means unavailable, not zero. Turn the option off to keep the cost display and stop automatic checks.
+For the Pi owner, **Account limits instead of cost** is on by default for built-in, unmodified OpenAI Codex and OpenCode Go accounts. An OpenCode Go entry in Roam's `models.json` that only declares its literal `apiKey` counts as unmodified; custom addresses, headers, models or variable/command keys are ignored. Hover, click or tap to see remaining and used amounts and any reset times. Orange means ≤25% left, red ≤10%. A dash means unavailable, not zero. Turn the option off to keep the cost display and stop automatic checks.
 
 A visible composer checks about once a minute, also on tab return and around reset times. The worker uses Roam's request authorization for a provider the session can use. It contacts only the corresponding first-party service (`chatgpt.com` or `opencode.ai`), without redirects. It does not read TUI login files. Authorization stays in the worker; the owner-only view receives normalized usage and, when available, a saved reset offer. The server keeps a short-lived in-memory snapshot and tracks redemption attempts to avoid duplicate submissions.
 
