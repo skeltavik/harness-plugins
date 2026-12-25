@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { FooterOptions, PreviousDisplay } from "./options.ts";
 import { defineFacet, type Context } from "@earendil-works/pi-roam/v1";
@@ -15,21 +15,17 @@ import { goUsageURL } from "./endpoints.ts";
 import { openCodeGoKeyFromModelsFile } from "./models-file.ts";
 import { parseUsage } from "./usage.ts";
 
-function modelsPath(): string | undefined {
-  const raw = process.env.PI_ROAM_PI_DIRS;
-  if (!raw) return;
-  try {
-    const dirs: unknown = JSON.parse(raw);
-    if (
-      typeof dirs === "object" &&
-      dirs !== null &&
-      "config" in dirs &&
-      typeof dirs.config === "string"
-    )
-      return join(dirs.config, "models.json");
-  } catch {
-    // No readable models.json path: the provider authorization is the only route.
-  }
+function modelsPath(home: string, dataDir: string): string {
+  const name = basename(dataDir);
+  const configHome =
+    process.platform === "darwin"
+      ? join(home, ".config")
+      : process.env.XDG_CONFIG_HOME || join(home, ".config");
+  const root =
+    process.platform === "win32"
+      ? (process.env.APPDATA ?? join(home, "AppData", "Roaming"))
+      : configHome;
+  return join(root, "pi", "server", name, "models.json");
 }
 
 // Keep quota information private even in shared sessions. No sign-in material crosses this RPC.
@@ -54,8 +50,7 @@ export default defineFacet((host, plugin) => {
         provider: string,
         ctx: Context,
       ): Promise<Snapshot | undefined> {
-        const path = modelsPath();
-        if (!path) return;
+        const path = modelsPath(runtime.value.home, runtime.value.dataDir);
         const pi = await runtime.value.host.root(
           async (root) =>
             (await root.get(Things, {})).pi({}, root),
