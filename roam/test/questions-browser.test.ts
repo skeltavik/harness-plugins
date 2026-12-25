@@ -24,8 +24,14 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
       { header: "Priority", question: "Which platform should we prioritize?", options },
       { header: "Testing", question: "Which platforms should we test?", options, multiSelect: true },
     ] });
+    const single = callAnswer("ask_user_question", { questions: [
+      { header: "Choice", question: "Which layout do you prefer?", options: [
+        { label: "Compact", description: "More space for the conversation" },
+        { label: "Roomy", description: "More space between options" },
+      ] },
+    ] });
     const provider = await testModelProvider(server, {
-      workspace: pi, by: principal, script: [callAnswer("todo", { items }), ask, "Thanks.", ask, "Cancelled."],
+      workspace: pi, by: principal, script: [callAnswer("todo", { items }), ask, "Thanks.", callAnswer("todo", { items: [] }), single, "Cancelled."],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
       workspace: pi, name: "Test", by: { kind: "person", person: principal.person },
@@ -38,7 +44,9 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     const aligned = `(() => {
       const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
       const p = ${node}.getBoundingClientRect();
-      return p.top >= 0 && p.bottom <= field.top && Math.abs(p.left-field.left) < 1 &&
+      const todos = document.querySelector("[data-todos-panel]")?.getBoundingClientRect();
+      return (!todos || todos.bottom <= p.top) && p.top >= 0 && Math.abs(p.bottom-field.top) < 1 &&
+        p.height < innerHeight * 0.32 && Math.abs(p.left-field.left) < 1 &&
         Math.abs(p.right-field.right) < 1 && ${node}.scrollWidth <= ${node}.clientWidth;
     })()`;
     const next = "[data-question-next]";
@@ -72,6 +80,17 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     await browser.wait("!" + node + " && document.body.innerText.includes('Thanks.')");
     await browser.type(field, "Ask again.");
     await browser.click("[data-composer-send]");
+    await browser.wait(node + "?.innerText.includes('Which layout') && !document.querySelector('[data-todos-panel]')");
+    assert.equal(await browser.evaluate(node + ".querySelector('[data-question-tab]')"), null);
+    assert.equal(await browser.evaluate(aligned), true);
+    await browser.click(fold);
+    await browser.wait(node + ".getBoundingClientRect().height < 48");
+    assert.equal(await browser.evaluate(aligned), true);
+    await browser.click(fold);
+    await browser.click("[data-question-custom]");
+    await browser.type("[data-custom-text]", "In between");
+    await browser.click(next);
+    await browser.wait(node + ".innerText.includes('In between')");
     await browser.click("[data-question-cancel]");
     await browser.wait("!" + node + " && document.body.innerText.includes('Cancelled.')");
     assert.deepEqual(browser.errors, []);

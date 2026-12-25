@@ -1,4 +1,4 @@
-import { Button } from "@earendil-works/elanor-react";
+import { Button, Checkbox, IconButton, Radio, SelectionControlAndLabel, TextArea } from "@earendil-works/elanor-react";
 import { Markdown, imageLinks } from "@earendil-works/elanor-markdown/react";
 import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -70,6 +70,10 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
   const q = list[index];
   const d = drafts[index];
   const review = index === list.length;
+  const single = list.length === 1;
+  const heading = <h3 id={group}>{q ? q.question : t("review")}
+    {q?.multiSelect && <span className={css.hint}> {t("many")}</span>}
+  </h3>;
   const ready = drafts.some(hasAnswer) || !!globalNote.trim();
   function patch(change: Partial<Draft>) {
     update({ drafts: drafts.map((item, i) => i === index ? { ...item, ...change } : item) });
@@ -108,7 +112,7 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
       <header className={css.head}>
         {collapsed ? <button type="button" className={css.folded} onClick={() => collapse(false)}>
           {t("wait")} · {drafts.filter(hasAnswer).length}/{list.length}
-        </button> : <div className={css.tabs} ref={tabs}>
+        </button> : single ? heading : <div className={css.tabs} ref={tabs}>
           {[...list.map(item => item.header), t("review")].map((label, i) => (
             <button type="button" key={i} data-question-tab={i} aria-current={index === i ? "step" : undefined}
               onClick={() => go(i)}>
@@ -116,70 +120,92 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
             </button>
           ))}
         </div>}
-        <button type="button" className={css.fold} aria-expanded={!collapsed}
+        <IconButton hierarchy="tertiary" className={css.fold} aria-expanded={!collapsed}
           aria-label={collapsed ? t("expand") : t("collapse")} onClick={() => collapse(!collapsed)}>
           {collapsed ? <ExpandMoreIcon /> : <ExpandLessIcon />}
-        </button>
+        </IconButton>
       </header>
       {!collapsed && <>
         <div className={css.body} ref={body} key={index}>
           {q && d ? <>
-            <h3 id={group}>{q.question}</h3>
-            <div className={css.hint}>{q.multiSelect ? t("many") : t("one")}</div>
-            <div className={css.options} role="group" aria-labelledby={group}>
-              {q.options.map((option, i) => (
-                <div key={i}>
-                  <label className={css.choice}>
-                    <input type={q.multiSelect ? "checkbox" : "radio"} name={group} data-question-choice={i}
-                      checked={d.picks.includes(i)} onChange={e => patch(q.multiSelect
-                        ? { picks: e.target.checked ? [...d.picks, i] : d.picks.filter(n => n !== i) }
-                        : { picks: [i], writing: false })} />
-                    <span><strong>{option.label}</strong><span>{option.description}</span></span>
-                  </label>
-                  {option.preview && <details className={css.preview}>
-                    <summary>{t("preview")}</summary>
-                    <Markdown text={option.preview} components={imageLinks} breaks />
-                  </details>}
-                </div>
-              ))}
-              <label className={css.choice}>
-                <input type={q.multiSelect ? "checkbox" : "radio"} name={group} data-question-custom=""
-                  checked={d.writing} onChange={e => patch({ writing: e.target.checked, ...(q.multiSelect ? {} : { picks: [] }) })} />
-                <span>{t("custom")}</span>
-              </label>
-              {d.writing && <textarea ref={custom} aria-label={t("custom")} data-custom-text=""
-                rows={2} maxLength={2000} value={d.custom} onChange={e => patch({ custom: e.target.value })} />}
-            </div>
-            {d.noting && <textarea ref={notes} data-question-notes="" rows={2} maxLength={2000} value={d.notes}
-              aria-label={t("noteHint")} placeholder={t("noteHint")} onChange={e => patch({ notes: e.target.value })} />}
+            {!single && heading}
+            <Choices question={q} draft={d} patch={patch} labelledBy={group} />
+            {d.writing && <TextArea ref={custom} aria-label={t("custom")} data-custom-text=""
+              rows={2} maxLength={2000} value={d.custom} onValueChange={custom => patch({ custom })} />}
+            {d.noting && <TextArea ref={notes} data-question-notes="" rows={2} maxLength={2000} value={d.notes}
+              aria-label={t("noteHint")} placeholder={t("noteHint")} onValueChange={notes => patch({ notes })} />}
           </> : <>
             {list.map((question, i) => {
               const row = drafts[i]!;
               const values = row.picks.map(n => question.options[n]!.label);
               if (row.writing && row.custom.trim()) values.push(row.custom.trim());
               return <button type="button" className={css.answer} key={i} onClick={() => go(i)}>
-                <span>{question.question}</span>
+                <span>{question.question}</span>{" "}
                 <strong>{values.join(" · ") || (row.notes.trim() ? t("noteHint") : t("empty"))}</strong>
-                {row.notes.trim() && <span>{row.notes}</span>}
+                {row.notes.trim() && <span className={css.hint}>{row.notes}</span>}
               </button>;
             })}
-            <textarea data-global-note="" rows={2} maxLength={2000} value={globalNote}
-              aria-label={t("global")} placeholder={t("global")} onChange={e => update({ globalNote: e.target.value })} />
+            <TextArea data-global-note="" rows={1} maxLength={2000} value={globalNote}
+              aria-label={t("global")} placeholder={t("global")} onValueChange={globalNote => update({ globalNote })} />
             <div className={css.hint}>{t("shared")}</div>
           </>}
           {error && <div role="alert">{error}</div>}
         </div>
         <footer className={css.actions}>
-          <Button hierarchy="tertiary" disabled={busy} data-question-cancel="" onClick={() => submit(true)}>{t("cancel")}</Button>
-          {d && <Button hierarchy="tertiary" data-add-note="" aria-expanded={d.noting}
+          <Button density="compact" hierarchy="tertiary" disabled={busy} data-question-cancel="" onClick={() => submit(true)}>{t("cancel")}</Button>
+          {d && <Button density="compact" hierarchy="tertiary" data-add-note="" aria-expanded={d.noting}
             onClick={() => patch({ noting: !d.noting })}>{t("note")}{d.notes.trim() ? " •" : ""}</Button>}
-          {index > 0 && <Button hierarchy="secondary" onClick={() => go(index - 1)}>{t("back")}</Button>}
-          <Button data-question-next="" disabled={busy || (review && !ready)}
+          {index > 0 && <Button density="compact" hierarchy="tertiary" onClick={() => go(index - 1)}>{t("back")}</Button>}
+          <Button density="compact" data-question-next="" disabled={busy || (review && !ready)}
             onClick={() => review ? submit(false) : go(index + 1)}>
             {review ? t("submit") : d && !hasAnswer(d) ? t("skip") : index === list.length - 1 ? t("review") : t("next")}
           </Button>
         </footer>
       </>}
     </section>
+  );
+}
+
+function Choices({ question, draft, patch, labelledBy }: {
+  question: Pending["questions"][number]; draft: Draft;
+  patch: (change: Partial<Draft>) => void; labelledBy: string;
+}) {
+  const { t } = useMessages(messages);
+  const { picks, writing } = draft;
+  function control(index: number | "custom") {
+    const marker = index === "custom" ? { "data-question-custom": "" } : { "data-question-choice": index };
+    if (!question.multiSelect) return (
+      <Radio.Root {...marker} value={index}><Radio.Indicator /></Radio.Root>
+    );
+    return (
+      <Checkbox.Root {...marker} checked={index === "custom" ? writing : picks.includes(index)}
+        onCheckedChange={checked => patch(index === "custom"
+          ? { writing: checked }
+          : { picks: checked ? [...picks, index] : picks.filter(n => n !== index) })}>
+        <Checkbox.Indicator />
+      </Checkbox.Root>
+    );
+  }
+  const choices = <>
+    {question.options.map((option, i) => (
+      <div key={i}>
+        <SelectionControlAndLabel className={css.choice} control={control(i)}>
+          {option.label} <span className={css.hint}>{option.description}</span>
+        </SelectionControlAndLabel>
+        {option.preview && <details className={css.preview}>
+          <summary>{t("preview")}</summary>
+          <Markdown text={option.preview} components={imageLinks} breaks />
+        </details>}
+      </div>
+    ))}
+    <SelectionControlAndLabel className={css.choice} control={control("custom")}>
+      {t("custom")}
+    </SelectionControlAndLabel>
+  </>;
+  return question.multiSelect ? <div role="group" aria-labelledby={labelledBy}>{choices}</div> : (
+    <Radio.Group<number | "custom"> aria-labelledby={labelledBy} value={writing ? "custom" : picks[0] ?? null}
+      onValueChange={value => patch({ writing: value === "custom", picks: typeof value === "number" ? [value] : [] })}>
+      {choices}
+    </Radio.Group>
   );
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.questions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "title": "Ask User Question",
   "description": "Let the agent ask for decisions in an interactive questionnaire above the composer and wait for answers.",
   "requires": ["pi.harness", "pi.sessions", "pi.transcript"]

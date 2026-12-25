@@ -1,39 +1,58 @@
-/* Share the auxiliary row with Todos without reordering other composer controls. */
+/* Roam's full-width slot follows the composer. Leave Todos in normal
+   order, then join the questions to the field across the dock's gap. */
 [data-composer-below]:has(.panel) { display: contents; }
-[data-composer]:has(+ [data-composer-below] .panel) { order: 1; }
+[data-composer]:has(+ [data-composer-below] .panel[data-questionnaire]) {
+  order: 2;
+  padding-block-start: 0;
+}
+[data-composer]:has(+ [data-composer-below] .panel) > :empty + [data-composer-field] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
 .panel {
-  --line: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-  --gap: var(--semantic-dimension-space-gap-small);
-  --pad: var(--semantic-dimension-space-gap-medium);
-  --accent: var(--semantic-color-text-information);
+  --gap: var(--semantic-dimension-space-gap-x-small);
   --muted: var(--semantic-color-text-secondary);
+  --accent: var(--semantic-color-text-information);
+  order: 1;
   min-inline-size: 0;
   margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
-  border: var(--line);
-  border-radius: var(--semantic-dimension-radius-large);
-  background: var(--semantic-color-background-canvas);
+  margin-block-end: calc(-1 * var(--semantic-dimension-space-gap-small));
+  padding: var(--gap) var(--semantic-dimension-space-gap-small);
+  border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+  border-block-end: 0;
+  border-radius: var(--semantic-dimension-radius-small) var(--semantic-dimension-radius-small) 0 0;
+  background: var(--semantic-color-background-fill-secondary);
   color: var(--semantic-color-text-primary);
   font: var(--semantic-typography-ui-secondary);
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
   overflow-wrap: anywhere;
 }
-.head, .tabs, .tabs button, .fold, .actions, .choice {
+.head, .tabs, .tabs button, .actions {
   display: flex;
   align-items: center;
   gap: var(--gap);
 }
-.head, .actions { padding: var(--gap); }
-.head button, .answer {
+/* A native composer notice (e.g. an upload error) needs its own row. */
+[data-composer]:has(> :not(:empty) + [data-composer-field]) + [data-composer-below] .panel {
+  margin-block-end: 0;
+  border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+  border-radius: var(--semantic-dimension-radius-small);
+}
+.head h3 { max-block-size: 4lh; overflow: auto; }
+.tabs button, .folded, .answer {
   border: 0;
-  border-radius: var(--semantic-dimension-radius-medium);
+  border-radius: var(--semantic-dimension-radius-small);
   background: transparent;
   cursor: pointer;
   font: inherit;
   color: var(--muted);
-  padding: var(--gap);
+  padding: var(--gap) var(--semantic-dimension-space-gap-small);
   text-align: start;
 }
-.panel :focus-visible { outline: 2px solid var(--semantic-color-focus-ring); outline-offset: -2px; }
+.tabs button:focus-visible, .folded:focus-visible, .answer:focus-visible {
+  outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+  outline-offset: -2px;
+}
 .tabs {
   position: relative;
   overflow-x: auto;
@@ -41,31 +60,31 @@
   white-space: nowrap;
 }
 .tabs button, .fold { flex: none; }
-.head svg { display: block; inline-size: 1.1em; block-size: 1.1em; }
+.tabs svg { display: block; inline-size: 1em; block-size: 1em; }
 .tabs span { font-variant-numeric: tabular-nums; }
 .fold { margin-inline-start: auto; }
-.head .folded, .tabs button[aria-current] { color: var(--accent); }
-.head button:hover, .answer:hover, .choice:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
-.tabs button[aria-current], .choice:has(:checked) { background: var(--semantic-color-background-fill-secondary-information); }
+.folded, .tabs button[aria-current] { color: var(--accent); }
+.tabs button:hover, .answer:hover, .choice:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
+.tabs button[aria-current] { background: var(--semantic-color-background-fill-secondary-information); }
 .body {
-  border-block: var(--line);
-  padding: var(--pad);
-  max-block-size: min(36dvh, 27em);
+  max-block-size: min(22dvh, 13em);
   overflow: auto;
   overscroll-behavior: contain;
 }
-.body h3 { margin: 0; font: inherit; font-size: 1.1em; font-weight: 600; }
-.hint { color: var(--muted); margin-block-start: 0.25em; }
-.options { margin-block-start: var(--gap); }
-.choice {
-  align-items: flex-start;
-  cursor: pointer;
-  padding: var(--gap);
-  border-radius: var(--semantic-dimension-radius-medium);
+.panel h3 {
+  margin: 0;
+  padding: var(--gap) var(--semantic-dimension-space-gap-small);
+  font: inherit;
+  font-weight: 600;
 }
-.choice input { flex: none; margin: 0.2em 0; accent-color: var(--accent); }
-.choice span span, .answer span { display: block; color: var(--muted); }
-.preview { margin-inline-start: 2.4em; overflow: auto; }
+.hint { color: var(--muted); font: var(--semantic-typography-ui-secondary); margin-inline-start: var(--gap); }
+.body .choice {
+  display: flex;
+  align-items: flex-start;
+  padding: var(--semantic-dimension-space-gap-xx-small) var(--gap);
+  border-radius: var(--semantic-dimension-radius-small);
+}
+.preview { margin-inline-start: calc(var(--semantic-dimension-size-small) + var(--semantic-dimension-space-gap-small) + var(--gap)); overflow: auto; }
 .preview summary { cursor: pointer; color: var(--accent); }
 .answer {
   display: block;
@@ -73,18 +92,7 @@
   color: inherit;
   white-space: pre-wrap;
 }
-.body textarea {
-  display: block;
-  box-sizing: border-box;
-  inline-size: 100%;
-  margin-block-start: var(--gap);
-  padding: var(--gap);
-  border: var(--line);
-  border-radius: var(--semantic-dimension-radius-medium);
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  resize: vertical;
-}
-.actions { flex-wrap: wrap; justify-content: flex-end; }
+.answer span { color: var(--muted); }
+.body textarea { display: block; margin-block: var(--gap); }
+.actions { flex-wrap: wrap; justify-content: flex-end; padding-block-start: var(--gap); }
 .actions > :first-child { margin-inline-end: auto; }

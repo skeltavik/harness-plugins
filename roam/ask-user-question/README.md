@@ -1,6 +1,6 @@
 # Ask User Question
 
-The main agent can call `ask_user_question` directly or from Code Mode. No command or separate app is needed. The run waits for a response, including across reloads and worker restarts.
+The main agent can call `ask_user_question` directly or from Code Mode. The compact Elanor panel joins the top of the message field, below any Todos. A single question shows its title instead of tabs. No command or separate app is needed. The run waits for a response, including across reloads and worker restarts.
 
 Each call takes 1–4 questions with a short header (16 characters), the question and 2–4 options with distinct labels (60 characters), descriptions and optional Markdown previews. Free text is built in; don't add “Other”, “Next” or “Type something.” as labels.
 
