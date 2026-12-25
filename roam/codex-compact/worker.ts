@@ -2,11 +2,12 @@ import { type Context, contribute, defineFacet, bool, int, invalid, lit, obj, on
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
-  type Api, type CompactionHooks, CompactionTask, defineExtension, type GenerationHooks,
+  type Api, type CompactionHooks, CompactionTask, defineExtension, type EntryId, type GenerationHooks,
   GenerationTask, hook, type HookApi, type Model, recordUsage, type Usage,
 } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, type OpenHarness, HarnessPlugins, type InterfaceHeld, SessionHarness, SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { compact } from "./plugin.ts";
+import { remember, summaryStatus } from "./summary.ts";
 import { automatic, type Cache, checked, estimate, foreground, official, project, type Route, sameRoute, threshold } from "./remote.ts";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
 import { CompactEntry, controls, type Settings } from "./settings.ts";
@@ -20,7 +21,8 @@ type State = {
 };
 
 type RecordSpend = (api: Request, model: Model<Api>, usage: Usage, ctx: Context) => Promise<void>;
-export function hooks(main: (api: Request) => boolean, selected: Selected, record?: RecordSpend, boundary?: Boundary) {
+export function hooks(main: (api: Request) => boolean, selected: Selected, open: () => OpenHarness | undefined,
+  record?: RecordSpend, boundary?: Boundary) {
   const read = controls(boundary);
   let current: State | undefined;
   let attempt: { task: number; state: State; due: boolean; replayed?: boolean } | undefined;
@@ -118,6 +120,16 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, recor
         const result = await automatic(route, cut.messages, state.cache);
         if (!route.valid() || ctx.abortSignal?.aborted) return { kind: "decline" };
         if (result) {
+          const store = open()?.durable;
+          if (store) {
+            try {
+              await remember(store, api, cut.firstKept, result.summary, ctx);
+            } catch (error) {
+              // Missing provenance must not discard an otherwise valid checkpoint.
+              if (!ctx.abortSignal?.aborted) reportError("Codex Compact: recording handoff", error);
+            }
+            if (!route.valid() || ctx.abortSignal?.aborted) return { kind: "decline" };
+          }
           state.cache.boundary = { kept: cut.firstKept, saved: result.saved };
           state.last = "Remote V2 handoff";
           return { kind: "summary", summary: result.summary };
@@ -130,29 +142,35 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, recor
       return;
     },
   };
-  function control(open: () => OpenHarness | undefined) {
+  function control() {
     return defineTool({
       name: "codex_compact", direct: true, scope: "main", executionMode: "sequential",
       description: "Inspect or manage Remote V2 checkpoints in the main conversation. Read status freely. " +
+        "Status checks the latest committed summary or a specific summaryId; unverified does not imply native. " +
         "Only change settings or request maintenance when asked. on/off detach checkpoints. " +
         "threshold needs tokens (integer >=1024 or auto for 90%). reset clears cached state and unpauses, " +
         "preserving settings. v2 queues one attempt before the next eligible request, not an immediate result. " +
         "Only built-in Codex OAuth; maintenance uses quota.",
       parameters: obj({
         action: oneOf("status", "on", "off", "threshold", "v2", "reset"),
+        summaryId: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
         tokens: opt(union([lit("auto"), int({ min: 1024, max: Number.MAX_SAFE_INTEGER })])),
       }),
       structuredOutputSchema: obj({
         mode: str(), enabled: bool(), threshold: opt(int()), cap: opt(int()), checkpoint: bool(),
-        nextV2: bool(), last: str(),
+        nextV2: bool(), last: str(), summaryId: opt(int()), summarySource: opt(oneOf("codex-v2", "unverified")),
+        summaryReason: opt(oneOf("threshold", "overflow", "manual")),
       }),
-      async execute({ action, tokens }, api, ctx) {
+      async execute({ action, tokens, summaryId }, api, ctx) {
         const id = api.conversationId;
         if (!main(api)) throw invalid("args", "Codex Compact is only available in the main conversation.");
         if ((action === "threshold") !== (tokens !== undefined))
           throw invalid("args", "Only threshold takes tokens: auto or an integer of at least 1024.");
-        const source = await open()?.durable.conversation(id, ctx);
-        if (!source) throw invalid("args", "Conversation is not available.");
+        if (summaryId !== undefined && action !== "status")
+          throw invalid("args", "Only status takes summaryId.");
+        const store = open()?.durable;
+        const source = await store?.conversation(id, ctx);
+        if (!store || !source) throw invalid("args", "Conversation is not available.");
         if (action !== "status" && action !== "v2") {
           const data = action === "threshold" ? { action, tokens: tokens! } as const : { action } as const;
           await api.commit(async tx => {
@@ -165,7 +183,10 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, recor
         const { settings, state, route } = result;
         const limit = route && threshold(route.model.contextWindow, settings.cap);
         if (action === "v2" && settings.enabled && !state.paused && limit) state.queued = true;
-        return answered(status(settings, state, route?.model, limit));
+        const entry = summaryId ?? settings.head;
+        const summary = action === "status" && entry !== undefined
+          ? await summaryStatus(store, source, entry as EntryId, ctx) : {};
+        return answered({ ...status(settings, state, route?.model, limit), ...summary });
       },
     });
   }
@@ -198,6 +219,7 @@ export default defineFacet((host, self) => {
       const s = session.value;
       return !!s?.known && !s.ended && s.main === conversationKey(api.conversationId);
     };
+    const openHarness = () => harness.value;
     const { generation, compaction, control } = hooks(main, () => {
       const s = session.value;
       if (!s?.known || !s.model || s.ended) return;
@@ -207,7 +229,7 @@ export default defineFacet((host, self) => {
       const info = row.ref.info.value;
       if (info.status !== "signedIn" || info.method !== "oauth" || info.providerType !== "openai-codex") return;
       return { provider, id, account: row.ref };
-    }, async (api, model, usage, ctx) => {
+    }, openHarness, async (api, model, usage, ctx) => {
       const open = harness.value;
       if (!open || open.closing || ctx.abortSignal?.aborted) return;
       try {
@@ -216,8 +238,8 @@ export default defineFacet((host, self) => {
       } catch (error) {
         if (!ctx.abortSignal?.aborted) reportError("Codex Compact: recording maintenance usage", error);
       }
-    }, legacyBoundary(compact.id("legacy"), () => harness.value));
-    part.contribute(HarnessPlugins, [defineExtension({ name: compact.id("v2"), tools: [control(() => harness.value)],
+    }, legacyBoundary(compact.id("legacy"), openHarness));
+    part.contribute(HarnessPlugins, [defineExtension({ name: compact.id("v2"), tools: [control()],
       hooks: [hook(GenerationTask, generation), hook(CompactionTask, compaction)] })]);
   });
 });

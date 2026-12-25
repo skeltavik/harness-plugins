@@ -8,10 +8,11 @@ import { automatic, checked, foreground, prefixEnd, project, summaryItem, thresh
 import { join } from "node:path";
 import { catalog } from "./catalog.ts";
 import { testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
-import { fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { CompactionTask, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CompactEntry, legacy } from "../codex-compact/settings.ts";
 import { hooks } from "../codex-compact/worker.ts";
+import { summaryStatus } from "../codex-compact/summary.ts";
 import { handlers, history } from "../goal/worker.ts";
 
 const model = { id: "codex-test", provider: "account", api: "openai-codex-responses",
@@ -90,7 +91,7 @@ function person(text: string, id: number) {
   return { ...draft.entry, id, conversationId: 1, model: [{role:"user", content:draft.content, timestamp:1}] } as unknown as EntryRecord;
 }
 
-function world() {
+function world(open?: OpenHarness) {
   const f = fixture();
   const entries = [person("/goal verify the changes", 1)];
   const api = {
@@ -101,7 +102,8 @@ function world() {
     models: { ...f.route.models, getModel: () => model },
   } as unknown as HookApi;
   const target = { provider: model.provider, id: model.id, account: {} };
-  return { ...f, api, entries, ...hooks(() => true, () => target) };
+  const harness = open ?? { durable: { conversation: async () => api, commit: async () => {} } } as unknown as OpenHarness;
+  return { ...f, api, entries, ...hooks(() => true, () => target, () => harness) };
 }
 
 test("Goal survives threshold compaction, native boundary replay and tool-free continuation", async () => {
@@ -142,7 +144,7 @@ test("settings and automatic threshold, command consumption and cache reset", as
   assert.equal(threshold(10000, 1500), 1500);
   assert.equal(legacy(person("/codex-compact threshold 1", 1)), undefined);
   const { api, generation, calls, entries, control } = world();
-  const tool = control(() => ({ durable: { conversation: async () => api } }) as unknown as OpenHarness);
+  const tool = control();
   const queue = () => tool.execute({ action:"v2" }, api as unknown as Parameters<typeof tool.execute>[1], ctx);
   function update(data: EntryRecord["data"]) {
     entries.push({kind:CompactEntry.kind, data, id:entries.length + 1, conversationId:1} as EntryRecord);
@@ -171,6 +173,94 @@ test("settings and automatic threshold, command consumption and cache reset", as
   assert.equal(calls.length, 2);
   update({action:"off"});
   assert.equal(await send("new"), undefined);
+});
+
+test("blocking V2 must match the completed task, retained boundary and wrapped text", async () => {
+  const receipts = new Map<string, { tasks: number[] }>();
+  const tx = { doc(_token: unknown, key: string, value: { tasks: number[] }) {
+    receipts.set(key, value);
+    return value;
+  }};
+  let resultId = 3758;
+  const open = { durable: {
+    commit: (fn: (arg: typeof tx) => Promise<void>) => fn(tx),
+    snapshot: (_token: unknown, key: string) => receipts.get(key),
+    getTask: (id: number) => id === 1 && { kind: "pi.compaction", conversationId: 1,
+      state: { status: "terminal", outcome: { status: "completed", result: { entryId: resultId } } } },
+  }} as unknown as OpenHarness;
+  const { compaction, api, entries } = world(open);
+  const cut = { reason: "overflow" as const, entries, messages, firstKept: 42 as EntryId };
+  const decision = await compaction.beforeCompact!(cut, api, ctx);
+  assert.ok(decision?.kind === "summary");
+  assert.doesNotMatch(JSON.stringify([...receipts]), /Portable summary|test-checkpoint/);
+  const check = (summary = decision.summary, head = 42, reason = "overflow") => {
+    const entry = { kind: "pi.compaction", id: 3758, head, conversationId: 1, data: { reason },
+      model: [{ role: "user", content: [{ type: "text", text: summaryItem(summary).content[0]!.text }] }] };
+    const source = { id: 1, entries: async () => ({ items: [entry] }) } as unknown as Parameters<typeof summaryStatus>[1];
+    return summaryStatus(open.durable, source, 3758 as EntryId, ctx);
+  };
+  assert.deepEqual(await check(), { summaryId: 3758, summarySource: "codex-v2", summaryReason: "overflow" });
+  assert.equal((await check("different")).summarySource, "unverified");
+  assert.equal((await check(undefined, 43)).summarySource, "unverified");
+  assert.equal((await check(undefined, 42, "manual")).summarySource, "unverified");
+  resultId++;
+  assert.equal((await check()).summarySource, "unverified");
+});
+
+test("summary ID follows the committed write across restart, not last activity or matching text", async t => {
+  const { repo } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, { plugins: [join(repo, "roam/codex-compact")], settings: "agent thing" }, ctx);
+    try {
+      async function status(summaryId?: number, action = "status") {
+        const args = { action, ...(summaryId === undefined ? {} : { summaryId }) };
+        h.respond([fauxAssistantMessage([fauxToolCall("codex_compact", args)], { stopReason: "toolUse" }),
+          fauxAssistantMessage("Checked.")]);
+        await h.ask("Inspect summary.", ctx);
+        const result = h.results().at(-1)!;
+        return result.isError ? null : JSON.parse(result.text);
+      }
+      assert.equal((await status()).summaryId, undefined);
+      const open = await h.harness(ctx);
+      const root = await open.durable.root(ctx);
+      await root.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+      // Use a real Durable background write. Simulate the V2 provider separately
+      // since the test harness deliberately isn't a signed-in Codex account.
+      h.respond([fauxAssistantMessage("Portable summary")]);
+      const taskId = await root.commit(tx => tx.createTask(CompactionTask, { reason: "threshold" },
+        { ownership: { kind: "conversation" }, background: true }), ctx);
+      const { outcome } = (await open.durable.waitForTask(taskId, ctx)).state;
+      assert.ok(outcome.status === "completed" && outcome.result.submissionId);
+      const write = await (await open.durable.submission(outcome.result.submissionId, ctx))!.wait(ctx);
+      assert.ok(write.entry);
+      const [entry] = (await root.entries({ minEntryId: write.entry }, 1, undefined, ctx)).items;
+      assert.ok(entry?.head && entry.id === write.entry);
+      assert.equal((await status()).summarySource, "unverified");
+      const { compaction, api, entries } = world(open);
+      const decision = await compaction.beforeCompact!({ reason: "threshold", entries, messages, firstKept: entry.head },
+        { ...api, taskId, conversationId: root.id }, ctx);
+      assert.equal(decision?.kind, "summary");
+      await h.restart(ctx);
+      const latest = await status();
+      assert.equal(latest.summaryId, entry.id);
+      assert.equal(latest.summaryReason, "threshold");
+      assert.equal(latest.summarySource, "codex-v2");
+      assert.equal(latest.checkpoint, false);
+      const fresh = await (await h.harness(ctx)).durable.root(ctx);
+      const copy = await fresh.commit(tx => tx.appendEntry(fresh.id, {
+        kind: entry.kind, model: entry.model, head: entry.head, data: entry.data,
+      }), ctx);
+      const other = await status();
+      assert.equal(other.summaryId, copy.id);
+      assert.equal(other.summarySource, "unverified");
+      assert.equal((await status(entry.id)).summarySource, "codex-v2");
+      assert.equal(await status(entry.head), null);
+      assert.equal(await status(entry.id, "off"), null);
+      assert.equal((await status()).enabled, true);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
 });
 
 test("agent controls persist, reject invalid thresholds and never queue V2 on another provider", async t => {

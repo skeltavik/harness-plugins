@@ -6,13 +6,21 @@ Native [Pi Roam](../../README.md#pi-roam) plugin for the **main conversation** u
 
 Enabled by default on the supported route. Ask the main agent in plain language to check the status, change a setting or request a checkpoint. It calls `codex_compact` directly or from Code Mode, e.g. `await tools.codex_compact({action: "status"})`.
 
-- `status` reports availability, settings, effective threshold, checkpoint and queued request.
+- `status` reports availability, settings, effective threshold, checkpoint and queued request. It also checks the latest committed summary since the last conversation reset, if any. Pass `summaryId` with `status` to check a specific **Summary #** in this conversation.
 - `threshold` takes `tokens`: an integer of at least 1,024 or `"auto"` for 90% of the current context window. A lower trigger can increase quota use.
 - `v2` queues one checkpoint attempt for the next eligible provider request, possibly in the same turn. It needs a previous complete exchange. Check `nextV2` and the subsequent status; queuing is not a successful checkpoint.
 - `off` and `on` disable or enable this plugin and detach cached checkpoints.
 - `reset` detaches checkpoints, clears pending work and unpauses after a rejection without changing the configured threshold or enabling a disabled plugin.
 
 Tool calls do not submit new person messages or pause a running goal. A new message from a person still interrupts Goal. Roam’s own manual compaction stays native.
+
+## Checking a summary
+
+Ask “Was Summary #3758 made by Codex Compact?” or call `await tools.codex_compact({action: "status", summaryId: 3758})`. The lookup uses local records, not a new model request.
+
+- `summaryId` is the number on Roam’s Summary tab. `summaryReason` is `threshold`, `overflow` or `manual`.
+- `summarySource: "codex-v2"` means the exact handoff and the completed task’s entry or settled background write match that ID. `"unverified"` means there is no such proof, **not** that native fallback is confirmed. This includes summaries from before version 0.3.0. Manual compaction skips this plugin.
+- `last` and `checkpoint` still describe current worker activity, not the queried summary. A foreground checkpoint alone has no Summary ID. The verification record survives worker restarts and plugin resets; it stores only a fingerprint and task IDs, not summary text or checkpoints.
 
 ## What happens
 

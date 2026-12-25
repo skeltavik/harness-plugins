@@ -1,3 +1,7 @@
+## [0.3.0]
+
+- Report the committed Roam Summary ID and trigger. Verify Remote V2 handoffs by ID across worker restarts, including background writes.
+
 ## [0.2.0]
 
 - Manage Remote V2 with the native `codex_compact` tool. Preserve existing choices and remove slash commands.

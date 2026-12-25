@@ -126,10 +126,13 @@ export async function foreground(route: Route, input: Item[], cache: Cache) {
 
 // Durable keeps a readable summary. Only upgrade that exact user item on a
 // matching head; a different serializer, worker restart or model uses the text.
-export function summaryItem(summary: string) {
-  const text = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" +
+export function wrappedSummary(summary: string) {
+  return "The conversation history before this point was compacted into the following summary:\n\n<summary>\n" +
     summary + "\n</summary>";
-  return { role: "user", content: [{ type: "input_text", text }] };
+}
+
+export function summaryItem(summary: string) {
+  return { role: "user", content: [{ type: "input_text", text: wrappedSummary(summary) }] };
 }
 
 export async function automatic(route: Route, messages: readonly Message[], cache: Cache) {
