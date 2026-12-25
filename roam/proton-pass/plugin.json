@@ -1,0 +1,12 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "skeltavik.protonpass",
+  "version": "0.1.0",
+  "title": "Proton Pass",
+  "description": "Use Proton Pass in Pi Roam: generate and save logins, store secrets, manage scoped SSH keys and approve a saved login on a trusted socket.",
+  "requires": [
+    "pi.harness",
+    "pi.sessions",
+    "pi.transcript"
+  ]
+}

@@ -13,7 +13,8 @@
       "roam/todos",
       "roam/ask-user-question",
       "roam/inline-screenshots",
-      "roam/codex-compact"
+      "roam/codex-compact",
+      "roam/proton-pass"
     ]
   },
   "keywords": [

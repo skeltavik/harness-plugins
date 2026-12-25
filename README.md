@@ -36,6 +36,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Inline Screenshots](roam/inline-screenshots/) | Show a screenshot in the chat and open it full screen | Agent tool: `show_screenshot` |
 | [Ask User Question](roam/ask-user-question/) | Interactive questions above the message field; the agent waits for your response | Agent tool: `ask_user_question` |
 | [Goal](roam/goal/) | Automatically continue a session goal, with an optional token budget | Agent tool: `goal` (main conversation) |
+| [Proton Pass](roam/proton-pass/) | Scoped Proton Pass logins, items and SSH keys, with private owner prompts in the browser | Pi data folder: `proton-pass.json` |
 
 If this repository is already a plugin source, update it instead of installing it again.
 

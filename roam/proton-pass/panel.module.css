@@ -1,0 +1,80 @@
+/* Joins the composer above like the questionnaire panel. */
+[data-composer-below]:has(.panel) { display: contents; }
+[data-composer]:has(+ [data-composer-below] .panel[data-protonpass]) {
+  order: 2;
+  padding-block-start: 0;
+}
+[data-composer]:has(+ [data-composer-below] .panel) > :empty + [data-composer-field] {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.panel {
+  --gap: var(--semantic-dimension-space-gap-x-small);
+  --muted: var(--semantic-color-text-secondary);
+  --accent: var(--semantic-color-text-information);
+  order: 1;
+  min-inline-size: 0;
+  margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
+  margin-block-end: calc(-1 * var(--semantic-dimension-space-gap-small));
+  padding: var(--gap) var(--semantic-dimension-space-gap-small);
+  border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+  border-block-end: 0;
+  border-radius: var(--semantic-dimension-radius-small) var(--semantic-dimension-radius-small) 0 0;
+  background: var(--semantic-color-background-fill-secondary);
+  color: var(--semantic-color-text-primary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  overflow-wrap: anywhere;
+}
+[data-composer]:has(> :not(:empty) + [data-composer-field]) + [data-composer-below] .panel {
+  margin-block-end: 0;
+  border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+  border-radius: var(--semantic-dimension-radius-small);
+}
+.head, .actions, .remember {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+.head { justify-content: space-between; }
+.head h3 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.info {
+  padding: var(--gap) 0 0;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.strong { color: var(--semantic-color-text-primary); font-weight: 600; }
+.body {
+  max-block-size: min(28dvh, 18em);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.options { display: flex; flex-direction: column; gap: 2px; padding-block-start: var(--gap); }
+.option {
+  border: 0;
+  border-radius: var(--semantic-dimension-radius-small);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: var(--gap) var(--semantic-dimension-space-gap-small);
+  text-align: start;
+}
+.option:hover:not(:disabled) { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
+.option:focus-visible {
+  outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+  outline-offset: -2px;
+}
+.option:disabled { color: var(--muted); }
+.field { display: block; padding-block-start: var(--gap); }
+.label { display: block; color: var(--muted); }
+.muted { color: var(--muted); }
+.field :is(input, textarea) { display: block; inline-size: 100%; margin-block-start: 2px; }
+.error { color: var(--semantic-color-text-critical); padding-block-start: var(--gap); }
+.actions { flex-wrap: wrap; justify-content: flex-end; padding-block-start: var(--gap); }
+.actions > :first-child { margin-inline-end: auto; }

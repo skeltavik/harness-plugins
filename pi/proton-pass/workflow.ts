@@ -1,6 +1,5 @@
 import type { Login } from './logins.ts';
 import type { UseLogin } from './use-login.ts';
-import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { accountFor, address, matches, parseHint, type Account, type hostBook, type Hint } from './hosts.ts';
 export { validTarget } from './hosts.ts';
 
@@ -62,17 +61,48 @@ export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login; use?: UseLogin };
 export type Identity = { fp: string; label: string; kind: string };
 export type Reply = { code: Status; keys?: Identity[]; profile?: string };
-export type Call = (request: Request, signal?: AbortSignal, ctx?: ExtensionContext) => Promise<Reply>;
+export type Call<C = unknown> = (request: Request, signal?: AbortSignal, ctx?: C) => Promise<Reply>;
+
+/** What the workflow asks a person, apart from the host it runs in. */
+export type WorkflowUi = {
+  pick(title: string, items: string[], signal?: AbortSignal): Promise<string | undefined>;
+  input(title: string, placeholder: string | undefined, signal?: AbortSignal): Promise<string | undefined>;
+  notify(message: string, kind: string): void;
+};
+
+/** The Pi TUI's dialogs, as a `WorkflowUi`: unavailable outside the local TUI. */
+export function tuiUi(ctx: unknown): WorkflowUi | undefined {
+  const ui = (ctx as { mode?: string; hasUI?: boolean; ui?: {
+    select?: (title: string, items: string[], options?: { signal?: AbortSignal; timeout?: number }) => Promise<string | undefined>;
+    input?: (title: string, placeholder?: string, options?: { signal?: AbortSignal }) => Promise<string | undefined>;
+    notify?: (message: string, kind?: string) => void;
+  } } | undefined);
+  if (!ui || ui.hasUI !== true || ui.mode !== 'tui' || !ui.ui) return undefined;
+  const dialogs = ui.ui;
+  return {
+    pick: (title, items, signal) =>
+      dialogs.select ? dialogs.select(title, items, { signal, timeout: 90000 }) : Promise.resolve(undefined),
+    input: (title, placeholder, signal) =>
+      dialogs.input ? dialogs.input(title, placeholder, { signal }) : Promise.resolve(undefined),
+    notify: (message, kind) => dialogs.notify?.(message, kind),
+  };
+}
+
 const fpPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 
 function stop(code: Status): never { throw new Error(code); }
 const format = (k: Identity) => `${k.label} (${k.kind}) ${k.fp}`;
-export function workflow(call: Call, connected: () => boolean, hosts?: ReturnType<typeof hostBook>) {
+export function workflow<C = unknown>(
+  call: Call<C>, connected: () => boolean, hosts?: ReturnType<typeof hostBook>,
+  uiOf: (ctx: C) => WorkflowUi | undefined = tuiUi as (ctx: C) => WorkflowUi | undefined,
+) {
   let busy = false;
   let closed = false;
   let selected: Account | undefined;
-  async function perform(action: string, ctx: ExtensionContext, signal?: AbortSignal, destination?: string, login?: Login, use?: UseLogin): Promise<Status> {
-    if (closed || !ctx.hasUI || ctx.mode !== 'tui') return 'tui';
+  async function perform(action: string, ctx: C, signal?: AbortSignal, destination?: string, login?: Login, use?: UseLogin): Promise<Status> {
+    const found = uiOf(ctx);
+    if (closed || !found) return 'tui';
+    const ui = found;
     if (busy) return 'busy';
     busy = true;
     function check() { if (closed || signal?.aborted) stop('cancelled'); }
@@ -87,7 +117,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
     }
     async function pick(title: string, items: string[]) {
       check();
-      const answer = await ctx.ui.select(title, items, {signal, timeout:90000});
+      const answer = await ui.pick(title, items, signal);
       check();
       if (!answer || !items.includes(answer)) stop('cancelled');
       return answer;
@@ -111,11 +141,11 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
         if (choice !== other) return accountFor(parseHint(choice));
       }
       if (hint) {
-        const user = await ctx.ui.input(`SSH username for ${hint.host}:${hint.port ?? 22} (full account access until disconnect)`, 'username', {signal});
+        const user = await ui.input(`SSH username for ${hint.host}:${hint.port ?? 22} (full account access until disconnect)`, 'username', signal);
         if (!user) stop('cancelled');
         return accountFor({...hint, user});
       }
-      const dest = await ctx.ui.input(title, 'user@host[:port]', {signal});
+      const dest = await ui.input(title, 'user@host[:port]', signal);
       if (!dest) stop('cancelled');
       return accountFor(parseHint(dest));
     }
@@ -158,7 +188,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       if (action === 'login') { await ensure(); return 'ready'; }
       if (isSaveAction(action)) return (await run(action)).code;
       if (action === 'create') {
-        const title = await ctx.ui.input('Create an Ed25519 key using the dedicated Editor. Public label:');
+        const title = await ui.input('Create an Ed25519 key using the dedicated Editor. Public label:', undefined, signal);
         if (!title) return 'cancelled';
         if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/.test(title)) return 'title';
         return (await run('create', {title})).code;
@@ -182,7 +212,7 @@ export function workflow(call: Call, connected: () => boolean, hosts?: ReturnTyp
       if (result.code === 'connected' && account) {
         selected = account;
         try { hosts?.remember(account); }
-        catch { ctx.ui.notify('SSH connected, but the destination could not be saved.', 'warning'); }
+        catch { ui.notify('SSH connected, but the destination could not be saved.', 'warning'); }
       }
       return result.code;
     } catch (e) {
