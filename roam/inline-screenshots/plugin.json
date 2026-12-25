@@ -1,0 +1,8 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "skeltavik.screenshots",
+  "version": "0.1.0",
+  "title": "Inline Screenshots",
+  "description": "Show local screenshots directly in chat with captions, full-screen zoom and download.",
+  "requires": ["pi.harness", "pi.sessions", "pi.tools", "pi.transcript"]
+}

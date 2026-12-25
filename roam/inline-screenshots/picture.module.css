@@ -1,0 +1,36 @@
+.figure, .status {
+  margin: 0;
+  min-inline-size: 0;
+  color: var(--semantic-color-text-secondary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  overflow-wrap: anywhere;
+}
+.figure figcaption { margin-block-start: var(--semantic-dimension-space-gap-x-small); }
+.placeholder {
+  margin-block-end: var(--semantic-dimension-space-gap-x-small);
+  background: var(--semantic-color-background-fill-secondary);
+  border-radius: var(--semantic-dimension-radius-medium);
+}
+.thumbnail {
+  display: block;
+  max-inline-size: 100%;
+  padding: 0;
+  border: none;
+  border-radius: var(--semantic-dimension-radius-medium);
+  background: var(--semantic-color-background-fill-secondary);
+  cursor: zoom-in;
+}
+.thumbnail:focus-visible {
+  outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+}
+.thumbnail img {
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  border-radius: inherit;
+}
+.placeholder, .thumbnail img {
+  max-inline-size: 100%;
+  max-block-size: min(60dvh, 36rem);
+}

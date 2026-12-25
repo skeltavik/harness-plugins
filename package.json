@@ -11,6 +11,7 @@
       "roam/goal",
       "roam/todos",
       "roam/ask-user-question",
+      "roam/inline-screenshots",
       "roam/codex-compact"
     ]
   },
