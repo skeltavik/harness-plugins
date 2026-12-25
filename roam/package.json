@@ -6,6 +6,7 @@
     "./dynamic-context/contract": "./dynamic-context/contract.ts",
     "./nerd-footer/contract": "./nerd-footer/contract.ts",
     "./codex-web-search/contract": "./codex-web-search/contract.ts",
+    "./auto-title/contract": "./auto-title/contract.ts",
     "./next-prompt/contract": "./next-prompt/contract.ts",
     "./goal/contract": "./goal/contract.ts",
     "./todos/contract": "./todos/contract.ts",

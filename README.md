@@ -29,6 +29,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Dynamic Context](roam/dynamic-context/) | A compact skill index and on-demand `load_skill` | Settings → Agent tools |
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
+| [Auto Title](roam/auto-title/) | A short session name after the first reply | Your settings → Preferences → Sessions (off by default) |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs on the built-in Codex OAuth route | Agent tool: `codex_compact` (main conversation) |
 | [Todos](roam/todos/) | Live, collapsible checklist above the message field | Agent tool: `todo` |
@@ -46,7 +47,7 @@ pi-roam plugin install "$PWD"
 
 Apply on the Plugins page. Keep the checkout in place. Use the plugin switches to choose which ones load. Roam settings and sign-ins are independent of Pi TUI.
 
-Codex Web Search sends the query to OpenAI even when chatting with a local model. It does not attach conversation history. Next Prompt, if enabled, sends excerpts of your message and the final reply to your session model. Both features may consume quota. Nerd Footer checks account limits for supported providers for the owner; a saved reset is only redeemed after confirmation.
+Codex Web Search sends the query to OpenAI even when chatting with a local model. It does not attach conversation history. Next Prompt, if enabled, sends excerpts of your message and the final reply to your session model. Auto Title, if enabled, sends an excerpt of the opening message to the session model. These features may consume quota. Nerd Footer checks account limits for supported providers for the owner; a saved reset is only redeemed after confirmation.
 
 ## Pi TUI
 
