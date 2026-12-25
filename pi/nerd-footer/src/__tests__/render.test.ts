@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getFooterArgumentCompletions } from "../commands.ts";
 import { renderExtensionStatusLine, renderStatusBar, type StatusBarRenderInput } from "../render.ts";
 import { createDefaultSettings } from "../settings.ts";
@@ -162,6 +163,32 @@ describe("status bar rendering & module toggles", () => {
 			expect(line.length).toBeLessThanOrEqual(width);
 			expect(line).toContain(`${SYMBOLS.goal}  Pursuing goal (2K / 50K)`);
 			expect(line).not.toContain("my-app");
+		}
+	});
+
+	test("measures each unchanged rendered side only once, including ANSI and wide glyphs", () => {
+		const theme = { fg: (_color, text) => `\x1b[36m${text}\x1b[39m` } as Theme;
+		for (const barStyle of ["clean", "compact"] as const) {
+			for (const width of [45, 80, 320]) {
+				const measured: string[] = [];
+				const measure = {
+					visibleWidth: (text: string) => {
+						measured.push(text);
+						return visibleWidth(text);
+					},
+					truncateToWidth,
+				};
+				const line = renderStatusBar(baseInput({
+					width, barStyle, theme, measure,
+					goalStatus: "Build 👩‍💻", sessionName: "修正",
+				}));
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				expect(line).toContain("claude-sonnet-4-5");
+				const nonempty = measured.filter(Boolean);
+				expect(nonempty.length).toBe(new Set(nonempty).size);
+				if (width === 320) expect(measured).toHaveLength(2);
+				else expect(measured.length).toBeGreaterThan(2);
+			}
 		}
 	});
 

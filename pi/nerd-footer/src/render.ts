@@ -257,38 +257,31 @@ export function renderStatusBar(input: StatusBarRenderInput): string {
 	}
 
 	const sepStr = theme.fg("dim", "  ·  ");
-	const leftWork = [...leftSegments];
-	const rightWork = [...rightSegments];
-
-	const joinSegs = (segs: string[]) => segs.join(sepStr);
-	let leftRendered = joinSegs(leftWork);
-	let rightRendered = joinSegs(rightWork);
+	// Measure the full rendered string (ANSI and grapheme widths need not be additive).
+	// Only the side being shortened changes; retain the other measurement.
+	let leftRendered = leftSegments.join(sepStr);
+	let rightRendered = rightSegments.join(sepStr);
+	let leftW = measure.visibleWidth(leftRendered);
+	let rightW = measure.visibleWidth(rightRendered);
 	const minGap = useTrack ? 10 : 2;
 
-	while (
-		measure.visibleWidth(leftRendered) + minGap + measure.visibleWidth(rightRendered) > innerWidth &&
-		rightWork.length > 0
-	) {
-		rightWork.shift();
-		rightRendered = joinSegs(rightWork);
+	while (leftW + minGap + rightW > innerWidth && rightSegments.length > 0) {
+		rightSegments.shift();
+		rightRendered = rightSegments.join(sepStr);
+		rightW = measure.visibleWidth(rightRendered);
 	}
-	while (
-		measure.visibleWidth(leftRendered) + minGap + measure.visibleWidth(rightRendered) > innerWidth &&
-		leftWork.length > 1
-	) {
-		leftWork.pop();
-		leftRendered = joinSegs(leftWork);
+	while (leftW + minGap + rightW > innerWidth && leftSegments.length > 1) {
+		leftSegments.pop();
+		leftRendered = leftSegments.join(sepStr);
+		leftW = measure.visibleWidth(leftRendered);
 	}
-
-	const leftW = measure.visibleWidth(leftRendered);
-	const rightW = measure.visibleWidth(rightRendered);
 	const gap = Math.max(0, innerWidth - leftW - rightW);
 
 	let content: string;
 	if (gap === 0) {
 		content = measure.truncateToWidth(leftRendered + rightRendered, innerWidth, "…");
 	} else if (useTrack) {
-		content = `${leftRendered}${renderContextTrack(theme, gap, input.contextPercent, input.contextWindow, rightWork.length > 0)}${rightRendered}`;
+		content = `${leftRendered}${renderContextTrack(theme, gap, input.contextPercent, input.contextWindow, rightSegments.length > 0)}${rightRendered}`;
 	} else {
 		content = `${leftRendered}${" ".repeat(gap)}${rightRendered}`;
 	}
