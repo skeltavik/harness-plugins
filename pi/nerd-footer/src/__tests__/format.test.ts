@@ -157,6 +157,30 @@ describe("context track", () => {
 		expect(out).toContain(SYMBOLS.hline);
 	});
 
+	test("preserves exact colour runs at fill and label boundaries", () => {
+		const calls: Array<[string, string]> = [];
+		const theme: Theme = { fg: (color, text) => { calls.push([color, text]); return text; } };
+		const line = SYMBOLS.hline;
+		expect(renderContextTrack(theme, 24, 25, 200_000, true)).toBe(
+			`  ${line.repeat(4)}25%${line.repeat(8)}200k${line}  `,
+		);
+		expect(calls).toEqual([
+			["border", line.repeat(4) + "25%"], ["borderMuted", line.repeat(8)],
+			["muted", "200k"], ["borderMuted", line],
+		]);
+		calls.length = 0;
+		expect(renderContextTrack(theme, 24, 95, 200_000, true)).toBe(
+			`  ${line.repeat(11)}95%${line}200k${line}  `,
+		);
+		expect(calls).toEqual([
+			["error", line.repeat(11) + "95%"], ["borderMuted", line],
+			["error", "200k"], ["borderMuted", line],
+		]);
+		calls.length = 0;
+		expect(renderContextTrack(theme, 12, 50, 200_000, true)).toBe(`  ${line.repeat(8)}  `);
+		expect(calls).toEqual([["border", line.repeat(4)], ["borderMuted", line.repeat(4)]]);
+	});
+
 	test("returns spaces when context is null or gap is too narrow", () => {
 		expect(renderContextTrack(plainTheme, 20, null, 200_000, true)).toBe(" ".repeat(20));
 		expect(renderContextTrack(plainTheme, 8, 50, 200_000, true)).toBe(" ".repeat(8));

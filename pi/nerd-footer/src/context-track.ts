@@ -79,9 +79,14 @@ export function renderContextTrack(
 			emit(labelDimToken, winLabel);
 			i += winLabel.length;
 		} else {
-			const token: ThemeColor = i < filledLen ? accentToken : "borderMuted";
-			emit(token, SYMBOLS.hline);
-			i++;
+			const filled = i < filledLen;
+			let end = filled ? Math.min(Math.ceil(innerWidth), Math.ceil(filledLen)) : Math.ceil(innerWidth);
+			// Emit one run of identical glyphs, stopping at a label or colour boundary.
+			// Labels are only reached at integer columns, just as in the original loop.
+			if (showLabels && Number.isInteger(pctStart) && pctStart > i) end = Math.min(end, pctStart);
+			if (showLabels && Number.isInteger(winStart) && winStart > i) end = Math.min(end, winStart);
+			emit(filled ? accentToken : "borderMuted", SYMBOLS.hline.repeat(end - i));
+			i = end;
 		}
 	}
 	flush();
