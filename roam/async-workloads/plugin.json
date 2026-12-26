@@ -4,5 +4,9 @@
   "version": "0.1.0",
   "title": "Async Workloads",
   "description": "Background shell workloads in a session, with output tail, cancellation and optional wake-up on completion.",
-  "requires": ["pi.harness", "pi.sessions"]
+  "requires": [
+    "pi.harness",
+    "pi.sessions",
+    "pi.transcript"
+  ]
 }
