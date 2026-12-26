@@ -10,7 +10,8 @@ import { compact } from "./plugin.ts";
 import { remember, summaryStatus } from "./summary.ts";
 import { automatic, type Cache, checked, estimate, foreground, official, project, type Route, sameRoute, threshold } from "./remote.ts";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
-import { CompactEntry, controls, type Settings } from "./settings.ts";
+import { collector, sampleKey, span, type Sink } from "../shared/metrics.ts";
+import { CompactEntry, compactPoints, controls, type Settings } from "./settings.ts";
 
 type Request = Pick<HookApi, "conversationId" | "models" | "agent">;
 type Slot = {
@@ -25,8 +26,9 @@ type State = {
 
 type RecordSpend = (api: Request, model: Model<Api>, usage: Usage, ctx: Context) => Promise<void>;
 export function hooks(session: () => SessionSettings | null | undefined, account: (provider: string) => object | undefined,
-  open: () => OpenHarness | undefined, record?: RecordSpend, boundary?: Boundary) {
-  const readMain = controls(boundary);
+  open: () => OpenHarness | undefined, record?: RecordSpend, boundary?: Boundary, sink?:Sink) {
+  const points=process.env.HARNESS_PROJECTIONS === "off" ? undefined : compactPoints(open);
+  const readMain = controls(boundary,points,sink);
   const slots = new Map<ConversationId, Slot>();
   let previous: SessionSettings | undefined;
 
@@ -63,7 +65,7 @@ export function hooks(session: () => SessionSettings | null | undefined, account
     }
     let slot = slots.get(id);
     if (!slot) {
-      slot = { read: id === main ? readMain : controls() };
+      slot = { read: id === main ? readMain : controls(undefined,points,sink) };
       slots.set(id, slot);
     }
     // Read policy from main, but keep the child's own reset and summary boundary.
@@ -144,6 +146,7 @@ export function hooks(session: () => SessionSettings | null | undefined, account
         const input = project(body.input, state.cache);
         if (input === body.input) return;
         pending.replayed = true;
+        span(sink,"compact.reuse")("ok");
         state.last = "Checkpoint reused";
         return { payload: { ...body, input } };
       } catch {
@@ -267,6 +270,7 @@ export default defineFacet((host, self) => {
     const session = part.registry(SessionSettings);
     const harness = part.registry(SessionHarness);
     const openHarness = () => harness.value;
+    const samples = collector();
     const { generation, compaction, control } = hooks(() => session.value, provider => {
       const row = accounts.find(t => t.thing === provider);
       if (!row || row.ref.state.value.kind !== "live" || !row.ref.authorize) return;
@@ -274,6 +278,7 @@ export default defineFacet((host, self) => {
       if (info.status !== "signedIn" || info.method !== "oauth" || info.providerType !== "openai-codex") return;
       return row.ref;
     }, openHarness, async (api, model, usage, ctx) => {
+      span(samples.sink,"compact.maintenance")("ok",1,usage);
       const open = harness.value;
       if (!open || open.closing || ctx.abortSignal?.aborted) return;
       try {
@@ -282,8 +287,8 @@ export default defineFacet((host, self) => {
       } catch (error) {
         if (!ctx.abortSignal?.aborted) reportError("Codex Compact: recording maintenance usage", error);
       }
-    }, legacyBoundary(compact.id("legacy"), openHarness));
-    part.contribute(HarnessPlugins, [defineExtension({ name: compact.id("v2"), tools: [control()],
+    }, legacyBoundary(compact.id("legacy"), openHarness), samples.sink);
+    part.contribute(HarnessPlugins, [defineExtension({ ...{ [sampleKey]: samples.read }, name: compact.id("v2"), tools: [control()],
       hooks: [hook(GenerationTask, generation), hook(CompactionTask, compaction)] })]);
   });
 });

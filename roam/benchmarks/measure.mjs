@@ -24,19 +24,24 @@ for (const project of [history,controls]) for (const size of [0,32,33,1000,10000
       items+=rows.length;
       return {items:rows,next:i-n>=minEntryId?i-n:undefined};
     }};
-    let read = project();
+    let saved, writes=0;
+    const points={load:async()=>saved,save:async(_,next)=>{saved=next;writes++;}};
+    const fresh=()=>project===controls ? controls(undefined,points) : history(undefined,undefined,points);
+    let read = fresh();
     for (const mode of ["cold","warm","delta","restart"]) {
       if (mode==="delta") total+=33;
-      if (mode==="restart") read=project();
-      calls=items=0;
+      if (mode==="restart") read=fresh();
+      calls=items=writes=0;
       const start=performance.now();
       const value=await read(1,api,ctx);
       const ms=performance.now()-start;
       assert.deepEqual(value, project===controls?{enabled:true}:{});
       if (pass<0) continue;
-      if (!cases.has(mode)) cases.set(mode,{name:project.name,size,mode,calls,items,times:[]});
+      if (!cases.has(mode)) cases.set(mode,{name:project.name,size,mode,calls,items,writes,times:[]});
       const c=cases.get(mode);
       assert.equal(c.calls,calls);
+      assert.equal(c.writes,writes);
+      if (mode==="restart") assert(calls<=3);
       assert.equal(c.items,items);
       c.times.push(ms);
     }

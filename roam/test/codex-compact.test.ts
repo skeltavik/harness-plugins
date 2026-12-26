@@ -10,7 +10,7 @@ import { catalog } from "./catalog.ts";
 import { builtInPlugin, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { CompactionTask, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
-import { CompactEntry, legacy } from "../codex-compact/settings.ts";
+import { CompactEntry, compactPoints, legacy } from "../codex-compact/settings.ts";
 import { hooks } from "../codex-compact/worker.ts";
 import { summaryStatus } from "../codex-compact/summary.ts";
 import { handlers, history } from "../goal/worker.ts";
@@ -390,6 +390,13 @@ test("agent controls persist, reject invalid thresholds and never queue V2 on an
       const old = await read("status");
       assert.equal(old.mode, "off");
       assert.equal(old.cap, 50000);
+      if (process.env.HARNESS_PROJECTIONS!=="off") {
+        const open=await h.harness(ctx);
+        const point=await compactPoints(()=>open).load((await open.durable.root(ctx)).id,ctx);
+        assert.equal(point?.value.enabled,false);
+        assert.equal(point?.value.cap,50000);
+        assert.deepEqual(Object.keys(point!.value).sort(),["cap","enabled","reset"]);
+      }
       assert.equal((await read("reset")).enabled, false);
       assert.equal((await read("on")).mode, "unavailable on this provider");
       assert.equal((await read("threshold", "auto")).cap, undefined);

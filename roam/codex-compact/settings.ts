@@ -1,6 +1,9 @@
+import { durablePoints, projection, type Checkpoints } from "../shared/projection.ts";
+import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { Sink } from "../shared/metrics.ts";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
-import { defineEntry, type ConversationId, type Cursor, type EntryId, type EntryRecord, type HookApi } from "@earendil-works/pi-roam/v1/worker";
+import { defineEntry, type ConversationId, type EntryId, type EntryRecord, type HookApi } from "@earendil-works/pi-roam/v1/worker";
 import type { Boundary } from "../shared/legacy.ts";
 import { compact } from "./plugin.ts";
 
@@ -33,32 +36,30 @@ export function legacy(e: EntryRecord): Change | undefined {
   if (Number.isSafeInteger(n) && n >= 1024) return { action: "threshold", tokens: n };
 }
 
-// Cache just settings and ids, never the source messages. Controls survive native compaction.
-export function controls(boundary?: Boundary) {
-  let cache: { conversation: ConversationId; last: EntryId; settings: Settings } | undefined;
-  return async (conversation: ConversationId, api: Pick<HookApi, "entries">, ctx: Context) => {
-    const through = await boundary?.(conversation, ctx) ?? 0;
-    const old = cache?.conversation === conversation ? cache : undefined;
-    let last: EntryId | undefined, cursor: Cursor | undefined;
-    let base: Settings = { enabled: true };
-    const changes: NonNullable<ReturnType<typeof action>>[] = [];
-    pages: while (true) {
-      const page = await api.entries({ order: "descending", ...(old ? { minEntryId: old.last } : {}) }, 32, cursor, ctx);
-      for (const e of page.items) {
-        if (e.conversationId !== conversation) break pages;
-        last ??= e.id;
-        if (e.id === old?.last) { base = old.settings; break pages; }
-        if (e.kind === "pi.reset") { base.reset = e.id; break pages; }
-        const update = action(e, through);
-        if (update) changes.push(update);
-      }
-      cursor = page.next;
-      if (!cursor) break;
-    }
-    const settings = changes.reverse().reduce((s, f) => f(s), base);
-    if (last && (!cache || cache.conversation !== conversation || last >= cache.last)) {
-      cache = { conversation, last, settings };
-    }
-    return settings;
-  };
+export function compactPoints(open:()=>OpenHarness|undefined) {
+  return durablePoints<Settings>(compact.id("policy-v1"),open,
+    ({enabled,cap,reset,head,kept})=>({enabled,cap,reset,head,kept}),
+    async raw=>{
+      const s=raw as Settings;
+      if (!s || typeof s.enabled!=="boolean" ||
+          [s.cap,s.reset,s.head,s.kept].some(n=>n!==undefined && (!Number.isSafeInteger(n)||n<0))) return;
+      return s;
+    });
+}
+
+// Never persist transient maintenance requests, provider credentials or payloads.
+export function controls(boundary?: Boundary, points?:Checkpoints<Settings>, sink?:Sink) {
+  type Update={reset?:EntryId; apply?:(s:Settings)=>Settings};
+  const read=projection<Settings,Update>({
+    initial:()=>({enabled:true}),points,sink,operation:"compact.history",
+    decode:(row,through)=>{
+      if (row.kind==="pi.reset") return {reset:row.id};
+      const apply=action(row,through);
+      return apply ? {apply} : undefined;
+    },
+    stop:e=>e.reset!==undefined, important:()=>true,
+    reduce:(s,e)=>e.apply ? e.apply(s) : {enabled:true,reset:e.reset},
+  });
+  return async (id:ConversationId,api:Pick<HookApi,"entries">,ctx:Context) =>
+    read(id,api,await boundary?.(id,ctx)??0,ctx);
 }
