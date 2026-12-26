@@ -45,7 +45,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { asyncWorkloads } from "./plugin.ts";
 import { AgentAnchorTask, ToolJobTask, type ToolJobResult } from "./tasks.ts";
-import { Jobs, type JobView } from "./contract.ts";
+import { Jobs, type JobView, PluginJobs, type PluginRunner } from "./contract.ts";
 import {
   active, alive, cleanLabel, describe, jobDir, listJobs, plain, readJob, readJson, readOutput,
   writeJob, writeOutput, type Job, type Status,
@@ -75,6 +75,10 @@ function tail(text: string) {
 }
 
 type Terminal = Exclude<Status, "running" | "queued">;
+type PrivateWork = {
+  work: (signal: AbortSignal) => Promise<void>;
+  finish: (ok: boolean) => void;
+};
 type Run = {
   job: Job;
   cancel: () => void;
@@ -111,6 +115,7 @@ export class Workloads {
   readonly #queue: Job[] = [];
   readonly #recent: JobView[] = [];
   readonly #running = new Map<string, Run>();
+  readonly #private = new Map<string, PrivateWork>();
   readonly #notifying = new Set<string>();
   #closed = false;
 
@@ -154,7 +159,7 @@ export class Workloads {
 
   show(input: { id?: string; name?: string; wake?: boolean }): string {
     const job = this.#resolve("show", input);
-    if (input.wake !== undefined && active(job)) {
+    if (input.wake !== undefined && active(job) && job.kind !== "plugin") {
       job.wake = input.wake === true;
       const live = this.#running.get(job.id)?.job ?? this.#queue.find(item => item.id === job.id);
       writeJob(this.#root, job);
@@ -169,12 +174,26 @@ export class Workloads {
     );
   }
 
+  // Trusted worker callbacks use the real FIFO and cancellation path. Keep only the
+  // public label and lifecycle on disk; neither callback nor result crosses the wire.
+  readonly plugin: PluginRunner["run"] = async (conversation, label, work, ctx) => {
+    ctx.abortSignal?.throwIfAborted();
+    const done = Promise.withResolvers<boolean>();
+    const job = this.enqueue({ kind: "plugin", conversation, name: label, work, finish: done.resolve });
+    const abort = () => { if (!this.#closed && this.#private.has(job.id)) this.cancel({ id: job.id }); };
+    ctx.abortSignal?.addEventListener("abort", abort, { once: true });
+    try {
+      if (!await done.promise) throw new Error("Background plugin job did not complete.");
+    } finally { ctx.abortSignal?.removeEventListener("abort", abort); }
+  };
+
   enqueue(input: {
     name?: string;
     wake?: boolean;
     conversation: ConversationKey;
     location?: Location;
   } & (
+    | ({ kind: "plugin" } & PrivateWork)
     | { kind: "shell"; command: string; detached?: boolean }
     | { kind: "tool"; tool: string; args: Record<string, unknown> }
     | {
@@ -200,7 +219,7 @@ export class Workloads {
       kind: input.kind,
       label: cleanLabel(input.name?.trim() || fallback) || input.kind,
       conversation: input.conversation,
-      wake: input.wake === true,
+      wake: input.kind !== "plugin" && input.wake === true,
       created: Math.max(Date.now(), (history[0]?.created ?? 0) + 1),
       requestId: uuidv7(),
       status: "queued" as const,
@@ -210,6 +229,7 @@ export class Workloads {
         : { machine: input.location.machine, cwd: input.location.folder }),
     };
     const job: Job =
+      input.kind === "plugin" ? base :
       input.kind === "shell"
         ? { ...base, command: input.command }
         : input.kind === "tool"
@@ -224,6 +244,7 @@ export class Workloads {
     mkdirSync(jobDir(this.#root, id), { recursive: true, mode: 0o700 });
     writeOutput(this.#root, id, "");
     writeJob(this.#root, job);
+    if (input.kind === "plugin") this.#private.set(id, { work: input.work, finish: input.finish });
     this.#queue.push(job);
     this.#schedule();
     return job;
@@ -286,6 +307,9 @@ export class Workloads {
   }
 
   #record(job: Job) {
+    const callback = this.#private.get(job.id);
+    this.#private.delete(job.id);
+    callback?.finish(job.status === "done");
     writeJob(this.#root, job);
     this.#remember(job);
   }
@@ -359,6 +383,15 @@ export class Workloads {
       check();
       const main = await open.durable.conversation(conversationId(job.conversation), ctx);
       if (!main) throw new Error("The conversation is not available.");
+      if (job.kind === "plugin") {
+        const callback = this.#private.get(job.id);
+        if (!callback) throw new Error("Missing plugin callback.");
+        check();
+        await callback.work(ctx.abortSignal!);
+        check();
+        this.#finish(job, "done");
+        return;
+      }
       const location = await open.location(job.conversation, ctx);
       if (location?.machine !== job.machine || location?.folder !== job.cwd) {
         throw new Error("The conversation's working location changed while queued.");
@@ -392,7 +425,7 @@ export class Workloads {
       this.#finish(job, run.cancelled ? "cancelled" : status);
     } catch (error) {
       if (this.#closed) return;
-      if (!run.cancelled) this.#appendOutput(job.id, "\n" + String((error as Error)?.message ?? error));
+      if (!run.cancelled && job.kind !== "plugin") this.#appendOutput(job.id, "\n" + String((error as Error)?.message ?? error));
       this.#finish(job, run.cancelled ? "cancelled" : "failed");
     } finally {
       control.cancel();
@@ -609,6 +642,7 @@ function text(value: string) {
 const JobFeed = asyncWorkloads.registry<JobView[], JobView[]>("feed", { version: 1 });
 
 export default defineFacet((host) => {
+  host.serve(PluginJobs, { compose: table => table[0]?.value });
   host.serve(JobFeed, { compose: table => table[0]?.value ?? [] });
   host.serve(Jobs, (_params, _principal, _access, part) => {
     const feed = part.registry(JobFeed);
@@ -632,6 +666,7 @@ export default defineFacet((host) => {
       jobs.set(views);
       busy.set(count);
     });
+    self.contribute(PluginJobs, { run: own.plugin });
     self.on(harness, () => own.resume());
     const tool = defineTool({
       name: "async_workload",
@@ -642,7 +677,7 @@ export default defineFacet((host) => {
         "Manage background workloads in this session: shell commands (requires bash), one non-interactive direct tool with exact " +
         "arguments, or a separate agent task on the current model and tools. Give each a short descriptive name; " +
         "wake: true asks the conversation to summarize on completion. show with wake changes following. list, show (output tail) and " +
-        "cancel take an id or unique name. Tool and agent jobs live in the session's Durable harness; local Node shell jobs keep " +
+        "cancel take an id or unique name. Plugin jobs expose status only. Tool and agent jobs live in the session's Durable harness; local Node shell jobs keep " +
         "running in a detached runner if Pi Roam closes. Only start background work when the user asks for it; use " +
         "wake: true when they ask to be told on completion, and do not poll.",
       parameters,

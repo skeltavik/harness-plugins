@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
 import { NodeExecutionEnv, type NestedToolExecutionResult } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { JobView } from "../async-workloads/contract.ts";
-import { readJob, writeJob, type Job } from "../async-workloads/jobs.ts";
+import { listJobs, readJob, readOutput, writeJob, type Job } from "../async-workloads/jobs.ts";
 import { nestedText } from "../async-workloads/tasks.ts";
 import { Workloads } from "../async-workloads/worker.ts";
 
@@ -214,4 +215,38 @@ test("recent results are bounded summaries in completion order and do not keep t
   assert.doesNotMatch(JSON.stringify(items), /private command|request-|conversation|wake/);
   assert.equal(manager.list().split("\n").length, 7);
   manager.close();
+});
+
+test("worker plugin jobs use the queue, cancel on request, and keep private output and failures off disk", async t => {
+  const { root, start, idle, requests } = fixture(t);
+  const jobs = start();
+  const task = (label: string, signal?: AbortSignal) =>
+    jobs.plugin(conversation, label, async aborted => {
+      await new Promise<void>(resolve => aborted.addEventListener("abort", () => resolve(), { once: true }));
+      throw new Error("private input");
+    }, signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT);
+  const first = task("Dreaming");
+  const stop = new AbortController();
+  const second = task("Testing", stop.signal);
+  let ran = false;
+  const queued = jobs.plugin(conversation, "Third", async () => { ran = true; }, BACKGROUND_CONTEXT);
+  await until(() => listJobs(root).filter(j => j.status === "running").length === 2);
+  assert.match(jobs.list(), /queued +plugin/);
+  jobs.show({ name: "Dreaming", wake: true });
+  jobs.cancel({ name: "Third" });
+  await assert.rejects(queued, /did not complete/);
+  assert.equal(ran, false);
+  jobs.cancel({ name: "Dreaming" });
+  await assert.rejects(first, /did not complete/);
+  stop.abort();
+  await assert.rejects(second, /did not complete/);
+  await jobs.plugin(conversation, "Complete", async () => {}, BACKGROUND_CONTEXT);
+  await assert.rejects(jobs.plugin(conversation, "Error", async () => { throw new Error("private input"); }, BACKGROUND_CONTEXT), /did not complete/);
+  await until(idle);
+  assert.equal(listJobs(root).filter(j => j.status === "cancelled").length, 3);
+  assert.equal(listJobs(root).filter(j => j.status === "failed").length, 1);
+  assert.equal(listJobs(root).filter(j => j.status === "done").length, 1);
+  assert.doesNotMatch(JSON.stringify(listJobs(root)), /private input/);
+  for (const j of listJobs(root)) assert.equal(readOutput(root, j.id), "");
+  assert.deepEqual(requests, []);
 });

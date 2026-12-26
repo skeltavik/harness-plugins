@@ -32,10 +32,10 @@ function Consent({ pending, sender }: {
   const heading = useId();
   const respond = (allow: boolean) => action.run(ctx => sender.respond({ task: pending.task, allow }, ctx));
   return (
-    <Stack role="region" aria-labelledby={heading} data-learn-permission="enable" gap="small" align="stretch"
+    <Stack role="region" aria-labelledby={heading} data-learn-permission={pending.dreaming ? "dream_on" : "enable"} gap="small" align="stretch"
       style={{ inlineSize: "100%", maxBlockSize: "45dvh", overflowY: "auto" }}>
-      <Heading id={heading} level={3} size={5}>{t("enablePrompt")}</Heading>
-      <Text className={css.meta}>{t("learningScope")}</Text>
+      <Heading id={heading} level={3} size={5}>{t(pending.dreaming ? "dreamPrompt" : "enablePrompt")}</Heading>
+      <Text className={css.meta}>{t(pending.dreaming ? "dreamScope" : "learningScope")}</Text>
       <ErrorLine text={action.error} />
       <Stack direction="row" wrap="wrap" gap="small" align="center">
         <Button data-learn="deny" hierarchy="secondary" disabled={action.pending} onClick={() => respond(false)}>{t("cancel")}</Button>

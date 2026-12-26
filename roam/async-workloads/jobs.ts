@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 
 export type Status = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
-type JobKind = "shell" | "tool" | "agent";
+type JobKind = "shell" | "tool" | "agent" | "plugin";
 
 export type Job = {
   id: string;
@@ -58,7 +58,7 @@ export function readJson(path: string) {
 export function readJob(root: string, id: string): Job | undefined {
   if (!/^[a-f0-9]{10}$/.test(id)) return undefined;
   const job = readJson(join(jobDir(root, id), "job.json")) as Job | undefined;
-  if (!job || job.id !== id || !["shell", "tool", "agent"].includes(job.kind) ||
+  if (!job || job.id !== id || !["shell", "tool", "agent", "plugin"].includes(job.kind) ||
       !["queued", "running", "done", "failed", "cancelled", "interrupted"].includes(job.status) ||
       typeof job.conversation !== "string" || !/^[1-9]\d{0,19}$/.test(job.conversation) ||
       typeof job.label !== "string" || typeof job.wake !== "boolean" ||

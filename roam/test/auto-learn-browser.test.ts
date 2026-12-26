@@ -20,6 +20,11 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await click("enable");
     await count("[data-learn=pause]", 1);
     await count(nodes, 0);
+    await click("dream-switch");
+    await click("dream-confirm");
+    await count('[data-learn="dream-now"]', 1);
+    await click("dream-switch");
+    await count('[data-learn="dream-now"]', 0);
     await click("add");
     await browser.type("[data-learn=text]", "Orion uses JuniperFmt.");
     await click("save");
@@ -80,6 +85,9 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
         callAnswer("auto_learn", { action: "edit", id: "m2", revision: 3, text: "Tangent builds with Node." }),
         callAnswer("auto_learn", { action: "approve", id: "m2", revision: 4 }), "Changes saved.",
         callAnswer("auto_learn", { action: "forget", id: "m2", revision: 5 }), "Forgotten.",
+        callAnswer("auto_learn", { action: "dream_on" }), "Declined.",
+        callAnswer("auto_learn", { action: "dream_on" }), "Dream enabled.",
+        callAnswer("auto_learn", { action: "dream_off" }), "Dream stopped.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -112,6 +120,17 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await send("Forget the build note.");
     await browser.wait('document.body.innerText.includes("Forgotten.")');
     assert.equal((await snapshot()).nodes.length, 0);
+    const dreaming = () => server.host.root(async c =>
+      withTicks(await c.get(Brain, {}), "review")!.dreaming.value.on, ctx, { principal });
+    await send("Enable Dreaming.");
+    await confirm("dream_on", "deny", "Declined.");
+    assert.equal(await dreaming(), false);
+    await send("Start Dreaming again.");
+    await confirm("dream_on", "allow", "Dream enabled.");
+    assert.equal(await dreaming(), true);
+    await send("Turn off Dreaming.");
+    await browser.wait('document.body.innerText.includes("Dream stopped.")');
+    assert.equal(await dreaming(), false);
     assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

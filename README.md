@@ -30,7 +30,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Auto Title](roam/auto-title/) | A short session name after the first reply | Your settings → Preferences → Sessions (off by default) |
-| [Auto-Learn](roam/auto-learn/) | Personal memory across sessions with reviewed recall and a live knowledge graph (off by default) | Ask the agent to enable Auto-Learn, or open Home → Auto-Learn |
+| [Auto-Learn](roam/auto-learn/) | Personal memory, knowledge graph and optional idle Dreaming reviews via Jobs (off by default) | Ask the agent to enable Auto-Learn, or open Home → Auto-Learn |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs for main and subagents on built-in Codex OAuth | Agent tool: `codex_compact` (managed from main) |
 | [Todos](roam/todos/) | Live, collapsible checklist above the message field | Agent tool: `todo` |

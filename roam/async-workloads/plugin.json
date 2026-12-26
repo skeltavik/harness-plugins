@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.asyncworkloads",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Async Workloads",
   "description": "Background shell, tool and agent jobs with live status, output tails, cancellation and optional completion notices.",
   "requires": [

@@ -3,7 +3,7 @@ import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
 
 const browse = ["status", "query", "event", "offset", "limit"];
 const options: Record<Command["action"], string[]> = {
-  status: [], enable: [], pause: [], history: ["offset", "limit"],
+  status: [], enable: [], pause: [], dream_on: [], dream_off: [], dream_now: [], history: ["offset", "limit"],
   list: browse, search: browse, graph: browse, inspect: ["id", "event"],
   add: ["text"], edit: ["text", "id"], approve: ["id"], forget: ["id"],
 };
@@ -29,6 +29,8 @@ export function command(s: Snapshot, c: Command, now: number): { snapshot: Snaps
       enabled: s.enabled, revision: s.revision, total: s.nodes.length, pending: s.nodes.filter(n => n.status === "pending").length } };
   }
   if (!s.enabled && action !== "enable" && action !== "pause") return fail("Auto-Learn is off. No agent access to notes.");
+  if (action === "dream_on" || action === "dream_off" || action === "dream_now")
+    return { snapshot: s, result: { ok: true, message: "Dreaming", revision: s.revision } };
   if (action === "enable" || action === "pause" || action === "add" || action === "edit" || action === "approve" || action === "forget") {
     if ((action === "edit" || action === "approve" || action === "forget") && (!c.id || c.revision === undefined)) {
       return fail("Provide the note id and current revision.");

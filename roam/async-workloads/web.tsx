@@ -15,13 +15,13 @@ const messages = asyncWorkloads.messages({
     title: "Jobs", active: "Active jobs", close: "Collapse jobs", recent: "Recent jobs", output: "Output", back: "Back to jobs",
     refresh: "Refresh output", loading: "Loading…", unavailable: "Output unavailable", empty: "No output",
     queued: "queued", running: "running", done: "done", failed: "failed", cancelled: "cancelled",
-    interrupted: "interrupted", tool: "Tool", shell: "Shell", agent: "Agent",
+    interrupted: "interrupted", tool: "Tool", shell: "Shell", agent: "Agent", plugin: "Plugin",
   },
   nl: {
     title: "Jobs", active: "Actieve jobs", close: "Jobs inklappen", recent: "Recente jobs", output: "Uitvoer", back: "Terug naar jobs",
     refresh: "Uitvoer vernieuwen", loading: "Laden…", unavailable: "Uitvoer niet beschikbaar", empty: "Geen uitvoer",
     queued: "wacht", running: "bezig", done: "klaar", failed: "mislukt", cancelled: "geannuleerd",
-    interrupted: "onderbroken", tool: "Tool", shell: "Shell", agent: "Agent",
+    interrupted: "onderbroken", tool: "Tool", shell: "Shell", agent: "Agent", plugin: "Plugin",
   },
 });
 

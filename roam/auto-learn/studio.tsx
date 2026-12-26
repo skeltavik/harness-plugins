@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useMemo, useState } from "react";
 import css from "./brain.module.css";
-import type { Activity, Brain, Change, Memory, Snapshot } from "./contract.ts";
+import type { Activity, Brain, Change, DreamAction, DreamStatus, Memory, Snapshot } from "./contract.ts";
 import { MAX_NODES, MAX_TEXT, sharedTerms, snapshotAt } from "./engine.ts";
 import { messages } from "./messages.ts";
 import { Scene } from "./scene.tsx";
@@ -16,9 +16,20 @@ type Filter = "all" | Memory["status"];
 type Write = (change: Omit<Change, "revision">) => Promise<boolean>;
 const filters = ["all", "pending", "approved"] as const;
 
-export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"]> }) {
+export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming"]> }) {
   const { t, locale } = useMessages(messages);
   const live = held.data.snapshot;
+  const dream = held.data.dreaming;
+  const [confirmDream, confirm] = useState(false);
+  const schedule = async (choice: DreamAction) => {
+    const review = held.can.review;
+    if (!review || history) return;
+    const result = await action.run(ctx => review.dream({ action: choice, revision: live.revision }, ctx));
+    if (result.kind === "done") {
+      setRefused(!result.value);
+      if (result.value) confirm(false);
+    }
+  };
   const action = useAction(held);
   const [refused, setRefused] = useState(false);
   const [adding, add] = useState(false);
@@ -93,6 +104,43 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
           {!firstVisit && <Text className={css.meta}>{t("pausedHelp")}</Text>}
         </Stack>
       )}
+      {!history && enabled && (
+        <Stack align="stretch" gap="xSmall">
+          <Stack direction="row" gap="auto" align="center" wrap="wrap">
+            <Stack direction="row" gap="small" align="center" wrap="wrap">
+              <Text>{t("dream")}</Text>
+              <Chip.Root variant="soft" semantic={dream.on ? "positive" : "neutral"}>
+                <Chip.Label>{dream.on ? dream.running ? t("dreamBusy") : t("dreamQueue") + ": " + dream.queued : t("dreamDisabled")}</Chip.Label>
+              </Chip.Root>
+              {dream.on && !!dream.next && <Text className={css.meta}>{t("dreamTime")} · {new Date(dream.next).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}</Text>}
+            </Stack>
+            <Stack direction="row" gap="small" wrap="wrap">
+              {dream.on && <Button data-learn="dream-now" hierarchy="secondary" disabled={locked || dream.running || !dream.queued}
+                onClick={() => schedule("dream_now")}>{t("dreamNow")}</Button>}
+              {(dream.on || !confirmDream) && <Button hierarchy="tertiary" data-learn="dream-switch" disabled={locked}
+                onClick={() => dream.on ? schedule("dream_off") : confirm(true)}>{t(dream.on ? "dreamOff" : "dreamOn")}</Button>}
+            </Stack>
+          </Stack>
+          {!dream.on && confirmDream && <Card>
+            <Stack align="stretch" gap="small">
+              <Text>{t("dreamScope")}</Text>
+              <Stack direction="row" gap="small" wrap="wrap">
+                <Button data-learn="dream-confirm" disabled={locked} onClick={() => schedule("dream_on")}>{t("dreamOn")}</Button>
+                <Button hierarchy="tertiary" onClick={() => confirm(false)}>{t("cancel")}</Button>
+              </Stack>
+            </Stack>
+          </Card>}
+          {dream.on && <Notice.Root live={false}>
+            <Notice.Icon /><Notice.Trigger>{t("dreamMore")}</Notice.Trigger>
+            <Notice.Detail>{t("dreamScope")}</Notice.Detail>
+          </Notice.Root>}
+          {!!dream.last && <Text className={css.meta} data-learn="dream-result">
+            {t("dreamLast")} · {new Date(dream.last).toLocaleString(locale)} · {t(dream.outcome === "model" ? "dreamModel" : dream.outcome === "local" ? "dreamLocal" : "dreamSkip")}
+            {" · "}{t("dreamAdded")}: {dream.added} · {t("dreamMerged")}: {dream.merged} · {t("approved")}: {dream.approved}
+            {!!dream.conflicts && " · " + t("dreamConflict") + ": " + dream.conflicts}
+          </Text>}
+        </Stack>
+      )}
       {adding && <Card><Editor write={write} busy={action.pending} close={() => { add(false); setRefused(false); }} /></Card>}
       {(!note || adding) && <ErrorLine text={error} />}
       {live.events.length > 0 && <Timeline key={live.revision} events={live.events} index={index} go={go} disabled={locked} />}
@@ -131,7 +179,7 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
                 <Text className={css.meta}>{t("linksHelp")}</Text>
               </Stack>
               {note ? (
-                <Inspector key={`${note.id}:${history}`} note={note} data={data} busy={locked} write={history ? undefined : write}
+                <Inspector key={`${note.id}:${history}`} note={note} data={data} evidence={history ? undefined : dream.notes.find(n => n.id === note.id)} busy={locked} write={history ? undefined : write}
                   error={adding ? undefined : error} pick={id => { if (id !== note.id) reset(); pick(id); }} />
               ) : (
                 <Stack align="stretch" gap="small" className={css.side}>
@@ -179,8 +227,8 @@ function Editor({ note, write, busy, close }: { note?: Memory; write: Write; bus
   );
 }
 
-function Inspector({ note, data, busy, write, pick, error }: {
-  note: Memory; data: Snapshot; busy: boolean; write: Write | undefined; pick: (id: string) => void; error: string | undefined;
+function Inspector({ note, data, evidence, busy, write, pick, error }: {
+  evidence?: DreamStatus["notes"][number]; note: Memory; data: Snapshot; busy: boolean; write: Write | undefined; pick: (id: string) => void; error: string | undefined;
 }) {
   const { t, locale } = useMessages(messages);
   const [mode, show] = useState<"edit" | "review" | "forget">("review");
@@ -218,7 +266,8 @@ function Inspector({ note, data, busy, write, pick, error }: {
       )}
       <ErrorLine text={error} />
       <KeyValue.Grid>
-        <KeyValue.Key>{t("source")}</KeyValue.Key><KeyValue.Value>{t(note.source)}</KeyValue.Value>
+        <KeyValue.Key>{t("source")}</KeyValue.Key><KeyValue.Value>{evidence ? t("dream") + " · " + t(evidence.origin === "model" ? "dreamModel" : "dreamLocal") : t(note.source)}</KeyValue.Value>
+        {evidence && <><KeyValue.Key>{t("dreamSupport")}</KeyValue.Key><KeyValue.Value>{evidence.support}{evidence.conflict && " · " + t("dreamConflict")}</KeyValue.Value></>}
         <KeyValue.Key>{t("created")}</KeyValue.Key><KeyValue.Value>{date.format(note.created)}</KeyValue.Value>
         <KeyValue.Key>{t("hits")}</KeyValue.Key><KeyValue.Value>{note.hits}</KeyValue.Value>
         <KeyValue.Key>{t("lastHit")}</KeyValue.Key><KeyValue.Value>{note.lastHit ? date.format(note.lastHit) : t("never")}</KeyValue.Value>

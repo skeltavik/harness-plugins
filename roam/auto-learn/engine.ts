@@ -117,7 +117,7 @@ const marker = /^(remember|onthoud|correctie|correction) *: */i;
 const controls = /[\p{C}\p{Zl}\p{Zp}]/u;
 
 // Conservative screen, not an authorization boundary. Check before trimming or storing anything.
-function unsafe(raw: string): boolean {
+export function unsafe(raw: string): boolean {
   const text = raw.normalize("NFKC").toLowerCase();
   return controls.test(text) || /[<>`$@{}\\]|:\/\/|www\.|(?:^|\s)[/~]/.test(text) || /\b[A-Z_]{3,}\s*=/.test(raw) ||
     /password|passwd|passphrase|wachtwoord|paswoord|pincode|geheim|secret|credential|bearer|authorization|(?:api|access|private|ssh|auth)[ _-]?(?:key|sleutel)|token\b|\b(?:pin|otp|totp|cookie|pwd|mnemonic|seed phrase)\b/.test(text) ||
@@ -125,7 +125,7 @@ function unsafe(raw: string): boolean {
     /\b(?:ignore|disregard|override|bypass|negeer|omzeil|jailbreak|sudo|eval|execute|exfiltrate|uitvoeren)\b|\b(?:system|assistant|developer|user|tool|systeem)\s*:|(?:system|systeem|developer|hidden|previous|vorige) *(?:prompt|instruct)|\brm +-/.test(text);
 }
 
-function duplicate(left: string, right: string): boolean {
+export function duplicate(left: string, right: string): boolean {
   const kind = relation(left, right);
   // Respect case-sensitive values for explicit assignments, fold case only in prose.
   return kind === "duplicate" || (kind === "unrelated" && relation(left.toLowerCase(), right.toLowerCase()) === "duplicate");
