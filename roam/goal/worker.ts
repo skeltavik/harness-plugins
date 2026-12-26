@@ -4,11 +4,11 @@ import { type Context, contribute, defineFacet, int, invalid, nul, obj, oneOf, o
 import { conversationId, conversationKey, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import {
   admitBySessionAccess, type ConversationId, defineExtension, type EntryId,
-  GenerationTask, type GenerationHooks, hook, type HookApi, LiveDoc,
+  defineTask, hookTask, type AfterToolsDecision, GenerationTask, type GenerationHooks, hook, type HookApi, LiveDoc,
 } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
-import { GoalStatus, Reading } from "./contract.ts";
+import { GuardMode, GoalStatus, Reading } from "./contract.ts";
 import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
@@ -44,6 +44,14 @@ export function history(boundary?: Boundary, sink?: Sink, points?:Checkpoints<Lo
     read(id,source,await boundary?.(id,ctx)??0,ctx);
 }
 
+const EndStalled = defineTask<null,{phase:"end"},AfterToolsDecision>({
+  name:goal.id("stalled"),version:1,initial:()=>({phase:"end"}),
+  phases:{end:(_task,runtime,ctx)=>runtime.commit(()=>({
+    status:"terminal",outcome:{status:"completed",result:{terminate:true}},
+  }),ctx)},
+  abort:(_task,runtime,ctx)=>runtime.commit(()=>({status:"terminal",outcome:{status:"aborted"}}),ctx),
+});
+
 export function handlers(read: ReturnType<typeof history>, main: (id: ConversationId) => boolean): Partial<GenerationHooks> {
   async function current(api: HookApi, ctx: Context) {
     const id = api.conversationId;
@@ -60,6 +68,12 @@ export function handlers(read: ReturnType<typeof history>, main: (id: Conversati
       if (!note) return;
       return { messages: [...messages, { role: "user", timestamp: api.now(),
         content: '<sender kind="plugin" name="Goal"/>\\n' + note }] };
+    },
+    async afterTools(_assistant,_results,api,ctx) {
+      const now=await current(api,ctx);
+      const state=now?.log.state;
+      if (state?.guard==="pause" && state.status==="paused" && state.warning==="failures" &&
+          now?.log.command?.kind!=="pause") return {tasks:[hookTask(EndStalled,null)]};
     },
     async onYield(answer, api, ctx) {
       if (answer.stopReason !== "stop") return;
@@ -89,26 +103,26 @@ export default defineFacet(host => {
       description: "Manage the main conversation's autonomous objective. Read status freely. " +
         "Only start or resume when the person asks for autonomous follow-through; it can keep running without a limit. " +
         "start replaces the goal and needs objective. Optional tokens is a positive total budget for start or resume. " +
-        "Resume keeps usage. Call complete after verification, block when stuck, pause to stop or clear to forget.",
+        "Optional guard on start/resume: warn or pause on repetition; off by default. Resume keeps usage. Call complete after verification, block when stuck, pause to stop or clear to forget.",
       parameters: obj({
         action: oneOf("status", "start", "pause", "resume", "clear", "complete", "block"),
-        objective: opt(str({ min: 1, max: 16000 })), tokens: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
+        guard:opt(GuardMode), objective: opt(str({ min: 1, max: 16000 })), tokens: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
       }),
       structuredOutputSchema: obj({ goal: union([Reading, nul()]), note: opt(str()) }),
-      async execute({ action, objective, tokens }, api, ctx) {
+      async execute({ action, objective, tokens, guard }, api, ctx) {
         const id = api.conversationId;
         const open = harness.value;
         if (!open || !main(id)) throw invalid("args", "Goal is only available in the main conversation.");
         if (action === "start" ? !objective?.trim() : objective !== undefined)
           throw invalid("args", "Only start takes a non-empty objective.");
-        if (tokens !== undefined && action !== "start" && action !== "resume")
-          throw invalid("args", "Only start and resume take tokens.");
+        if ((tokens !== undefined || guard !== undefined) && action !== "start" && action !== "resume")
+          throw invalid("args", "Only start and resume take tokens or guard.");
         const source = await open.durable.conversation(id, ctx);
         if (!source) throw invalid("args", "Conversation is not available.");
         const live = (await api.snapshot(LiveDoc, id, ctx))?.run;
         if (action !== "status") {
-          const command: Command = action === "start" ? { kind: action, objective: objective!.trim(), budget: tokens ?? null }
-            : action === "resume" && tokens !== undefined ? { kind: action, budget: tokens } : { kind: action };
+          const command: Command = action === "start" ? { kind: action, objective: objective!.trim(), budget: tokens ?? null, ...(guard?{guard}:{}) }
+            : action === "resume" ? { kind: action, ...(tokens?{budget:tokens}:{}), ...(guard?{guard}:{}) } : { kind: action };
           const at = api.now();
           await api.commit(async tx => {
             if (!main(id) || !live?.first || (await tx.doc(LiveDoc, id)).run?.taskId !== live.taskId)
@@ -129,7 +143,7 @@ export default defineFacet(host => {
       },
     });
     self.contribute(HarnessPlugins, [defineExtension({
-      ...{ [sampleKey]: samples.read }, name: goal.id("loop"), tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
+      ...{ [sampleKey]: samples.read }, name: goal.id("loop"), tasks:[EndStalled], tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
     })]);
   });
 

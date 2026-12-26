@@ -12,13 +12,13 @@ import { goal } from "./plugin.ts";
 
 const messages = goal.messages({
   en: {
-    title: "Goal",
+    title: "Goal", repetition:"Repeated answer", failures:"Repeated tool failure", "no-result":"No new tool result",
     active: "Pursuing goal", paused: "Goal paused", blocked: "Goal blocked", complete: "Goal achieved",
     budget: "Goal unmet", unlimited: "no limit",
     more: "Automatic continuations", help: "Ask the agent to pause, resume or clear the goal. Stop interrupts immediately.",
   },
   nl: {
-    title: "Doel",
+    title: "Doel", repetition:"Herhaald antwoord", failures:"Herhaalde toolfout", "no-result":"Geen nieuw toolresultaat",
     active: "Doel actief", paused: "Doel gepauzeerd", blocked: "Doel geblokkeerd", complete: "Doel bereikt",
     budget: "Budget bereikt", unlimited: "onbeperkt",
     more: "Automatische vervolgrondes", help: "Vraag de agent om het doel te pauzeren, hervatten of wissen. Stop onderbreekt meteen.",
@@ -104,6 +104,7 @@ function Badge({ meter: m, elapsedMs, at }: Reading & { at: number }) {
               <div className={css.objective}>{m.objective}</div>
               {m.budget !== null && <progress max={m.budget} value={Math.min(m.budget, m.used)} aria-label={usage} />}
               <div>{usage}</div>
+              {m.warning && <strong role="status">{t(m.warning)}</strong>}
               <div>{t("more")}: {m.rounds}</div>
               <div className={css.help}>{t("help")}</div>
             </section>

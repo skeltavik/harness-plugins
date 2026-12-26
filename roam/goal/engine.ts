@@ -1,11 +1,12 @@
 import { defineEntry, type AssistantMessage, type EntryRecord } from "@earendil-works/pi-roam/v1/worker";
 import { INPUT_ENTRY, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { goal } from "./plugin.ts";
+import { observe, signature, warning, type Progress, type Signal, type Guard } from "./progress.ts";
 import type { Meter } from "./contract.ts";
 
 export const FOLLOW = "Goal · Continue the active objective. Verify the remaining requirements, or report a concrete blocker.";
-export type Command = { kind: "start"; objective: string; budget: number | null } |
-  { kind: "pause" | "clear" | "complete" | "block" | "status" | "invalid" } | { kind: "resume"; budget?: number };
+export type Command = { kind: "start"; guard?: Guard; objective: string; budget: number | null } |
+  { kind: "pause" | "clear" | "complete" | "block" | "status" | "invalid" } | { kind: "resume"; guard?:Guard; budget?: number };
 
 export const GoalEntry = defineEntry<{ command: Command; at: number }>(goal.id("action"));
 
@@ -38,19 +39,24 @@ export function parse(text: string): Command | undefined {
 
 // Timestamps live in the log projection, not the model prompt. Resume starts a
 // new segment so idle time between the last answer and a resume never counts.
-type State = Meter & { start: number; armed: number; elapsedMs: number; lastAt: number };
+type State = Meter & { progress?:Progress; start: number; armed: number; elapsedMs: number; lastAt: number };
 export type Log = { state?: State; command?: { id: number; kind: Command["kind"]; note?: string } };
 type Event = { kind: "person"; id: number; at?: number; command?: Command } |
   { kind: "reset" | "follow" } |
-  { kind: "answer"; at?: number; tokens: number; signal?: "complete" | "blocked" };
+  { kind:"tool"; observation:Signal } |
+  { kind: "answer"; observation?:Signal; at?: number; tokens: number; signal?: "complete" | "blocked" };
 
 export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"answer"}> {
   const text = message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim();
   const result = /(?:^|\n)Goal: (complete|blocked)$/i.exec(text)?.[1]?.toLowerCase();
-  const tools = message.content.some(c => c.type === "toolCall");
+  const calls = message.content.filter(c => c.type === "toolCall");
+  const tools = calls.length > 0;
+  const observation:Signal|undefined = tools ? {kind:"call",key:calls.length===1
+    ? signature(JSON.stringify([calls[0].name,calls[0].arguments])) : undefined}
+    : message.stopReason==="stop" ? {kind:"reply",key:signature(text)} : undefined;
   const u = message.usage;
   const tokens = u.totalTokens || (u.input + u.output + u.cacheRead + u.cacheWrite) || 0;
-  return { kind: "answer", tokens, at: message.timestamp + Math.round(message.durationMs ?? 0),
+  return { kind: "answer", observation, tokens, at: message.timestamp + Math.round(message.durationMs ?? 0),
     signal: !tools && message.stopReason === "stop" && (result === "complete" || result === "blocked") ? result : undefined };
 }
 
@@ -60,6 +66,11 @@ export function event(entry: EntryRecord, legacyThrough = 0): Event | undefined 
   if (entry.kind === "pi.reset") return { kind: "reset" };
   const message = entry.model?.[0];
   if (entry.kind === "pi.assistant" && message?.role === "assistant") return answerEvent(message);
+  if (entry.kind==="pi.tool-result" && message?.role==="toolResult") {
+    const changed=!["goal","todo","async_workload"].includes(message.toolName);
+    return {kind:"tool",observation:{kind:"result",changed,
+      error:message.isError ? signature(message.content.flatMap(c=>c.type==="text"?[c.text]:[]).join("")) : undefined}};
+  }
   if (message?.role !== "user") return;
   if (entry.kind === "pi.user" && message.content === FOLLOW) return { kind: "follow" };
   if (entry.kind !== INPUT_ENTRY || inputAuthor(entry)?.kind !== "person" || typeof message.content === "string") return;
@@ -83,7 +94,7 @@ export function reduce(log: Log, e: Event): Log {
     }
     if (c.kind === "pause" && s && s.status !== "complete") return { command, state: { ...s, status: "paused" } };
     if (c.kind === "start") return { command, state: {
-      objective: c.objective, budget: c.budget, used: 0, status: "active",
+      guard:c.guard, objective: c.objective, budget: c.budget, used: 0, status: "active",
       start: e.id, armed: e.id, rounds: 0, elapsedMs: 0, lastAt: e.at ?? 0,
     } };
     if (c.kind === "resume") {
@@ -91,18 +102,23 @@ export function reduce(log: Log, e: Event): Log {
       const budget = c.budget ?? s.budget;
       if (budget !== null && s.used >= budget) return { state: { ...s, status: "budget" },
         command: { ...command, note: "A larger total token budget is needed to resume." } };
-      return { command, state: { ...s, armed: e.id, lastAt: e.at ?? 0, budget, status: "active", rounds: 0 } };
+      return { command, state: { ...s, guard:c.guard??s.guard,progress:undefined,warning:undefined, armed: e.id, lastAt: e.at ?? 0, budget, status: "active", rounds: 0 } };
     }
     return { state: paused, command };
   }
   if (!s || s.status !== "active") return log;
   if (e.kind === "follow") return { ...log, state: { ...s, rounds: s.rounds + 1 } };
-  if (e.kind !== "answer") return log;
+  if (e.kind!=="answer" && e.kind!=="tool") return log;
+  const progress = s.guard && s.guard!=="off" && e.observation ? observe(s.progress??{},e.observation) : s.progress;
+  const alert=progress && warning(progress);
+  const guarded=s.guard==="pause" && alert?.pause;
+  const updated={...s,progress,warning:alert?.reason};
+  if (e.kind==="tool") return {...log,state:{...updated,status:guarded?"paused":s.status}};
   const used = s.used + e.tokens;
-  const status = e.signal ?? (s.budget !== null && used >= s.budget ? "budget" : "active");
+  const status = e.signal ?? (s.budget !== null && used >= s.budget ? "budget" : guarded ? "paused" : "active");
   const lastAt = Math.max(s.lastAt, e.at ?? 0);
   const elapsedMs = s.elapsedMs + (s.lastAt ? lastAt - s.lastAt : 0);
-  return { ...log, state: { ...s, status, used, elapsedMs, lastAt } };
+  return { ...log, state: { ...updated, status, used, elapsedMs, lastAt } };
 }
 
 export function reading(log: Log, first: number | undefined, now: number) {
@@ -117,7 +133,8 @@ export function meter(log: Log, first?: number): Meter | null {
   const s = log.state;
   if (!s) return null;
   const { objective, status, used, budget, rounds } = s;
-  return { objective, used, budget, rounds,
+  return { objective, used, budget, rounds, ...(s.guard?{guard:s.guard}:{}),
+    ...(s.warning && (status==="active" || status==="paused")?{warning:s.warning}:{}),
     status: status === "active" && (first === undefined || s.armed < first) ? "paused" : status };
 }
 
@@ -131,5 +148,6 @@ export function prompt(log: Log, first: number): string | undefined {
     "When verified, call goal with action complete, then summarize evidence. " +
     "If you need clarification, approval, cannot proceed safely or are blocked, call goal with action block, then explain why. " +
     "Otherwise report concrete progress; automatic continuation is enabled. A null budget means no token limit. Never promise background work. " +
-    "Do not repeat a failed action without a new approach. " + JSON.stringify(m);
+    "Do not repeat a failed action without a new approach. " +
+    (m.warning ? "Stagnation warning: verify new evidence, change approach or report a blocker. " : "") + JSON.stringify(m);
 }

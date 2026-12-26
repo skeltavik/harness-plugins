@@ -169,3 +169,54 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
     } finally { await h.close(ctx); }
   } finally { await server.close(ctx); }
 });
+
+test("guard modes: warning, repeat pause, progress, resume and explicit terminal precedence",()=>{
+  const start=(guard:"pause"|"warn")=>reduce({}, {kind:"person",id:1,command:{kind:"start",objective:"demo",guard,budget:null}});
+  const same=answerEvent(reply("still working"));
+  const warn=reduce(reduce(start("pause"),same),same);
+  assert.equal(meter(warn,1)?.warning,"repetition");
+  const stop=reduce(warn,same);
+  assert.equal(meter(stop,1)?.status,"paused");
+  assert.equal(meter(reduce(warn,{...same,signal:"complete"}),1)?.status,"complete");
+  const resumed=reduce(stop,{kind:"person",id:3,command:{kind:"resume"}});
+  assert.equal(meter(resumed,3)?.warning,undefined);
+  assert.equal(meter(resumed,3)?.used,meter(stop,1)?.used);
+  assert.equal(meter(reduce(reduce(warn,{kind:"tool",observation:{kind:"result",changed:true}}),same),1)?.status,"active");
+  let s=start("warn");
+  for(let i=0;i<10;i++) s=reduce(s,same);
+  assert.equal(meter(s,1)?.status,"active");
+  let quiet=start("pause");
+  for(let i=0;i<6;i++) quiet=reduce(quiet,answerEvent(reply("Progress "+i)));
+  assert.equal(meter(quiet,1)?.warning,"no-result");
+  assert.equal(meter(quiet,1)?.status,"active");
+  for(let i=0;i<5;i++){
+    quiet=reduce(quiet,{kind:"answer",tokens:1,observation:{kind:"call",key:"A"}});
+    quiet=reduce(quiet,{kind:"tool",observation:{kind:"result",changed:false,error:String(i)}});
+  }
+  assert.equal(meter(quiet,1)?.status,"active");
+});
+
+test("scripted host: stop a repeated answer and terminate repeated tool failure without an extra call",async t=>{
+  const {repo}=await catalog(t);
+  const server=await testServer({plugins:[repo,TEST_MODEL_PROVIDER]},ctx);
+  try{
+    const h=await testHarness(server,{plugins:[join(repo,"roam/goal")],settings:"agent thing"},ctx);
+    try {
+      for (const kind of ["repetition","failures"]) {
+        const start=reply([fauxToolCall("goal",{action:"start",objective:"check",guard:"pause"})],{stopReason:"toolUse"});
+        const steps=Array.from({length:kind==="failures"?5:3},()=>kind==="failures"?
+          reply([fauxToolCall("goal",{action:"start",objective:" "})],{stopReason:"toolUse"}):reply("unchanged"));
+        let extra=false;
+        h.respond([start,...steps,()=>{extra=true;return reply("Goal: blocked");}]);
+        await h.ask("Run check",ctx);
+        const root=await (await h.harness(ctx)).durable.root(ctx);
+        const state=(await history()(root.id,root,ctx)).state;
+        assert.equal(extra,false,JSON.stringify(state));
+        assert.equal(state?.status,"paused");
+        assert.equal(state?.warning,kind);
+        await h.restart(ctx);
+      }
+      assert.deepEqual(h.errors,[]);
+    } finally {await h.close(ctx)}
+  } finally {await server.close(ctx)}
+});

@@ -23,3 +23,9 @@ State is reconstructed from typed control entries in the conversation log. Pre-u
 ## Development
 
 Install the [repository root](../../README.md#pi-roam) as the plugin source. If you already installed `bram.goal` from a standalone folder, use only one source to avoid duplicate registrations. See [Contributing](../../CONTRIBUTING.md#pi-roam) for the checks. The tests use isolated Roam workers with a scripted provider.
+
+### Optional progress guard
+
+Set `guard` on start/resume: `off` (default for new goals), `warn` or `pause`. Warning after two identical final answers or three matching single-tool errors; pause at three answers or five failed attempts. Six answers without fresh results are only a warning. A normal successful result resets the streak; changing a checklist alone is not progress. The tool boundary is after **all** tools of a round settle, never halfway through a call. A pending question or running job is not polled. This heuristic does not determine correctness or stop every loop. Resume resets the streak but retains spend; explicitly resume with guard off to stop monitoring.
+
+Goal and Compact keep separate disposable conversation projections. A first read may scan history. Controls and checkpoints after 128 entries bound subsequent work. Set HARNESS_PROJECTIONS=off before worker startup to bypass persistent projections. Nothing schedules work at startup.
