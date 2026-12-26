@@ -1,6 +1,7 @@
 import { arr, bool, int, obj, oneOf, SessionId, type Static, str } from "@earendil-works/pi-roam/v1";
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
+import { facets } from "./context.ts";
 import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
 import { screen } from "./defense.ts";
 import { type DreamAction, DreamNote, type DreamStatus, DreamTurn, type Review, type Snapshot } from "./contract.ts";
@@ -96,7 +97,12 @@ export function sentences(raw: string) {
   const text = raw.trim();
   if (raw.length > 2048 || !clean(raw) || /[?？]|^(?:correction|correctie)\s*:/iu.test(text) ||
     /\b(?:don't|do not|never|niet|nooit|geen)\s+(?:learn|save|store|remember|leren|opslaan|onthouden)\b/i.test(text)) return [];
-  return text.split(/(?<=[.!])\s+/u).filter(s => s.length >= 12 && s.length <= MAX_TEXT &&
+  // Preserve a directly attached causal explanation as a single verbatim unit.
+  // Never connect turns or borrow the motivation of another statement.
+  const parts = text.split(/(?<=[.!])\s+/u);
+  const linked = parts.length === 2 && text.length <= MAX_TEXT && facets(parts[0]).length &&
+    /^(?:omdat|zodat|because|so that)\s+\S.{2,}/iu.test(parts[1]);
+  return (linked ? [text] : parts).filter(s => s.length >= 12 && s.length <= MAX_TEXT &&
     /^[\p{L}\p{N}]/u.test(s) && s.split(/\s+/u).length >= 3 && !/^(?:can|could|would|please|wil je|kun je|kan je|maak|doe|schrijf|show|give|tell|build|fix)\b/i.test(s)).slice(0, 3);
 }
 

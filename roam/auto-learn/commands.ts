@@ -1,4 +1,5 @@
 import { features, type Command, type Feature, type Result, type Snapshot } from "./contract.ts";
+import { contextFor } from "./context.ts";
 import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
 
 const browse = ["status", "query", "event", "offset", "limit"];
@@ -78,7 +79,8 @@ export function command(s: Snapshot, c: Command, now: number): { snapshot: Snaps
   if (action === "inspect") {
     const note = view.nodes.find(n => n.id === c.id);
     if (!note) return fail("Note not found in this view.");
-    return read("Note and direct links.", { notes: [note], edges: view.edges.filter(e => e.a === note.id || e.b === note.id) });
+    const records = contextFor(note, view.nodes).slice(0, 20);
+    return read("Note and direct links.", { notes: [note], ...(records.length ? { records } : {}), edges: view.edges.filter(e => e.a === note.id || e.b === note.id) });
   }
   if ((action === "search" || c.query !== undefined) && (!c.query?.trim() || c.query.length > MAX_TEXT)) {
     return fail("Provide a nonempty search query up to 240 characters.");

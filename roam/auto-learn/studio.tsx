@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import css from "./brain.module.css";
 import type { Activity, Brain, Change, DreamAction, DreamStatus, Memory, Snapshot } from "./contract.ts";
 import { MAX_NODES, MAX_TEXT, nextNoteId, sharedTerms, snapshotAt } from "./engine.ts";
+import { contextFor, type Facet, facets } from "./context.ts";
 import { messages } from "./messages.ts";
 import { DefensePanel } from "./defense-panel.tsx";
 import { About, Navigation, Recent, type Section } from "./overview.tsx";
@@ -346,6 +347,9 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
   const date = new Intl.DateTimeFormat(locale ?? "en", { dateStyle: "short", timeStyle: "short" });
   const { id } = note;
   const links = data.edges.filter(e => e.a === id || e.b === id);
+  const related = contextFor(note, data.nodes);
+  const kinds = facets(note.text);
+  const summary = (kinds: Facet[]) => kinds.map(k => t(k)).join(" · ");
   return (
     <Stack align="stretch" gap="medium" className={css.side} data-learn="inspector">
       <Stack direction="row" gap="auto" align="center">
@@ -357,6 +361,7 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
       </Chip.Root>
       {mode === "edit" && write ? <Editor note={note} write={write} busy={busy} close={() => show("review")} /> : (
         <>
+          {!!kinds.length && <Text className={css.meta}>{summary(kinds)}</Text>}
           <Text className={css.body}>{note.text}</Text>
           {write && (mode === "forget" ? (
             <Stack align="stretch" gap="small">
@@ -377,6 +382,19 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
       )}
       <ErrorLine text={error} />
       {note.status === "pending" && <Text className={css.meta}>{t("reviewPending")}</Text>}
+      {!!related.length && mode === "review" && (
+        <Stack align="stretch" gap="small" data-learn="topic-context">
+          <Heading level={3} size={6}>{t("topicContext")}</Heading>
+          {related.slice(0, 12).map(row => (
+            <Stack key={row.id} align="stretch" gap="xxSmall">
+              <Text className={css.meta}>{summary(row.tags.slice(0, -1) as Facet[])} · {t(row.tags.includes("pending") ? "pending" : "approved")}</Text>
+              <Button hierarchy="secondary" data-context-note={row.id} className={css.row} onClick={() => pick(row.id)}>
+                <span className={css.body}>{row.body}</span>
+              </Button>
+            </Stack>
+          ))}
+        </Stack>
+      )}
       <details className={css.disclosure}>
         <summary>{t("extraInfo")}</summary>
         <KeyValue.Grid>

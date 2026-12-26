@@ -172,6 +172,7 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
         callAnswer("auto_learn", { action: "sweep" }), "Sweep complete.",
         callAnswer("auto_learn", { action: "deep_sweep" }), "AI declined.",
         callAnswer("auto_learn", { action: "deep_sweep" }), "AI done.",
+        callAnswer("auto_learn", { action: "sweep" }), "Context done.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -247,7 +248,20 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await confirm("deep_sweep", "allow", "AI done.");
     assert.deepEqual((await snapshot()).nodes.map(n => [n.text, n.status]),
       [["I prefer compact charts.", "pending"], ["Terugkerend project: Orion", "pending"]]);
+    const decision = "I chose Orion because it works offline.";
+    await send(decision);
+    await confirm("sweep", "allow", "Context done.");
+    const notes = (await snapshot()).nodes;
+    assert.deepEqual(notes.slice(2).map(n => [n.text, n.status]), [[decision, "pending"]]);
     assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
+    await page.open("/?app=skeltavik.auto-learn.app");
+    await browser.click("[data-learn=list]");
+    await browser.click(`[data-memory="${notes[1].id}"]`);
+    await browser.wait('document.querySelector("[data-learn=topic-context]")?.innerText.includes("Decision · Reason")');
+    await browser.size(PHONE);
+    await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    await browser.click(`[data-context-note="${notes[2].id}"]`);
+    await browser.wait('document.querySelector("[data-learn=inspector]")?.innerText.includes("works offline") && !document.querySelector("[data-learn=topic-context]")');
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

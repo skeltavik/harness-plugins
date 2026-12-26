@@ -6,7 +6,7 @@ import { PI_WORKSPACE, RolePlaces, sessionOf } from "@earendil-works/pi-roam/v1"
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { grounded, sample } from "./deep.ts";
 import { Analysis, Deep, type DeepResult, type Harvest, Historical } from "./contract.ts";
-import { barrier, importDrafts } from "./sweep.ts";
+import { barrier, importDrafts, detailCandidates, matchDetails } from "./sweep.ts";
 import { PersonsRemoved, ServerRuntime, SessionAccess, callerKey } from "@earendil-works/pi-roam/v1/server";
 import { audit, defaults, screen, validPolicy } from "./defense.ts";
 import { ConversationChoice, PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
@@ -306,6 +306,7 @@ export default defineFacet(host => {
             } catch { scope.abortSignal?.throwIfAborted(); } // Missing workers count as skipped; no transcript logs.
           }
           let proposals: string[] | null = null, reviewed = 0;
+          let deepDetails: string[] = [];
           let response: DeepResult | null = null;
           const allReadable = () => valid() && rows.every(r => r.readable());
           if (deep) {
@@ -330,6 +331,7 @@ export default defineFacet(host => {
               }, call);
               if (!response || signal.aborted || !allReadable()) return { ok: false, message: "Model analysis unavailable. No drafts. Do not retry." };
               proposals = grounded(response.json, selected, policy);
+              if (proposals) deepDetails = selected.flatMap(text => detailCandidates(text, policy));
             } catch { return { ok: false, message: "Model analysis interrupted. No drafts. Do not retry." }; }
             finally { stop.abort(); analyzing.delete(person); }
           }
@@ -350,8 +352,11 @@ export default defineFacet(host => {
               atlas.metered++;
             }
             if (deep && !proposals) return { ok: false, message: "Invalid model response. No drafts. Do not retry." };
-            const batch = proposals ? [{ inputs: reviewed, candidates: proposals, omitted: 0 }] : scans;
-            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, batch, Date.now());
+            const topics = [...store.graph.nodes.map(n => n.text), ...(proposals ?? [])];
+            const details = matchDetails(topics, deep ? deepDetails : scans.flatMap(s => s.details ?? []));
+            const batch: Harvest[] = proposals ? [{ inputs: reviewed, candidates: proposals, omitted: 0 }] : [...scans];
+            batch.push({ inputs: 0, candidates: details, omitted: 0 });
+            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, batch, Date.now(), deep ? 12 : 100);
             if (added) {
               store.graph = graph;
               if (book.notes.length) conflicts(graph, book);
@@ -362,6 +367,7 @@ export default defineFacet(host => {
               pending: graph.nodes.filter(n => n.status === "pending").length,
               message: `Main chats scanned: ${scans.length}/${sessions.length} live sessions. Eligible own text inputs: ${inputs}. New drafts: ${added}. Duplicates: ${duplicates}. Other candidates omitted: ${omitted}.` +
                 (deep ? ` One AI request: ${reviewed} distinct filtered messages; ${proposals!.length} grounded patterns.` : "") +
+                (details.length ? ` Matched context candidates: ${details.length}.` : "") +
                 (after ? " A privacy cutoff excluded older messages." : "") };
           }, scope);
         }, ctx, { principal });

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0]
+
+- Retain activities, explicit reasons and decisions through local review and confirmed sweeps. Keep requests and goals distinct from actions taken. No extra inference calls or automatic permission changes.
+- Show contextual notes with their approval status in the topic inspector and expose supporting note IDs via inspect. Existing notes are not overwritten.
+
 ## [0.6.0]
 
 - Add separately confirmed historical AI analysis for project, technology and preference patterns across live sessions. One bounded tool-free request, local filtering, evidence validation and draft-only results. No change to automatic learning or the local-only sweep.

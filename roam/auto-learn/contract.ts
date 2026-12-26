@@ -159,10 +159,10 @@ export const Analysis = learn.remote("analysis", {
 });
 
 // Server-only. No transcript API: only screened candidates from one person's own inputs.
-export const Harvest = obj({ inputs: int(), omitted: int(), candidates: arr(str({ max: 240 })) });
+export const Harvest = obj({ inputs: int(), omitted: int(), details: opt(arr(str({ max: 240 }))), candidates: arr(str({ max: 240 })) });
 export type Harvest = Static<typeof Harvest>;
 export const Historical = learn.remote("historical", {
-  version: 2, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
+  version: 3, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
   methods: { scan: method(obj({ person: PersonId, after: int(), before: int(), policy: Policy, deep: opt(bool()) }), union([Harvest, nul()])) },
 });
 
