@@ -1,0 +1,542 @@
+{
+  "commit": "b045c359cecf0da21f2c48286f0eb06402b62788",
+  "platform": "darwin",
+  "arch": "arm64",
+  "node": "v26.15.1",
+  "bun": "1.4.4",
+  "sdk": "1.12.0",
+  "samples": 1,
+  "histories": [
+    {
+      "name": "history",
+      "size": 0,
+      "mode": "cold",
+      "calls": 1,
+      "items": 0
+    },
+    {
+      "name": "history",
+      "size": 0,
+      "mode": "warm",
+      "calls": 1,
+      "items": 0
+    },
+    {
+      "name": "history",
+      "size": 0,
+      "mode": "delta",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "history",
+      "size": 0,
+      "mode": "restart",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "history",
+      "size": 32,
+      "mode": "cold",
+      "calls": 1,
+      "items": 32
+    },
+    {
+      "name": "history",
+      "size": 32,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "history",
+      "size": 32,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "history",
+      "size": 32,
+      "mode": "restart",
+      "calls": 3,
+      "items": 65
+    },
+    {
+      "name": "history",
+      "size": 33,
+      "mode": "cold",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "history",
+      "size": 33,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "history",
+      "size": 33,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "history",
+      "size": 33,
+      "mode": "restart",
+      "calls": 3,
+      "items": 66
+    },
+    {
+      "name": "history",
+      "size": 1000,
+      "mode": "cold",
+      "calls": 32,
+      "items": 1000
+    },
+    {
+      "name": "history",
+      "size": 1000,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "history",
+      "size": 1000,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "history",
+      "size": 1000,
+      "mode": "restart",
+      "calls": 33,
+      "items": 1033
+    },
+    {
+      "name": "history",
+      "size": 10000,
+      "mode": "cold",
+      "calls": 313,
+      "items": 10000
+    },
+    {
+      "name": "history",
+      "size": 10000,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "history",
+      "size": 10000,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "history",
+      "size": 10000,
+      "mode": "restart",
+      "calls": 314,
+      "items": 10033
+    },
+    {
+      "name": "controls",
+      "size": 0,
+      "mode": "cold",
+      "calls": 1,
+      "items": 0
+    },
+    {
+      "name": "controls",
+      "size": 0,
+      "mode": "warm",
+      "calls": 1,
+      "items": 0
+    },
+    {
+      "name": "controls",
+      "size": 0,
+      "mode": "delta",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "controls",
+      "size": 0,
+      "mode": "restart",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "controls",
+      "size": 32,
+      "mode": "cold",
+      "calls": 1,
+      "items": 32
+    },
+    {
+      "name": "controls",
+      "size": 32,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "controls",
+      "size": 32,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "controls",
+      "size": 32,
+      "mode": "restart",
+      "calls": 3,
+      "items": 65
+    },
+    {
+      "name": "controls",
+      "size": 33,
+      "mode": "cold",
+      "calls": 2,
+      "items": 33
+    },
+    {
+      "name": "controls",
+      "size": 33,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "controls",
+      "size": 33,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "controls",
+      "size": 33,
+      "mode": "restart",
+      "calls": 3,
+      "items": 66
+    },
+    {
+      "name": "controls",
+      "size": 1000,
+      "mode": "cold",
+      "calls": 32,
+      "items": 1000
+    },
+    {
+      "name": "controls",
+      "size": 1000,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "controls",
+      "size": 1000,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "controls",
+      "size": 1000,
+      "mode": "restart",
+      "calls": 33,
+      "items": 1033
+    },
+    {
+      "name": "controls",
+      "size": 10000,
+      "mode": "cold",
+      "calls": 313,
+      "items": 10000
+    },
+    {
+      "name": "controls",
+      "size": 10000,
+      "mode": "warm",
+      "calls": 1,
+      "items": 1
+    },
+    {
+      "name": "controls",
+      "size": 10000,
+      "mode": "delta",
+      "calls": 2,
+      "items": 34
+    },
+    {
+      "name": "controls",
+      "size": 10000,
+      "mode": "restart",
+      "calls": 314,
+      "items": 10033
+    }
+  ],
+  "catalogs": [
+    {
+      "profile": "minimal",
+      "rounds": 0,
+      "direct": 778,
+      "tools": {
+        "codemode": 1333,
+        "todo": 778,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 1759,
+        "senders": 885,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "minimal",
+      "rounds": 1,
+      "direct": 778,
+      "tools": {
+        "codemode": 1333,
+        "todo": 778,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 1759,
+        "senders": 885,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "minimal",
+      "rounds": 3,
+      "direct": 778,
+      "tools": {
+        "codemode": 1333,
+        "todo": 778,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 1759,
+        "senders": 885,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "no-memory",
+      "rounds": 0,
+      "direct": 11582,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2399,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "no-memory",
+      "rounds": 1,
+      "direct": 11582,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2399,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "no-memory",
+      "rounds": 3,
+      "direct": 11582,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2399,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "catalog",
+      "rounds": 0,
+      "direct": 19363,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "auto_learn": 7781,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2723,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "catalog",
+      "rounds": 1,
+      "direct": 19363,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "auto_learn": 7781,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2723,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    },
+    {
+      "profile": "catalog",
+      "rounds": 3,
+      "direct": 19363,
+      "tools": {
+        "codemode": 1333,
+        "ask_user_question": 1169,
+        "async_workload": 1349,
+        "auto_learn": 7781,
+        "codex_compact": 1115,
+        "goal": 919,
+        "show_screenshot": 625,
+        "render_ui": 1549,
+        "show_connected_ui": 819,
+        "proton_pass": 1814,
+        "todo": 778,
+        "web_search": 1216,
+        "load_skill": 229,
+        "read": 653,
+        "write": 399,
+        "edit": 1148,
+        "bash": 532
+      },
+      "sections": {
+        "codemode": 2723,
+        "senders": 885,
+        "proton-pass": 1693,
+        "mentions": 1071,
+        "where": 140,
+        "machine": 184
+      }
+    }
+  ]
+}

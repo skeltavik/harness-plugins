@@ -28,6 +28,7 @@ jobs:
       - run: bun install --cwd roam --registry https://registry.npmjs.org --frozen-lockfile --ignore-scripts
       - run: roam/node_modules/.bin/pi-roam plugin check .
       - run: npm run check -- roam
+      - run: cd roam && node --import @earendil-works/pi-roam/v1/testing/register benchmarks/measure.mjs > "$RUNNER_TEMP/measure.json" && node benchmarks/compare.mjs benchmarks/baseline.json "$RUNNER_TEMP/measure.json"
 
   browser:
     runs-on: ubuntu-latest
