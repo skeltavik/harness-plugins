@@ -1,6 +1,6 @@
 # Codex Compact
 
-Native [Pi Roam](../../README.md#pi-roam) plugin for the **main conversation** using Roam's built-in OpenAI Codex provider with a ChatGPT OAuth sign-in. Install the repository root. No TUI extension, separate login or Goal adapter is needed. Other providers, gateways and subagents use Roam as usual.
+Native [Pi Roam](../../README.md#pi-roam) plugin for the **main conversation and subagents** using Roam's built-in OpenAI Codex provider with a ChatGPT OAuth sign-in. Install the repository root. No TUI extension, separate login or Goal adapter is needed. Other providers and gateways use Roam as usual.
 
 ## Use
 
@@ -13,6 +13,12 @@ Enabled by default on the supported route. Ask the main agent in plain language 
 - `reset` detaches checkpoints, clears pending work and unpauses after a rejection without changing the configured threshold or enabling a disabled plugin.
 
 Tool calls do not submit new person messages or pause a running goal. A new message from a person still interrupts Goal. Roam’s own manual compaction stays native.
+
+## Subagents
+
+Fresh and forked subagents follow the main conversation's on/off setting, threshold and reset. Each uses its own selected model and OAuth account, context window, checkpoint, summary boundary and failure state. Parallel agents never share checkpoints, even with identical prefixes. Maintenance counts against the selected account's quota and is recorded on the conversation that used it.
+
+Only the main agent has the control tool. `status` and a queued `v2` apply to main alone. A subagent working on its first task may not yet have a complete exchange for a foreground checkpoint; Roam's automatic threshold and overflow cuts can still use V2 during that task. Manual compaction stays native.
 
 ## Checking a summary
 

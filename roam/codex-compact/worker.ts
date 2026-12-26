@@ -1,8 +1,8 @@
 import { type Context, contribute, defineFacet, bool, int, invalid, lit, obj, oneOf, opt, reportError, str, union } from "@earendil-works/pi-roam/v1";
-import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
-  type Api, type CompactionHooks, CompactionTask, defineExtension, type EntryId, type GenerationHooks,
+  type Api, type CompactionHooks, CompactionTask, type ConversationId, defineExtension, type EntryId, type GenerationHooks,
   GenerationTask, hook, type HookApi, type Model, recordUsage, type Usage,
 } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, type OpenHarness, HarnessPlugins, type InterfaceHeld, SessionHarness, SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -12,43 +12,91 @@ import { automatic, type Cache, checked, estimate, foreground, official, project
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
 import { CompactEntry, controls, type Settings } from "./settings.ts";
 
-type Target = { provider: string; id: string; account: object };
 type Request = Pick<HookApi, "conversationId" | "models" | "agent">;
-type Selected = (api: Request) => Target | undefined;
+type Slot = {
+  read: ReturnType<typeof controls>;
+  current?: State;
+  attempt?: { task: number; state: State; due: boolean; replayed?: boolean };
+};
 type State = {
   scope: string; account?: object; cache: Cache; head?: number; queued?: boolean;
   paused?: boolean; last: string;
 };
 
 type RecordSpend = (api: Request, model: Model<Api>, usage: Usage, ctx: Context) => Promise<void>;
-export function hooks(main: (api: Request) => boolean, selected: Selected, open: () => OpenHarness | undefined,
-  record?: RecordSpend, boundary?: Boundary) {
-  const read = controls(boundary);
-  let current: State | undefined;
-  let attempt: { task: number; state: State; due: boolean; replayed?: boolean } | undefined;
+export function hooks(session: () => SessionSettings | null | undefined, account: (provider: string) => object | undefined,
+  open: () => OpenHarness | undefined, record?: RecordSpend, boundary?: Boundary) {
+  const readMain = controls(boundary);
+  const slots = new Map<ConversationId, Slot>();
+  let previous: SessionSettings | undefined;
+
+  function member(id: ConversationId) {
+    const s = session();
+    if (!s?.known || s.ended) return;
+    // Only named subagents, never arbitrary branches or other task-owned conversations.
+    const active = (key: ConversationId) => {
+      const row = s.conversations.get(conversationKey(key));
+      return row?.name && !row.archived;
+    };
+    const main = conversationId(s.main);
+    if (previous !== s) {
+      if (previous?.known && previous.main !== s.main) slots.clear();
+      for (const key of slots.keys()) if (key !== main && !active(key)) slots.delete(key);
+      previous = s;
+    }
+    if (id !== main && !active(id)) return;
+    const choice = s.conversations.get(conversationKey(id))?.model ?? s.model;
+    const ref = choice && account(choice.provider);
+    const target = choice && ref ? { provider: choice.provider, id: choice.model, account: ref } : undefined;
+    return { main, target };
+  }
 
   async function resolve(api: Request, source: Pick<HookApi, "entries">, ctx: Context) {
-    if (!main(api)) return;
-    const settings = await read(api.conversationId, source, ctx);
-    const target = selected(api);
+    const id = api.conversationId;
+    const agent = member(id);
+    if (!agent) return;
+    const { main } = agent;
+    // Main still needs its control tool on unsupported providers.
+    if (id !== main && !agent.target) {
+      slots.delete(id);
+      return;
+    }
+    let slot = slots.get(id);
+    if (!slot) {
+      slot = { read: id === main ? readMain : controls() };
+      slots.set(id, slot);
+    }
+    // Read policy from main, but keep the child's own reset and summary boundary.
+    // Never use the main transcript as input to a subagent maintenance request.
+    const local = await slot.read(id, source, ctx);
+    let settings = local;
+    if (id !== main) {
+      const parent = await open()?.durable.conversation(main, ctx);
+      if (!parent) return;
+      const policy = await readMain(main, parent, ctx);
+      settings = { ...local, enabled: policy.enabled, cap: policy.cap, reset: policy.reset };
+    }
     const ref = (await api.agent(ctx)).model;
+    const current = member(id);
+    if (current?.main !== main || slots.get(id) !== slot) return;
+    const { target } = current;
     const model = target && ref?.provider === target.provider && ref.modelId === target.id
       ? api.models.getModel(target.provider, target.id) : undefined;
     const eligible = model && official(model) ? model : undefined;
-    const scope = JSON.stringify([api.conversationId, settings.reset, target?.provider, eligible?.id, eligible?.baseUrl]);
-    if (!current || current.scope !== scope || current.account !== target?.account) {
-      current = { scope, account: target?.account, cache: {}, last: "No checkpoint yet" };
+    const scope = JSON.stringify([local.reset, settings.reset, target?.provider, eligible?.id, eligible?.baseUrl]);
+    if (!slot.current || slot.current.scope !== scope || slot.current.account !== target?.account) {
+      slot.current = { scope, account: target?.account, cache: {}, last: "No checkpoint yet" };
     }
-    const state = current;
+    const state = slot.current;
     if (settings.head !== state.head) {
       state.head = settings.head;
       state.cache.prefix = undefined;
       if (state.cache.boundary?.kept !== settings.kept) state.cache.boundary = undefined;
     }
-    if (!target || !eligible) return { settings, state };
+    if (!target || !eligible) return { settings, state, slot };
     const valid = () => {
-      const now = selected(api);
-      return main(api) && current === state && now?.account === target.account &&
+      const now = member(id)?.target;
+      return slots.get(id)?.current === state && now?.account === target.account &&
         now.provider === target.provider && now.id === target.id;
     };
     const signal = AbortSignal.any([AbortSignal.timeout(120000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
@@ -56,22 +104,22 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, open:
       model: eligible, valid, models: api.models, signal,
       record: record && (usage => record(api, eligible, usage, ctx)),
     };
-    return { route, settings, state };
+    return { route, settings, state, slot };
   }
 
   const generation: Partial<GenerationHooks> = {
     async beforeRequest({ messages }, api, ctx) {
-      if (!main(api)) return;
-      attempt = undefined;
+      const prior = slots.get(api.conversationId);
+      if (prior) prior.attempt = undefined;
       const resolved = await resolve(api, api, ctx);
       if (!resolved) return;
       const { state, settings, route } = resolved;
       const limit = route && threshold(route.model.contextWindow, settings.cap);
       if (route && settings.enabled && !state.paused && limit)
-        attempt = { task: api.taskId, state, due: estimate(messages) >= limit };
+        resolved.slot.attempt = { task: api.taskId, state, due: estimate(messages) >= limit };
     },
     async beforeProviderRequest({ payload, model }, api, ctx) {
-      const pending = attempt;
+      const pending = slots.get(api.conversationId)?.attempt;
       if (!pending || pending.task !== api.taskId) return;
       const r = await resolve(api, api, ctx);
       if (!r?.route || r.state !== pending.state || !r.settings.enabled || r.state.paused || !sameRoute(r.route, model)) return;
@@ -104,9 +152,10 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, open:
       }
     },
     afterResponse(message, api) {
-      if (attempt?.task !== api.taskId) return;
-      if (attempt.replayed && message.stopReason === "error") pause(attempt.state);
-      attempt = undefined;
+      const slot = slots.get(api.conversationId);
+      if (slot?.attempt?.task !== api.taskId) return;
+      if (slot.attempt.replayed && message.stopReason === "error") pause(slot.attempt.state);
+      slot.attempt = undefined;
     },
   };
 
@@ -145,7 +194,8 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, open:
   function control() {
     return defineTool({
       name: "codex_compact", direct: true, scope: "main", executionMode: "sequential",
-      description: "Inspect or manage Remote V2 checkpoints in the main conversation. Read status freely. " +
+      description: "Manage Remote V2 for main and subagents. on/off, threshold and reset apply to all; " +
+        "v2 and status address main only. Read status freely. " +
         "Status checks the latest committed summary or a specific summaryId; unverified does not imply native. " +
         "Only change settings or request maintenance when asked. on/off detach checkpoints. " +
         "threshold needs tokens (integer >=1024 or auto for 90%). reset clears cached state and unpauses, " +
@@ -163,7 +213,7 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, open:
       }),
       async execute({ action, tokens, summaryId }, api, ctx) {
         const id = api.conversationId;
-        if (!main(api)) throw invalid("args", "Codex Compact is only available in the main conversation.");
+        if (member(id)?.main !== id) throw invalid("args", "Manage Codex Compact from the main conversation.");
         if ((action === "threshold") !== (tokens !== undefined))
           throw invalid("args", "Only threshold takes tokens: auto or an integer of at least 1024.");
         if (summaryId !== undefined && action !== "status")
@@ -174,9 +224,10 @@ export function hooks(main: (api: Request) => boolean, selected: Selected, open:
         if (action !== "status" && action !== "v2") {
           const data = action === "threshold" ? { action, tokens: tokens! } as const : { action } as const;
           await api.commit(async tx => {
-            if (!main(api)) throw invalid("args", "Main conversation changed.");
+            if (member(id)?.main !== id) throw invalid("args", "Main conversation changed.");
             await tx.appendEntry(CompactEntry, id, { data });
           }, ctx);
+          if (action !== "threshold") slots.clear();
         }
         const result = await resolve(api, source, ctx);
         if (!result) throw invalid("args", "Conversation is not available.");
@@ -215,20 +266,13 @@ export default defineFacet((host, self) => {
   contribute(host, compact.id("logic"), part => {
     const session = part.registry(SessionSettings);
     const harness = part.registry(SessionHarness);
-    const main = (api: Request) => {
-      const s = session.value;
-      return !!s?.known && !s.ended && s.main === conversationKey(api.conversationId);
-    };
     const openHarness = () => harness.value;
-    const { generation, compaction, control } = hooks(main, () => {
-      const s = session.value;
-      if (!s?.known || !s.model || s.ended) return;
-      const { provider, model: id } = s.model;
+    const { generation, compaction, control } = hooks(() => session.value, provider => {
       const row = accounts.find(t => t.thing === provider);
       if (!row || row.ref.state.value.kind !== "live" || !row.ref.authorize) return;
       const info = row.ref.info.value;
       if (info.status !== "signedIn" || info.method !== "oauth" || info.providerType !== "openai-codex") return;
-      return { provider, id, account: row.ref };
+      return row.ref;
     }, openHarness, async (api, model, usage, ctx) => {
       const open = harness.value;
       if (!open || open.closing || ctx.abortSignal?.aborted) return;
