@@ -117,18 +117,25 @@ export function equivalent(a: string, b: string) {
     duplicate(a.replace(preference, ""), b.replace(preference, "")));
 }
 
-export function conflicts(s: Snapshot, b: Book) {
+function contradicts(a: string, b: string) {
+  return relation(a, b) === "conflict" || (direct(a) && direct(b) &&
+    sharedTerms(a, b).length > 0 && !equivalent(a, b));
+}
+
+// Keep a review hold even if the opposing statement never fit in the graph.
+// Explicit approval clears the hold; edit and forget detach the evidence.
+export function conflicts(s: Snapshot, b: Book, evidence: readonly string[] = []) {
   b.conflicts = 0;
   for (const info of b.notes) {
     const n = s.nodes.find(x => x.id === info.id);
-    info.conflict = !!n && n.status === "pending" && s.nodes.some(x => x.id !== n.id &&
-      (relation(x.text, n.text) === "conflict" || (direct(x.text) && direct(n.text) &&
-        sharedTerms(x.text, n.text).length > 0 && !equivalent(x.text, n.text))));
+    info.conflict = !!n && n.status === "pending" && (info.conflict ||
+      s.nodes.some(x => x.id !== n.id && contradicts(x.text, n.text)) ||
+      evidence.some(text => contradicts(text, n.text)));
     if (info.conflict) b.conflicts++;
   }
 }
 
-export function consolidate(graph: Snapshot, b: Book, review: Review | null, now: number, evidence?: (id: string, turns: Set<number>) => number) {
+export function consolidate(graph: Snapshot, b: Book, review: Review | null, now: number, evidence?: (id: string, turns: Set<number>) => number, incomplete = false) {
   b.activeUntil = 0;
   b.last = now;
   b.runs++;
@@ -137,13 +144,25 @@ export function consolidate(graph: Snapshot, b: Book, review: Review | null, now
   if (!review || review.busy || !graph.enabled || !b.on) return graph;
   let s = graph;
   const groups: { text: string; origin: "local" | "model"; turns: Set<number> }[] = [];
-  for (const { text, turn, origin } of review.findings.slice(0, 36)) {
+  // Canonicalize before grouping, including the representative of equivalent phrases.
+  const rows = review.findings.slice(0, MAX_TURNS * 3).sort((a, b) =>
+    a.text < b.text ? -1 : a.text > b.text ? 1 : a.origin === b.origin ? 0 : a.origin === "local" ? -1 : 1);
+  const candidates: string[] = [];
+  for (const { text, turn, origin, vetoOnly } of rows) {
     const screened = sentences(text);
     if (screened.length !== 1 || screened[0] !== text) continue;
+    candidates.push(text);
+    if (vetoOnly) continue;
     const prior = groups.find(g => equivalent(g.text, text));
     if (prior) prior.turns.add(turn);
     else groups.push({ text, origin, turns: new Set([turn]) });
   }
+  // Preserve chronological display for batches that fit; turn ids are durable, not array positions.
+  if (groups.length <= 4) groups.sort((a,b) => Math.min(...a.turns) - Math.min(...b.turns));
+  const contested = new Set(groups.filter(g => candidates.some(t => contradicts(g.text, t)) ||
+    graph.nodes.some(n => contradicts(g.text, n.text))));
+  // Stable sort preserves the lexical tie-breaker. Give equally supported disputes review slots.
+  if (groups.length > 4) groups.sort((a, b) => b.turns.size - a.turns.size || Number(contested.has(b)) - Number(contested.has(a)));
   for (const { text, origin, turns } of groups) {
     let note = s.nodes.find(n => equivalent(n.text, text));
     let info = b.notes.find(x => x.id === note?.id);
@@ -164,7 +183,8 @@ export function consolidate(graph: Snapshot, b: Book, review: Review | null, now
     if (info) info.support += fresh;
   }
   // Check all candidates together before promotion. Ambiguous changes stay pending, never overwrite a prior note.
-  conflicts(s, b);
+  conflicts(s, b, candidates);
+  if (incomplete || review.findings.length > rows.length) return s;
   for (const info of b.notes) {
     const n = s.nodes.find(x => x.id === info.id);
     if (!n || n.status !== "pending" || info.conflict || info.support < 2 || !direct(n.text) ||

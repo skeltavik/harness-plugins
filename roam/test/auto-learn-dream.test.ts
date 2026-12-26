@@ -126,3 +126,51 @@ test("a replayed Dreaming message cannot count as a second independent confirmat
   const fresh = consolidate(retry, b, review(statement), 5, () => 1);
   assert.equal(fresh.nodes[0].status, "approved");
 });
+
+test("conflict decisions do not depend on order or the four-draft cap", () => {
+  const a = "Ik heb liever korte antwoorden.", b = "Ik heb liever uitgebreide antwoorden.";
+  function* permutations(xs: string[]): Generator<string[]> {
+    if (!xs.length) yield [];
+    for (const x of new Set(xs)) {
+      const rest = xs.slice();
+      rest.splice(rest.indexOf(x), 1);
+      for (const tail of permutations(rest)) yield [x, ...tail];
+    }
+  }
+  let n = 0;
+  let expected: string[] | undefined;
+  for (const texts of permutations([a,a,"Ik heb liever stille toetsenborden.","Ik heb liever paarse knoppen.",
+    "Ik heb liever donkere achtergronden.",b])) {
+    const { s, b: book } = start();
+    const out = consolidate(s, book, review(...texts), 5);
+    assert.equal(out.nodes.length, 4);
+    assert.equal(out.nodes.find(node => node.text === a)?.status, "pending");
+    assert.deepEqual(processInput(out, "korte antwoorden", 6).facts, []);
+    expected ??= out.nodes.map(row => row.text);
+    assert.deepEqual(out.nodes.map(row => row.text), expected);
+    n++;
+  }
+  assert.equal(n, 360);
+});
+
+test("an omitted opposing statement holds the draft across restart without adding evidence", () => {
+  const { s, b } = start();
+  const a = "I prefer short answers.", z = "I prefer detailed answers.";
+  const batch = review(a, a, z);
+  batch.findings[2].vetoOnly = true;
+  const draft = consolidate(s,b,batch,3);
+  assert.equal(draft.nodes.length, 1);
+  assert.equal(b.conflicts, 1);
+  assert.equal(b.notes[0].support, 2);
+  const next = consolidate(draft, JSON.parse(JSON.stringify(b)), review(a), 4);
+  assert.equal(next.nodes[0].status, "pending");
+  const approved = change(next,{action:"approve", revision:next.revision,id:next.nodes[0].id},5)!;
+  consolidate(approved,b,review(a),6);
+  assert.equal(b.conflicts,0);
+});
+
+test("incomplete translations never authorize a promotion", () => {
+  const { s, b } = start();
+  const a = "I prefer short replies.";
+  assert.equal(consolidate(s,b,review(a,a),3,undefined,true).nodes[0].status,"pending");
+});

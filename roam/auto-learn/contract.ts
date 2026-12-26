@@ -137,12 +137,12 @@ export const DreamRequest = obj({
   turns: arr(DreamTurn), useModel: bool(),
 });
 export type DreamRequest = Static<typeof DreamRequest>;
-export const Finding = obj({ text: str({ max: 240 }), turn: int(), origin: oneOf("local", "model") });
+export const Finding = obj({ text: str({ max: 240 }), turn: int(), vetoOnly: opt(bool()), origin: oneOf("local", "model") });
 export type Finding = Static<typeof Finding>;
 export const Review = obj({ findings: arr(Finding), model: bool(), busy: bool(), usage: opt(obj({ input: int(), output: int(), costMicros: int() })) });
 export type Review = Static<typeof Review>;
 export const Reflection = learn.remote("reflection", {
-  version: 2, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
+  version: 3, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
   methods: { review: method(DreamRequest, union([Review, nul()])) },
 });
 

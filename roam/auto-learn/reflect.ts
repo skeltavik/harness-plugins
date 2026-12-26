@@ -51,7 +51,9 @@ export async function reflect(models: Pick<Models, "getModel" | "completeSimple"
     const selected = select(reply.content.map(p => p.type === "text" ? p.text : "").join(""), rows);
     if (!selected) return { ...local, usage };
     const extra = context.filter(row => !selected.some(s => s.turn === row.turn && s.text === row.text));
-    return { model: true, busy: false, findings: [...selected, ...extra], usage };
+    // Unselected direct statements can contradict a choice but cannot create or support notes.
+    const vetoes = rows.filter(r => r.origin === "local" && !selected.includes(r)).map(r => ({ ...r, vetoOnly: true }));
+    return { model: true, busy: false, findings: [...selected, ...extra, ...vetoes], usage };
   } catch { /* No retry or model substitution. Local extraction is still available. */ }
   return local;
 }

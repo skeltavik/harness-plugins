@@ -235,6 +235,7 @@ export default defineFacet(host => {
           atlas.metered++;
         }
         const { english } = await tx.draft(languages, person);
+        let incomplete = false;
         const checked = result && { ...result, findings: result.findings.filter(f => {
           if (!turns.some(t => t.id === f.turn) || atlas.archived.some(n => equivalent(n.text, f.text))) return false;
           const decision = screen(f.text, defense.policy);
@@ -244,7 +245,8 @@ export default defineFacet(host => {
         }).flatMap(f => {
           if (!english) return [f];
           const text = prepared.get(f.text);
-          return text && validEnglish(text, defense.policy) && !atlas.archived.some(n => equivalent(n.text, text))
+          if (!text || !validEnglish(text, defense.policy)) { incomplete = true; return []; }
+          return !atlas.archived.some(n => equivalent(n.text, text))
             ? [{ ...f, text }] : [];
         }) };
         library.graph = consolidate(library.graph, book, checked, Date.now(), (id, entries) => {
@@ -257,7 +259,7 @@ export default defineFacet(host => {
           }
           if (atlas.confirmations.length > 4096) atlas.confirmations = atlas.confirmations.slice(-4096);
           return fresh;
-        });
+        }, incomplete);
         atlas.last = Date.now();
         catalog.clear(person);
       }, ctx);
