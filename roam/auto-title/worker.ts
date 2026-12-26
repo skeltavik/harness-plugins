@@ -54,6 +54,15 @@ export function offerTitle(
   };
 }
 
+// The run-end hook is observe-only and may finish after a preference change.
+// Capture the first request's eligibility once; a later opt-in must not
+// retroactively authorize a request for the already completed opening turn.
+export function firstPermission() {
+  let decision: Promise<boolean> | undefined;
+  return (check: () => Promise<boolean>) =>
+    decision ??= Promise.resolve().then(check).catch(() => false);
+}
+
 export default defineFacet((host) => {
   const names = nameHistory();
   // Watch separately: the harness must not depend on a workspace hold.
@@ -76,12 +85,33 @@ export default defineFacet((host) => {
     const runtime = self.registry(WorkerRuntime);
     let attempted = false;
     let requested: ModelChoice | undefined;
+    let eligible = false;
+    const permission = firstPermission();
     self.contribute(HarnessPlugins, [defineExtension({
       name: titles.id("opening"),
       hooks: [hook(GenerationTask, {
-        beforeRequest: (_request, api) => {
+        beforeRequest: async (_request, api, ctx) => {
           const now = settings.value;
-          if (!attempted && now?.known && now.main === conversationKey(api.conversationId)) requested = now.model ?? undefined;
+          if (attempted || !now?.known || now.main !== conversationKey(api.conversationId)) return;
+          requested = now.model ?? undefined;
+          eligible = await permission(async () => {
+            // Optional naming must not keep an ordinary answer waiting for a
+            // stuck preference service; unavailable means no opt-in.
+            const timeout = AbortSignal.timeout(1000);
+            const signal = AbortSignal.any([timeout, ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+            const call = withAbortSignal(signal, ctx);
+            const { items } = await api.entries({ order: "ascending" }, 16, undefined, call);
+            // Do not re-enroll a historical opening in a resumed session.
+            if (items.some(entry => AssistantEntry.is(entry))) return false;
+            const input = opening(items, 0);
+            if (!input) return false;
+            const { session, host } = runtime.value;
+            const allowed = await host.root(async root => {
+              const naming = await root.get(Naming, { session });
+              return await naming.eligible({ author: input.author }, root);
+            }, call);
+            return allowed && !signal.aborted;
+          });
           return undefined;
         },
         beforeProviderRequest: ({ model }, api) => {
@@ -98,7 +128,7 @@ export default defineFacet((host) => {
               end.cut || end.reason !== "answer" || end.answer !== end.last) return;
           attempted = true;
           const model = requested;
-          if (!model || now.ended || !sameModel(now.model, model)) return;
+          if (!eligible || !model || now.ended || !sameModel(now.model, model)) return;
           const signal = AbortSignal.any([AbortSignal.timeout(15_000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
           const call = withAbortSignal(signal, ctx);
           try {

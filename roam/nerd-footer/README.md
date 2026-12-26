@@ -7,7 +7,8 @@ Enable only one plugin that replaces the composer footer at a time. Disable Nerd
 - **Thinking** colors reflect the selected level.
 - **Context** shows the percentage used and window size. The bar turns amber above 70% and red above 90%.
 - **Cache** shows the latest request's hit rate with a bolt, green at 70% and above.
-- **Compact layout** hides lower-priority labels at narrow widths.
+- **Compact layout** (on by default) hides lower-priority labels: the goal wording and parentheses, the context window size next to the percentage, and tighter spacing between account limits. Turn it off for the full labels.
+- The model picker shows a built-in provider's mark instead of its parenthesized name when one matches.
 - **Goal status** (on by default) shows the [Goal](../goal/) flag beside the thinking level, with elapsed time or token usage. On narrow screens the flag opens the full details. Hiding it does not pause a goal.
 - **Git** (off by default) shows the branch and a `*` for uncommitted changes. Hover for a file preview or click to open Changes. It checks Roam's Changes API when idle, on return to the tab and after turns.
 - **MCP** (off by default) shows connected/total when all statuses are available. Open the popover for individual statuses. A hollow dot and `mcp.json` mean Roam reports only a name, not a connection status. Repeated file names appear once; a matching managed server takes precedence.

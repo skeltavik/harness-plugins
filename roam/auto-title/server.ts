@@ -17,6 +17,18 @@ export default defineFacet((host, self) => {
   host.serve(Naming, ({ session }, _worker, _admitted, self) => {
     const runtime = self.registry(ServerRuntime);
     return {
+      eligible: async ({ author }, ctx) => {
+        const { host } = runtime.value;
+        const principal = { kind: "person", ...author } as const;
+        try {
+          return await host.root(async person => {
+            const pref = await person.get(MyPreferences, { key: Mode.name });
+            const access = await person.get(SessionAccess, { session, callerKey: callerKey(principal) });
+            return readPreferenceValue(Mode, pref.current.value) === "session" &&
+              canTitle(access.answer.value?.ticks);
+          }, ctx, { principal });
+        } catch { return false; }
+      },
       request: async ({ expected, ...turn }, ctx) => {
         const { host } = runtime.value;
         // Only the worker of this very session supplies the committed input's author.

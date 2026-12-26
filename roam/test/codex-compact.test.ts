@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
-import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
-import { type Api, type EntryId, type EntryRecord, fauxAssistantMessage, type HookApi, type Model,
+import { conversationKey, inputDraft, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { type Api, type ConversationId, type EntryId, type EntryRecord, fauxAssistantMessage, type HookApi, type Model,
   type Models, type Message } from "@earendil-works/pi-roam/v1/worker";
 import { automatic, checked, foreground, prefixEnd, project, summaryItem, threshold, type Route } from "../codex-compact/remote.ts";
 import { join } from "node:path";
 import { catalog } from "./catalog.ts";
-import { testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
+import { builtInPlugin, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { CompactionTask, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
-import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { CompactEntry, legacy } from "../codex-compact/settings.ts";
 import { hooks } from "../codex-compact/worker.ts";
 import { summaryStatus } from "../codex-compact/summary.ts";
@@ -27,7 +27,7 @@ const input = [...prefix, question];
 const body = { store: false, stream: true, model: model.id, input };
 const messages: Message[] = [{role:"user", content:"old", timestamp:1}];
 
-function fixture() {
+function fixture(item = checkpoint) {
   const calls: unknown[] = [];
   const opts = { sent, valid: true, failed: false };
   const models: Pick<Models, "complete"> = {
@@ -39,7 +39,7 @@ function fixture() {
       if (summary) return fauxAssistantMessage("Portable summary");
       for (const data of [
         { type: "response.created", response: { id: "test" } },
-        { type: "response.output_item.done", item: checkpoint },
+        { type: "response.output_item.done", item },
         { type: opts.failed ? "response.failed" : "response.completed", response: { id: "test", status: "completed" } },
       ]) await options!.onProviderStreamEvent!(data, opts.sent);
       return fauxAssistantMessage("");
@@ -91,6 +91,9 @@ function person(text: string, id: number) {
   return { ...draft.entry, id, conversationId: 1, model: [{role:"user", content:draft.content, timestamp:1}] } as unknown as EntryRecord;
 }
 
+const key = (n: number) => conversationKey(n as ConversationId);
+const choice = (provider = model.provider) => ({ provider, model: model.id, thinking: "off" }) as ModelChoice;
+
 function world(open?: OpenHarness) {
   const f = fixture();
   const entries = [person("/goal verify the changes", 1)];
@@ -99,12 +102,104 @@ function world(open?: OpenHarness) {
     agent: async () => ({ model: {provider:model.provider, modelId:model.id} }),
     snapshot: async () => ({ run:{ first:1, taskId:1 } }),
     entries: async () => ({items: [...entries].reverse()}),
+    commit: (write: (tx: object) => Promise<void>) => write({
+      appendEntry: ({ kind }: typeof CompactEntry, conversationId: ConversationId, { data }: Pick<EntryRecord, "data">) =>
+        entries.push({ kind, conversationId, data, id:entries.at(-1)!.id + 1 } as EntryRecord),
+    }),
     models: { ...f.route.models, getModel: () => model },
   } as unknown as HookApi;
-  const target = { provider: model.provider, id: model.id, account: {} };
+  let session: SessionSettings = {
+    known: true, ended: false, main: key(1), location: null, model: choice(), conversations: new Map(),
+  };
+  const accounts = new Map([[model.provider, {}], ["other", {}]]);
+  const spend: number[] = [];
+  function register(id: number, row: { name?: string; model?: ModelChoice; archived?: true }) {
+    if (session.known) session = { ...session, conversations: new Map(session.conversations).set(key(id), row) };
+  }
+  function child(n: number, provider = model.provider) {
+    register(n, { name: "child" + n, model: choice(provider) });
+    const item = { ...checkpoint, encrypted_content: "child-" + n };
+    const f = fixture(item);
+    const entries: EntryRecord[] = [];
+    const childApi = {
+      ...api, taskId: n, conversationId: n,
+      agent: async () => ({ model: { provider, modelId: model.id } }),
+      entries: async () => ({ items: [...entries].reverse() }),
+      models: { ...f.route.models, getModel: () => ({ ...model, provider }) },
+    } as unknown as HookApi;
+    return { ...f, api: childApi, item, entries };
+  }
   const harness = open ?? { durable: { conversation: async () => api, commit: async () => {} } } as unknown as OpenHarness;
-  return { ...f, api, entries, ...hooks(() => true, () => target, () => harness) };
+  const h = hooks(() => session, provider => accounts.get(provider), () => harness,
+    async api => { spend.push(api.conversationId); });
+  const tool = h.control();
+  const manage = (args: Parameters<typeof tool.execute>[0], caller = api) =>
+    tool.execute(args, caller as unknown as Parameters<typeof tool.execute>[1], ctx);
+  return { ...f, api, entries, child, spend, register, manage, ...h };
 }
+
+test("interleaved main and subagents use separate accounts, attempts, checkpoints and error recovery", async () => {
+  const w = world();
+  const a = w.child(2, "other"), b = w.child(3);
+  await assert.rejects(w.manage({ action:"v2" }, a.api), /main conversation/);
+  await w.manage({ action:"v2" });
+  const prepare = (api: HookApi, large = false) => w.generation.beforeRequest!({
+    messages: large ? [{ role:"user", content:"x".repeat(5000), timestamp:1 }] : messages,
+  }, api, ctx);
+  const send = async (api: HookApi) =>
+    (await w.generation.beforeProviderRequest!({ payload: body, model: sent }, api, ctx))?.payload;
+  const wire = (item: typeof checkpoint) => ({ ...body, input: [header, item, question] });
+  await prepare(a.api);
+  assert.equal(await send(a.api), undefined); // main's manual request is still queued
+  await w.manage({ action:"threshold", tokens:1024 });
+  await Promise.all([prepare(w.api), prepare(a.api, true), prepare(b.api, true)]);
+  assert.deepEqual(await Promise.all([send(b.api), send(w.api), send(a.api)]),
+    [wire(b.item), wire(checkpoint), wire(a.item)]);
+  assert.deepEqual(w.spend.sort(), [1, 2, 3]);
+  await w.generation.afterResponse!(fauxAssistantMessage("", { stopReason:"error" }), a.api, ctx);
+  for (const agent of [w, a, b]) await prepare(agent.api);
+  assert.equal(await send(a.api), undefined);
+  assert.deepEqual(await send(w.api), wire(checkpoint));
+  assert.deepEqual(await send(b.api), wire(b.item));
+  assert.deepEqual(w.spend.sort(), [1, 2, 3]);
+  await w.manage({ action:"reset" });
+  await prepare(b.api);
+  assert.equal(await send(b.api), undefined);
+  await prepare(a.api, true);
+  assert.deepEqual(await send(a.api), wire(a.item));
+});
+
+test("subagent automatic handoffs follow local boundaries and main policy; route changes stay native", async () => {
+  const w = world();
+  const a = w.child(2), b = w.child(3, "other"), unsupported = w.child(4, "unsupported");
+  const cut = { reason: "overflow" as const, entries: a.entries, messages, firstKept: 42 as EntryId };
+  const compact = (api: HookApi) => w.compaction.beforeCompact!(cut, api, ctx);
+  assert.equal(await compact(unsupported.api), undefined);
+  w.register(4, { model: choice() }); // unnamed branch
+  assert.equal(await compact({ ...a.api, conversationId: 4 as ConversationId }), undefined);
+  assert.equal(await w.compaction.beforeCompact!({ ...cut, reason:"manual" }, a.api, ctx), undefined);
+  const decision = await compact(a.api);
+  assert.ok(decision?.kind === "summary");
+  assert.deepEqual(w.spend, [2, 2]);
+  a.entries.push({ kind:"pi.compaction", head:42, id:43, conversationId:2 } as EntryRecord);
+  w.entries.push({ kind:"pi.compaction", head:51, id:52, conversationId:1 } as EntryRecord);
+  const payload = { ...body, input: [header, summaryItem(decision.summary), question] };
+  const send = async (api: HookApi) => {
+    await w.generation.beforeRequest!({ messages }, api, ctx);
+    return (await w.generation.beforeProviderRequest!({ payload, model:sent }, api, ctx))?.payload;
+  };
+  assert.deepEqual(await send(a.api), { ...body, input: [header, a.item, question] });
+  assert.equal(await send(b.api), undefined);
+  w.register(2, { name:"child2", archived:true });
+  assert.equal(await compact(a.api), undefined);
+  w.register(2, { name:"child2", model:choice() });
+  assert.equal(await send(a.api), undefined);
+  w.register(3, { name:"child3", model:choice() }); // agent hasn't switched yet
+  assert.equal(await compact(b.api), undefined);
+  await w.manage({ action:"off" });
+  assert.equal(await compact(a.api), undefined);
+  assert.deepEqual(w.spend, [2, 2]);
+});
 
 test("Goal survives threshold compaction, native boundary replay and tool-free continuation", async () => {
   const { generation, compaction, api, entries } = world();
@@ -336,6 +431,32 @@ test("migration keeps previous settings and a paused objective, but never reinte
       }
       await h.restart(ctx);
       await inspect();
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
+});
+
+test("a real Roam subagent on a non-Codex provider still answers and cannot change main settings", async t => {
+  const { repo } = await catalog(t);
+  const plugins = [join(repo, "roam/codex-compact"), builtInPlugin("subagents")];
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, { plugins, settings:"agent thing" }, ctx);
+    try {
+      const code = 'return await tools.pi__subagents__tools__spawn({name:"helper",task:"Check tools",wait:true})';
+      h.respond([
+        fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason:"toolUse" }),
+        fauxAssistantMessage([fauxToolCall("codex_compact", { action:"off" })], { stopReason:"toolUse" }),
+        fauxAssistantMessage("Subagent finished"),
+        fauxAssistantMessage("Main finished"),
+      ]);
+      await h.ask("Ask a helper.", ctx);
+      const result = h.results().at(-1)!;
+      assert.match(result.text, /Subagent finished/);
+      h.respond([fauxAssistantMessage([fauxToolCall("codex_compact", { action:"status" })], { stopReason:"toolUse" }),
+        fauxAssistantMessage("Checked.")]);
+      await h.ask("Inspect.", ctx);
+      assert.equal(JSON.parse(h.results().at(-1)!.text).enabled, true);
       assert.deepEqual(h.errors, []);
     } finally { await h.close(ctx); }
   } finally { await server.close(ctx); }

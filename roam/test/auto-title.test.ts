@@ -8,7 +8,7 @@ import {
 import { Mode } from "../auto-title/contract.ts";
 import { canTitle } from "../auto-title/server.ts";
 import { firstName, generateTitle, parseTitle } from "../auto-title/title.ts";
-import { nameHistory, offerTitle, opening } from "../auto-title/worker.ts";
+import { firstPermission, nameHistory, offerTitle, opening } from "../auto-title/worker.ts";
 
 const target = { provider: "account", model: "selected", thinking: "off" } as ModelChoice;
 const model = fauxProvider({ provider: target.provider, models: [{ id: target.model }] }).getModel();
@@ -110,4 +110,20 @@ test("no fallback, partial answer or result after cancellation or failure", asyn
   assert.equal(await run(async () => { controller.abort(); return fauxAssistantMessage(title); }), null);
   assert.equal(await run(unexpected), null);
   assert.equal(calls, 0);
+});
+
+test("an opening that was opted out cannot be authorized by a later preference change", async () => {
+  const snapshot = firstPermission();
+  let enabled = false, checks = 0;
+  const check = async () => { checks++; return enabled; };
+  assert.equal(await snapshot(check), false);
+  enabled = true;
+  assert.equal(await snapshot(check), false);
+  assert.equal(checks, 1);
+  const optedIn = firstPermission();
+  assert.equal(await optedIn(check), true);
+  assert.equal(await optedIn(check), true);
+  const unavailable = firstPermission();
+  assert.equal(await unavailable(async () => { throw Error("not available"); }), false);
+  assert.equal(await unavailable(check), false);
 });

@@ -1,5 +1,5 @@
 import {
-  int, method, nul, obj, oneOf, Server, Session, SessionId, str, union,
+  bool, int, method, nul, obj, oneOf, Server, Session, SessionId, str, union,
 } from "@earendil-works/pi-roam/v1";
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
@@ -26,7 +26,11 @@ const turn = { conversation: ConversationKey, answer: int({ min: 1 }), model: Mo
 // Only the session's worker can report its committed opening turn. No page RPC.
 export const Naming = titles.remote("naming", {
   version: 1, params, hostAddress: () => Server(), admission: obj({}),
-  methods: { request: method(obj({ ...turn, expected: str({ max: 100 }) })) },
+  methods: {
+    // Snapshot opt-in for the original human before the answer is generated.
+    eligible: method(obj({ author: PresentPerson }), bool()),
+    request: method(obj({ ...turn, expected: str({ max: 100 }) })),
+  },
 });
 
 // The server authorizes one matching live turn. The excerpt stays on the worker.
