@@ -1,58 +1,47 @@
-import { collector, sampleKey, span, type Sink } from "../shared/metrics.ts";
+import { durablePoints, projection, type Checkpoints } from "../shared/projection.ts";
+import { collector, sampleKey, type Sink } from "../shared/metrics.ts";
 import { type Context, contribute, defineFacet, int, invalid, nul, obj, oneOf, opt, str, union, until } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import {
-  admitBySessionAccess, type ConversationId, type Cursor, defineExtension, type EntryId,
+  admitBySessionAccess, type ConversationId, defineExtension, type EntryId,
   GenerationTask, type GenerationHooks, hook, type HookApi, LiveDoc,
 } from "@earendil-works/pi-roam/v1/worker";
-import { answered, defineTool, HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
 import { GoalStatus, Reading } from "./contract.ts";
 import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
-// A projection, not a second store. On worker restart read back to the last start/clear/reset.
-// Keep only compact events while paging; never retain transcript entries, images or tool results.
-export function history(boundary?: Boundary, sink?: Sink) {
-  let cache: { id: ConversationId; last: EntryId; log: Log } | undefined;
-  return async (id: ConversationId, source: Pick<HookApi, "entries">, ctx: Context): Promise<Log> => {
-    const finish = span(sink, "goal.history");
-    let pages = 0;
-    try {
-    const through = await boundary?.(id, ctx);
-    const old = cache?.id === id ? cache : undefined;
-    let last: EntryId | undefined;
-    let cursor: Cursor | undefined;
-    let base: Log = {};
-    const events: NonNullable<ReturnType<typeof event>>[] = [];
-    // A long-running goal may outlive any fixed history window.
-    scan: while (true) {
-      pages++;
-      const page = await source.entries(
-        { order: "descending", ...(old ? { minEntryId: old.last } : {}) }, 32, cursor, ctx,
-      );
-      for (const entry of page.items) {
-        if (entry.conversationId !== id) break scan;
-        last ??= entry.id;
-        if (entry.id === old?.last) { base = old.log; break scan; }
-        const item = event(entry, through);
-        if (!item) continue;
-        events.push(item);
-        if (item.kind === "reset" || (item.kind === "person" &&
-          (item.command?.kind === "start" || item.command?.kind === "clear"))) break scan;
-      }
-      cursor = page.next;
-      if (!cursor) break;
-    }
-    const log = events.reverse().reduce(reduce, base);
-    if (last !== undefined && (!cache || cache.id !== id || last >= cache.last)) cache = { id, last, log };
-    finish("ok", pages);
-    return log;
-    } catch (error) {
-      finish(ctx.abortSignal?.aborted ? "cancelled" : "failed", pages);
-      throw error;
-    }
-  };
+// Persist the start entry id, not a second copy of the objective. Rehydrate
+// from that exact control (including legacy controls) or replay from the log.
+export function goalPoints(open:()=>OpenHarness|undefined) {
+  return durablePoints<Log>(goal.id("projection-v1"),open,
+    log=>({...log,state:log.state && {...log.state,objective:undefined}}),
+    async (raw,id,ctx)=>{
+      const log=raw as Log;
+      if (!log || typeof log!=="object" || Array.isArray(log)) return;
+      const s=log.state;
+      if (!s) return log;
+      if (![s.start,s.armed,s.rounds,s.used,s.elapsedMs,s.lastAt].every(n=>Number.isSafeInteger(n)&&n>=0) ||
+          !["active","complete","blocked","budget","paused"].includes(s.status) ||
+          (s.budget!==null && !Number.isSafeInteger(s.budget))) return;
+      const source=await open()?.durable.conversation(id,ctx);
+      const entry=(await source?.entries({minEntryId:s.start as EntryId,maxEntryId:s.start as EntryId},1,undefined,ctx))?.items[0];
+      if (!entry || entry.conversationId!==id || entry.id!==s.start) return;
+      const start=event(entry,s.start);
+      if (start?.kind!=="person" || start.command?.kind!=="start") return;
+      return {...log,state:{...s,objective:start.command.objective}};
+    });
+}
+export function history(boundary?: Boundary, sink?: Sink, points?:Checkpoints<Log>) {
+  const read=projection<Log,NonNullable<ReturnType<typeof event>>>({
+    initial:()=>({}),decode:event,reduce,points,sink,operation:"goal.history",
+    stop:item=>item.kind==="reset" || (item.kind==="person" &&
+      (item.command?.kind==="start" || item.command?.kind==="clear")),
+    important:item=>item.kind==="reset" || (item.kind==="person" && !!item.command),
+  });
+  return async (id:ConversationId,source:Pick<HookApi,"entries">,ctx:Context) =>
+    read(id,source,await boundary?.(id,ctx)??0,ctx);
 }
 
 export function handlers(read: ReturnType<typeof history>, main: (id: ConversationId) => boolean): Partial<GenerationHooks> {
@@ -88,7 +77,9 @@ export default defineFacet(host => {
   contribute(host, goal.id("logic"), self => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
-    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value), samples.sink);
+    const openStore = () => harness.value;
+    const read = history(legacyBoundary(goal.id("legacy"), openStore), samples.sink,
+      process.env.HARNESS_PROJECTIONS === "off" ? undefined : goalPoints(openStore));
     const main = (id: ConversationId) => {
       const now = settings.value;
       return !!now?.known && !now.ended && now.main === conversationKey(id);
@@ -145,7 +136,9 @@ export default defineFacet(host => {
   host.serve(GoalStatus, ({ conversation }, _principal, _admitted, self) => {
     const harness = self.registry(SessionHarness);
     const settings = self.registry(SessionSettings);
-    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value), samples.sink);
+    const openStore = () => harness.value;
+    const read = history(legacyBoundary(goal.id("legacy"), openStore), samples.sink,
+      process.env.HARNESS_PROJECTIONS === "off" ? undefined : goalPoints(openStore));
     return {
       async inspect(_args, ctx) {
         const open = await until(harness, value => !!value, ctx);

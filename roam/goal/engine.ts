@@ -38,7 +38,7 @@ export function parse(text: string): Command | undefined {
 
 // Timestamps live in the log projection, not the model prompt. Resume starts a
 // new segment so idle time between the last answer and a resume never counts.
-type State = Meter & { armed: number; elapsedMs: number; lastAt: number };
+type State = Meter & { start: number; armed: number; elapsedMs: number; lastAt: number };
 export type Log = { state?: State; command?: { id: number; kind: Command["kind"]; note?: string } };
 type Event = { kind: "person"; id: number; at?: number; command?: Command } |
   { kind: "reset" | "follow" } |
@@ -84,7 +84,7 @@ export function reduce(log: Log, e: Event): Log {
     if (c.kind === "pause" && s && s.status !== "complete") return { command, state: { ...s, status: "paused" } };
     if (c.kind === "start") return { command, state: {
       objective: c.objective, budget: c.budget, used: 0, status: "active",
-      armed: e.id, rounds: 0, elapsedMs: 0, lastAt: e.at ?? 0,
+      start: e.id, armed: e.id, rounds: 0, elapsedMs: 0, lastAt: e.at ?? 0,
     } };
     if (c.kind === "resume") {
       if (!s || s.status === "complete") return { state: s, command: { ...command, note: "No unfinished goal." } };

@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
 import { owner, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage as reply, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-roam/v1/worker";
 import { answerEvent, FOLLOW, meter, parse, reading, reduce, type Log } from "../goal/engine.ts";
-import { history } from "../goal/worker.ts";
+import { goalPoints, history } from "../goal/worker.ts";
 import { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, LiveState } from "@earendil-works/pi-roam/v1/worker";
@@ -115,6 +115,14 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
       assert.match(prompts[2]!, /Goal mode/);
       assert.equal(done?.status, "complete");
       assert.equal(done?.rounds, 1);
+      const harness=await h.harness(ctx);
+      const main=await harness.durable.root(ctx);
+      const saved=await goalPoints(()=>harness).load(main.id,ctx);
+      if (process.env.HARNESS_PROJECTIONS!=="off") {
+        assert.equal(saved?.value.state?.objective,"Build it");
+        assert.equal(saved?.value.state?.status,"complete");
+        assert.equal(saved?.value.state?.rounds,1);
+      }
       const root = await (await h.harness(ctx)).durable.root(ctx);
       const entries = (await root.entries({}, 20, undefined, ctx)).items;
       assert.ok(entries.some(e => e.model?.[0]?.content === FOLLOW));
