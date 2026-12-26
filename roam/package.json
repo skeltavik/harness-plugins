@@ -27,7 +27,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=45000 test/*.test.ts intelligent-ui/test/*.test.ts && npm run test:ui",
+    "test:browser": "node test/browser-gate.mjs",
+    "test": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=45000 $(find test -name '*.test.ts' ! -name '*-browser.test.ts') intelligent-ui/test/*.test.ts && npm run test:ui",
     "test:ui": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit intelligent-ui/test/*.test.tsx"
   }
 }

@@ -1,0 +1,37 @@
+{
+  "async-workloads-browser.test.ts": [
+    "Jobs hides after 10 seconds and restores recent output with the next job"
+  ],
+  "auto-learn-browser.test.ts": [
+    "Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion",
+    "Auto-Learn: agent manages notes across requests after one activation",
+    "English storage on a disposable Mac: migrate, capture, edit, sweep and approve two technologies",
+    "Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics"
+  ],
+  "footer-browser.test.ts": [
+    "Nerd Footer keeps existing choices across its ID change",
+    "Nerd Footer keeps its figures on the model's line and truncates a long picker",
+    "Nerd Footer uses compact labels and a provider mark in the regular composer width"
+  ],
+  "goal-browser.test.ts": [
+    "Goal flag lives in the footer and keeps the objective in a popover"
+  ],
+  "next-prompt-browser.test.ts": [
+    "Next Prompt uses the native placeholder without changing the draft"
+  ],
+  "proton-pass-browser.test.ts": [
+    "Proton Pass prompts: owner input, choose and review above the composer"
+  ],
+  "questions-browser.test.ts": [
+    "Questions survive reload alongside Todos; edit, submit and cancel on desktop and phone"
+  ],
+  "screenshots-browser.test.ts": [
+    "Screenshots are inline on desktop and phone, including Code Mode, reload and zoom"
+  ],
+  "todos-browser.test.ts": [
+    "Todos updates above the composer, collapses and disappears when cleared"
+  ],
+  "web-search-browser.test.ts": [
+    "Web search labels the collapsed chat activity as well as the step"
+  ]
+}

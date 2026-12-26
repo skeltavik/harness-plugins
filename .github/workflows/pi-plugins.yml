@@ -125,6 +125,10 @@ jobs:
         with:
           bun-version: '1.5.0'
       - uses: ./.github/actions/setup-safe-chain
+      - name: Auto-Learn disposable macOS fixtures
+        run: |
+          bun install --cwd pi/auto-learn --frozen-lockfile --ignore-scripts
+          npm run check -- pi/auto-learn
       - name: Install latest stable Pi
         run: |
           metadata="$(mktemp)"

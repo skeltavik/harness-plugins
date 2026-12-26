@@ -1,3 +1,4 @@
+import { fixtureDir } from "../eval/fixture-dir.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { realpathSync, mkdtempSync,rmSync,writeFileSync,mkdirSync,symlinkSync } from "node:fs";
@@ -99,7 +100,7 @@ test("rejects symlinked skills and scopes facts with TTL",()=>{
   }finally{s?.close();rmSync(dir,{recursive:true,force:true});}
 });
 test("delete and undo survive reopening the bare audit repository",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-delete-"));
+  const dir=fixtureDir("al-delete-");
   const open=()=>new Store(join(dir,"state"),join(dir,"skills"));
   let s=open();
   try{
@@ -117,7 +118,7 @@ test("delete and undo survive reopening the bare audit repository",()=>{
 });
 
 test("recovery preserves an external edit made after preflight",()=>{
-  const dir=mkdtempSync(join(tmpdir(),"al-race-"));
+  const dir=fixtureDir("al-race-");
   const s=new Store(join(dir,"state"),join(dir,"skills"));
   try{
     s.apply(makePlan(name,create,s.originals(name)));

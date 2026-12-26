@@ -1,3 +1,4 @@
+import { fixtureDir } from "../eval/fixture-dir.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,7 +91,7 @@ test("the Pi adapter stages, reviews and recalls facts within their project", as
 });
 
 test("the session writer follows the active model without transferring skill grants", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-session-writer-"));
+  const dir = fixtureDir("autolearn-session-writer-");
   const host = fixtureHost(dir);
   const a = host.context("alpha"), b = host.context("beta");
   const store = host.openStore();
@@ -137,7 +138,7 @@ test("the session writer follows the active model without transferring skill gra
 });
 
 test("switching session models during screening or writing discards stale capture", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "autolearn-switch-"));
+  const dir = fixtureDir("autolearn-switch-");
   let switchDuring;
   const alternate = { provider: "fixture", id: "alternate" };
   const host = fixtureHost(dir, {

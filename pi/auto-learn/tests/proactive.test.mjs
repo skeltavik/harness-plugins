@@ -1,13 +1,13 @@
+import { fixtureDir } from "../eval/fixture-dir.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fixtureHost } from "../eval/fixture-host.mjs";
 
 const cargo="Keep the firmware/esp32/Cargo.lock separate.";
 async function setup(t,enable=true){
-  const dir=mkdtempSync(join(tmpdir(),"proactive-"));
+  const dir=fixtureDir("proactive-");
   const host=fixtureHost(dir),p=host.context("project");
   p.start();
   await p.command("on");

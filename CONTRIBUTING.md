@@ -25,3 +25,5 @@ npm run check -- roam
 ```
 
 The host test builds a disposable checkout from the registered plugins and their shared modules, runs a temporary Roam server with a scripted model, and exercises the plugins together. It does not use a running Pi or a model subscription. Keep shared modules free of TUI host imports and include them in the host fixture and Roam workflow path filters. Run the owning package’s checks too: `npm run check -- pi/codex-compact`, `npm run check -- pi/dynamic-context`, `npm run check -- pi/codex-web-search` or `npm run check -- pi/next-prompt` as appropriate.
+
+Use `npm --prefix roam run test:browser` separately from the non-browser suite. The gate checks Chrome, compares files and actual test names with `roam/test/browser-cases.json`, and fails on unexpected skips. Only the on-device Dutch–English translation case requires a prepared Mac with both languages installed and PI_ROAM_LOCAL_TRANSLATION=1. Use only disposable test profiles. Run the corresponding host test with the same opt-in.
