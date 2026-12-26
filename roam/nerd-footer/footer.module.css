@@ -169,6 +169,52 @@
   display: none;
 }
 
+/* Keep the footer on one line. The pickers give way before the goal or the
+   figures: Elanor's model trigger cuts its provider, then its name, short. */
+[data-composer-footer]:has(.pickers):has(.figures) {
+  flex-wrap: nowrap;
+}
+[data-composer-footer]:has(.pickers) > :has(> .pickers) {
+  position: relative;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+[data-composer-footer] [data-goal-status],
+[data-composer-footer] > :has(> .figures) {
+  flex: none;
+}
+/* A built-in provider's mark stands in for the "(Provider)" text after the
+   model's name. */
+.providerIcon {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--semantic-dimension-space-control-padding-inline-small);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  color: var(--semantic-color-text-secondary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+}
+/* The mark sits in the model trigger's extended start padding, so its hover,
+   focus and popup frame enclose icon and name together. */
+[data-composer-footer] .providerIcon
+  + :is([data-providers-model-trigger], [data-providers-picker="read"]) {
+  padding-inline-start: calc(
+    var(--semantic-dimension-space-control-padding-inline-small) + 1.15em +
+      var(--semantic-dimension-space-gap-x-small)
+  );
+}
+.pickers[data-provider-icon]
+  :is([data-providers-model-trigger], [data-providers-picker="read"]):not(
+    :has([data-providers-gone])
+  )
+  [data-providers-name]
+  + span {
+  display: none;
+}
+
 /* Keep both native pickers in their original flex line. */
 .pickers {
   display: contents;
@@ -430,13 +476,6 @@
 @container (inline-size <= 33rem) {
   .branch {
     max-width: 9ch;
-  }
-  [data-composer-footer]:has(.figures:not([data-compact])) {
-    row-gap: 0;
-  }
-  [data-composer-footer] > :has(> .figures:not([data-compact])) {
-    flex-basis: 100%;
-    align-items: baseline;
   }
   .figures:not([data-compact]) .quota {
     gap: var(--semantic-dimension-space-control-gap-medium);

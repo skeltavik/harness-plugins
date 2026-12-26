@@ -1,3 +1,7 @@
+## [0.4.0]
+
+- Enable automatic Remote V2 checkpoints and handoffs for Roam subagents. Isolate concurrent requests, failures and caches per conversation while sharing the main agent's settings.
+
 ## [0.3.0]
 
 - Report the committed Roam Summary ID and trigger. Verify Remote V2 handoffs by ID across worker restarts, including background writes.

@@ -31,7 +31,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Auto Title](roam/auto-title/) | A short session name after the first reply | Your settings → Preferences → Sessions (off by default) |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
-| [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs on the built-in Codex OAuth route | Agent tool: `codex_compact` (main conversation) |
+| [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs for main and subagents on built-in Codex OAuth | Agent tool: `codex_compact` (managed from main) |
 | [Todos](roam/todos/) | Live, collapsible checklist above the message field | Agent tool: `todo` |
 | [Inline Screenshots](roam/inline-screenshots/) | Show a screenshot in the chat and open it full screen | Agent tool: `show_screenshot` |
 | [Ask User Question](roam/ask-user-question/) | Interactive questions above the message field; the agent waits for your response | Agent tool: `ask_user_question` |

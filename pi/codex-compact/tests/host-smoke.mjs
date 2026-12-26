@@ -90,7 +90,9 @@ if (process.argv[2] !== '--isolated') {
         assert.deepEqual(cancelled.details, {code:'cancelled'});
         const headless = await pass[0].execute('fixture', {action:'ssh'}, undefined, undefined, {mode:'rpc', hasUI:true});
         assert.deepEqual(headless.details, {code:'tui'});
-        const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, {mode:'tui', hasUI:true});
+        // The status workflow requires an actual dialog interface, not just hasUI.
+        // Reuse the inert TUI fixture; no real user, credentials or bridge connection.
+        const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, tui);
         assert.deepEqual(status.details, {code:'config'}); // bridge found via the installed package, no credentials
       }
       await f.session.prompt('Offline fixture');

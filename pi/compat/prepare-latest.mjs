@@ -17,7 +17,14 @@ for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-tui"]) {
 	versions.set(name, version);
 }
 
-for (const directory of verifyPluginDirs()) {
+const directories = verifyPluginDirs();
+// The macOS catalog installs only the latest host SDK for Codex Compact.
+// Leave other manifests untouched when their locked dependency tests follow.
+const only = process.argv[3];
+if (process.argv.length > 4 || (only !== undefined && !directories.includes(only))) {
+	throw new Error("Expected an exact Pi plugin directory");
+}
+for (const directory of only === undefined ? directories : [only]) {
 	const path = resolve(directory, "package.json");
 	const pkg = JSON.parse(readFileSync(path, "utf8"));
 	pkg.devDependencies ??= {};
