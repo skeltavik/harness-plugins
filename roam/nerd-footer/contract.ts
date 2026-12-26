@@ -56,3 +56,15 @@ export const WorkerLimits = nerdFooter.remote("worker-limits", {
     ),
   },
 });
+
+const Report = obj({
+  version:int(),state:oneOf("disabled","unavailable","partial","empty","ready"),
+  tools:arr(obj({name:str(),bytes:int()})), sections:int(), dropped:int(),
+  groups:arr(obj({operation:str(),samples:int(),count:int(),median:int(),p95:int(),timeouts:int(),
+    cancelled:int(),failed:int(),fallback:int(),tokens:int(),missing:int(),micros:int(),unpriced:int()})),
+});
+export type Report = Static<typeof Report>;
+export const Diagnostics = nerdFooter.remote("diagnostics",{
+  version:1,params,hostAddress:({session})=>Session({session}),admission:obj({}),
+  methods:{inspect:method(obj({}),Report)},ticks:{read:{gives:["inspect"]}},
+});

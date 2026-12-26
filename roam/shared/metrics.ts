@@ -15,10 +15,11 @@ export function sourceOf(ext: object): Source | undefined {
 
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
 export function collector(capacity = 256) {
+  const disabled=process.env.HARNESS_METRICS==="off";
   const rows: Row[] = [];
   let dropped = 0;
   const sink: Sink = ({operation,outcome,ms,count:n,tokens,micros}) => {
-    if (!operations.includes(operation) || !outcomes.includes(outcome)) return;
+    if (disabled || capacity<=0 || !operations.includes(operation) || !outcomes.includes(outcome)) return;
     if (rows.length >= capacity) { rows.shift(); dropped++; }
     // Never spread a caller-supplied object: no ids, notes, arbitrary strings or errors.
     rows.push({operation,outcome,ms:count(Math.round(ms)),count:count(n),

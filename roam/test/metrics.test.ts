@@ -20,3 +20,24 @@ test("worker samples are bounded, detached and do not forward extra fields", () 
   const broken: Sink=()=>{throw Error("unavailable")};
   span(broken,"model.title")("cancelled");
 });
+
+import {diagnostics} from "../nerd-footer/diagnostics.ts";
+import {sampleKey} from "../shared/metrics.ts";
+test("diagnostics are local, bounded and aggregated without personal data",()=>{
+  const agent={tools:[{name:"PRIVATE",description:"sensitive",parameters:{}}],sections:["private/path"]};
+  const m=collector(3);
+  const ext={value:{[sampleKey]:m.read}};
+  assert.equal(diagnostics([ext],agent,true).state,"disabled");
+  assert.equal(diagnostics([],agent).state,"unavailable");
+  assert.equal(diagnostics([ext],agent).state,"empty");
+  for(const ms of [3,20,7,10])m.sink({operation:"model.title",ms,count:1,outcome:"timeout"});
+  const personal=collector();
+  personal.sink({operation:"memory.recall",ms:4,count:22,outcome:"ok"});
+  const report=diagnostics([ext,ext,{value:{[sampleKey]:personal.read}}],agent);
+  assert.equal(report.state,"partial");
+  assert.equal(report.dropped,1);
+  assert.equal(report.groups[0].median,10);
+  assert.equal(report.groups[0].p95,20);
+  assert.equal(report.groups[0].timeouts,3);
+  assert.doesNotMatch(JSON.stringify(report),/memory|private|sensitive/i);
+});

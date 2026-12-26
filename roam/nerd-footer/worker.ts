@@ -7,10 +7,12 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
-  type InterfaceHeld,
+  HarnessPlugins, SessionHarness, type InterfaceHeld,
   thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { WorkerLimits, type Snapshot } from "./contract.ts";
+import {admitBySessionAccess} from "@earendil-works/pi-roam/v1/worker";
+import {diagnostics} from "./diagnostics.ts";
+import { Diagnostics, WorkerLimits, type Snapshot } from "./contract.ts";
 import { allowedRequest, usageURL } from "./endpoints.ts";
 import { readOffer, redeem } from "./reset.ts";
 import { parseUsage } from "./usage.ts";
@@ -18,6 +20,21 @@ import { parseUsage } from "./usage.ts";
 // Only built-in first-party accounts. Use Roam's request-scoped authorization, not TUI files.
 // Never send a configured gateway's key, follow redirects or pass provider payloads/errors to the page.
 export default defineFacet((host, self) => {
+  host.serve(Diagnostics,(_params,_principal,_admitted,scope)=>{
+    const harness=scope.registry(SessionHarness), plugins=scope.registry(HarnessPlugins);
+    return { async inspect(_args,ctx){
+      if(process.env.HARNESS_METRICS==="off")return diagnostics([],undefined,true);
+      try {
+        const open=harness.value;
+        if(!open || open.closing)return diagnostics([]);
+        const main=await open.durable.root(ctx);
+        return diagnostics(plugins.value.values(),await main.agent(ctx));
+      } catch(error) {
+        if(ctx.abortSignal?.aborted)throw error;
+        return diagnostics([]);
+      }
+    }};
+  },{admit:admitBySessionAccess(Diagnostics),untraced:true});
   let accounts: readonly InterfaceHeld<typeof ModelProvider>[] = [];
   thingHarness(self, ModelProvider, (things) => {
     accounts = things.filter((t) => t.granted.has("use"));

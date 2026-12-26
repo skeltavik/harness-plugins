@@ -105,6 +105,7 @@ function requireTool(agent: Agent, name: string) {
 }
 
 
+import {collector,sampleKey,type Sink} from "../shared/metrics.ts";
 export class Workloads {
   readonly #root: string;
   readonly #open: () => OpenHarness | undefined;
@@ -115,11 +116,13 @@ export class Workloads {
   readonly #private = new Map<string, PrivateWork>();
   readonly #notifying = new Set<string>();
   #closed = false;
+  private readonly metric?:Sink;
 
-  constructor(root: string, open: () => OpenHarness | undefined, publish: (jobs: JobView[], busy: number) => void) {
+  constructor(root: string, open: () => OpenHarness | undefined, publish: (jobs: JobView[], busy: number) => void, metric?:Sink) {
     this.#root = root;
     this.#open = open;
     this.#publish = publish;
+    this.metric=metric;
     mkdirSync(root, { recursive: true, mode: 0o700 });
     // History is newest first. Restore in the opposite order, reserving all
     // existing runners before scheduling anything from the queue.
@@ -304,6 +307,10 @@ export class Workloads {
   }
 
   #record(job: Job) {
+    if(job.kind!=="plugin" && job.started && job.finished){
+      try { this.metric?.({operation:"jobs.run",outcome:job.status==="done"?"ok":job.status==="cancelled"?"cancelled":"failed",
+        ms:job.finished-job.started,count:1}); } catch { /* optional */ }
+    }
     const callback = this.#private.get(job.id);
     this.#private.delete(job.id);
     callback?.finish(job.status === "done");
@@ -358,6 +365,8 @@ export class Workloads {
       this.#queue.splice(i, 1);
       job.status = "running";
       job.started = Date.now();
+      if(job.kind!=="plugin")try { this.metric?.({operation:"jobs.wait",outcome:"ok",ms:job.started-job.created,
+        count:this.#queue.filter(j=>j.kind!=="plugin").length}); } catch { /* optional */ }
       writeJob(this.#root, job);
       const run = { job, cancel: () => {} };
       this.#running.set(job.id, run);
@@ -658,10 +667,11 @@ export default defineFacet((host) => {
     self.contribute(WorkerBusy, busy);
     const jobs = self.writable<JobView[]>([]);
     self.contribute(JobFeed, jobs);
+    const samples=collector();
     const own = new Workloads(join(runtime.value.dir, "async-workloads"), () => harness.value, (views, count) => {
       jobs.set(views);
       busy.set(count);
-    });
+    },samples.sink);
     self.contribute(PluginJobs, { run: own.plugin });
     self.on(harness, () => own.resume());
     const tool = defineTool({
@@ -771,7 +781,7 @@ export default defineFacet((host) => {
     });
     self.contribute(HarnessPlugins, [
       defineExtension({
-        name: asyncWorkloads.id("tools"),
+        ...{[sampleKey]:samples.read},name: asyncWorkloads.id("tools"),
         tools: [tool],
         tasks: [ToolJobTask, AgentAnchorTask],
       }),

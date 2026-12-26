@@ -26,3 +26,6 @@ A visible composer checks about once a minute, also on tab return and around res
 Tested with the Pi Roam 1.10 and 1.11 SDKs. Check the nested `ComposerFooterView` props and `data-figure`/`data-figure-value` markup after host upgrades. Uses Roam's language with English fallback. The icons are bundled; no local font installation is required. See [glyph notices and licenses](NOTICE.md).
 
 From the repository root with Roam dependencies installed, run the isolated tests with `node --test roam/test/nerd-footer.test.ts`. They do not contact providers.
+
+### Session diagnostics
+The speed icon opens a read-only local snapshot for session members. Tool sizes are UTF-8 bytes for main-agent name/description/parameters, not provider tokens. Arbitrary names are grouped. Prompt sections are counted, not rendered a second time. Timings are independent, possibly overlapping samples (nearest-rank p50/p95), capped at 256 per contributor and reset at worker restart. Counts in history samples are pages; queue samples count remaining non-plugin jobs. Unknown prices and missing usage are not savings or a total budget. Personal recall, plugin jobs, payloads and tool outputs are excluded. Export downloads the same aggregates as versioned JSON. Set HARNESS_METRICS=off before worker launch to disable collection and reporting.

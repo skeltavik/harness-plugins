@@ -38,7 +38,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  AccountLimits,
+  Diagnostics, type Report, AccountLimits,
   type Meter,
   type Redemption,
   type Snapshot,
@@ -157,6 +157,7 @@ function Footer(props: ComposerFooterViewProps) {
             </span>
           )}
           {pickers}
+          {picker?.session && <Inspect key={picker.session} session={picker.session} />}
         </div>
       }
       location={
@@ -574,4 +575,63 @@ function Settings() {
       {action.error && <ErrorLine text={action.error} />}
     </>
   );
+}
+
+function Inspect({session}:{session:SessionId}) {
+  const popup=usePopup();
+  const {locale}=useMessages(messages);
+  const title=locale==="nl"?"Sessiediagnose":"Session diagnostics";
+  return <Popover.Root popup={popup}>
+    <Popover.Trigger data-diagnostics="" className={css.extra} aria-label={title} title={title}>
+      <Glyph name="speed"/>
+    </Popover.Trigger>
+    <Popover.Portal><Popover.Positioner side="top" align="end" sideOffset={4}>
+      <Popover.Popup>
+        <section className={css.diagnostics}>
+          <Popover.Title>{title}</Popover.Title>
+          {popup.open && <DiagnosticSnapshot session={session} nl={locale==="nl"}/>}
+        </section>
+      </Popover.Popup>
+    </Popover.Positioner></Popover.Portal>
+  </Popover.Root>;
+}
+
+function DiagnosticSnapshot({session,nl}:{session:SessionId;nl:boolean}){
+  const hold=useHeld(Diagnostics,{session},[]);
+  const reader=hold.kind==="ready"?hold.held.can.read:undefined;
+  const {overlap}=useAction(reader);
+  const [report,set]=useState<Report|null>();
+  useEffect(()=>{
+    if(!reader)return;
+    let live=true;
+    void overlap(ctx=>reader.inspect({},ctx)).then(result=>{
+      if(live)set(result.kind==="done"?result.value:null);
+    });
+    return ()=>{live=false};
+  },[reader,overlap]);
+  const unavailable=nl?"Niet beschikbaar":"Unavailable";
+  if(!report)return <p role="status">{report===null||hold.kind==="ready"&&!reader?unavailable:"…"}</p>;
+  const labels=nl?{disabled:"Uitgeschakeld",empty:"Nog geen metingen",unavailable,partial:"Gedeeltelijk",ready:"Beschikbaar"}:
+    {disabled:"Disabled",empty:"No samples yet",unavailable,partial:"Partial",ready:"Available"};
+  const bytes=report.tools.reduce((sum,t)=>sum+t.bytes,0);
+  return <div data-diagnostics-state={report.state}>
+    <p role="status">{labels[report.state]}{report.dropped>0 && " · "+report.dropped+" "+(nl?"vervallen":"dropped")}</p>
+    {report.tools.length>0 && <details>
+      <summary>{report.tools.length} {nl?"toolgroepen":"tool groups"} · {bytes.toLocaleString()} B</summary>
+      {report.tools.map(t=><div key={t.name}>{t.name} · {t.bytes} B</div>)}
+      <small>{report.sections} {nl?"promptsecties, inhoud niet gemeten":"prompt sections, content not measured"}</small>
+    </details>}
+    {report.groups.length>0 && <details>
+      <summary>{nl?"Metingen":"Samples"} · {report.groups.reduce((n,g)=>n+g.samples,0)}</summary>
+      {report.groups.map(g=><div key={g.operation}>
+        <strong>{g.operation}</strong> × {g.samples} · p50 {g.median} ms · p95 {g.p95} ms
+        <div>{nl?"Time-outs / afgebroken / fout / terugval":"Timeout / cancelled / failed / fallback"}: {g.timeouts} / {g.cancelled} / {g.failed} / {g.fallback}</div>
+        {(g.operation.startsWith("model.")||g.operation==="compact.maintenance") &&
+          <div>{g.tokens} tokens · {g.micros/1e6} USD · {nl?"zonder meting / prijs":"missing usage / price"}: {g.missing} / {g.unpriced}</div>}
+      </div>)}
+    </details>}
+    <small>{nl?"Hoofdagent · lokale momentopname, geen totaalbudget":"Main agent · local snapshot, not a total budget"}</small>
+    <div><a download="diagnostics-v1.json" href={"data:application/json;charset=utf-8,"+encodeURIComponent(JSON.stringify(report))}>
+      {nl?"Exporteer samenvatting":"Export summary"} (JSON)</a></div>
+  </div>;
 }
