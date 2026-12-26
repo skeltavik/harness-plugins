@@ -448,3 +448,75 @@ test("Thoughts are opt-in, scoped to this session, grounded in approved notes an
     await server.close(ctx);
   }
 });
+
+test("atlas survives restart, scopes banks to the person, and invalidates every derived view on forget", async t => {
+  const { repo, plugins } = await catalog(t);
+  let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  let worker: TestHarness | undefined;
+  try {
+    const principal = await owner(server, ctx);
+    const second = await person(server, { name: "Other" }, ctx);
+    let id = "", document = "";
+    const h = worker = await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx);
+    const invoke = async (command: Record<string, string>) => {
+      let last = "";
+      h.respond([fauxAssistantMessage([fauxToolCall("auto_learn", command)], { stopReason: "toolUse" }), context => {
+        last = JSON.stringify(context.messages.slice(-1));
+        return fauxAssistantMessage("Checked");
+      }]);
+      assert.equal((await h.ask("Review the collection.", ctx)).status, "done");
+      return last;
+    };
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const rev = () => me.snapshot.value.revision;
+      assert.ok(await me.change({ action: "enable", revision: rev() }, c));
+      assert.ok(await me.change({ action: "add", text: "Orion uses JuniperFmt.", revision: rev() }, c));
+      id = me.snapshot.value.nodes[0].id;
+      assert.ok(await me.change({ action: "approve", id, revision: rev() }, c));
+      assert.ok((await me.explore({ action: "alias", id, title: "Orion", text: "Nebula", revision: rev() }, c)).ok);
+      assert.ok((await me.explore({ action: "page_save", title: "My choices", query: "Orion", revision: rev() }, c)).ok);
+      const put = await me.explore({ action: "document_add", title: "Manual", bank: "Guides",
+        passage: "Orion also supports Octopus.", revision: rev() }, c);
+      assert.ok(put.ok);
+      document = put.id!;
+      assert.equal((await me.explore({ action: "retire", id, revision: 1 }, c)).ok, false);
+      assert.match(await invoke({ action: "recall", query: "Nebula" }), /JuniperFmt/);
+      assert.doesNotMatch(await invoke({ action: "reflect", query: "Orion" }), /Octopus/);
+      assert.match(await invoke({ action: "reflect", query: "Orion", bank: "Guides" }), /Octopus/);
+      assert.match(await invoke({ action: "pages" }), /JuniperFmt/);
+      assert.ok((await me.explore({ action: "retire", id, revision: rev() }, c)).ok);
+      assert.doesNotMatch(await invoke({ action: "pages" }), /JuniperFmt/);
+      assert.ok(await me.change({ action: "pause", revision: rev() }, c));
+      assert.doesNotMatch(await invoke({ action: "timeline" }), /JuniperFmt/);
+      assert.doesNotMatch(await invoke({ action: "knowledge", query: "Orion" }), /Octopus/);
+      assert.equal((await me.explore({ action: "timeline" }, c)).records?.[0].id, id);
+    }, ctx, { principal });
+    assert.deepEqual(worker.errors, []);
+    await worker.close(ctx);
+    worker = undefined;
+    assert.deepEqual(server.errors, []);
+    server = await server.restart(ctx);
+    await server.host.root(async c => {
+      const other = withTicks(await c.get(Brain, {}), "review")!;
+      assert.equal((await other.explore({ action: "knowledge", id: document }, c)).total, 0);
+      assert.equal((await other.explore({ action: "timeline" }, c)).total, 0);
+      assert.equal((await other.explore({ action: "document_remove", id: document, revision: 0 }, c)).ok, false);
+    }, ctx, { principal: second });
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const rev = () => me.snapshot.value.revision;
+      assert.match((await me.explore({ action: "knowledge", id: document }, c)).records![0].body, /Octopus/);
+      assert.ok((await me.explore({ action: "document_remove", id: document, revision: rev() }, c)).ok);
+      assert.ok((await me.explore({ action: "restore", id, revision: rev() }, c)).ok);
+      assert.match(JSON.stringify(await me.explore({ action: "pages" }, c)), /JuniperFmt/);
+      assert.ok(await me.change({ action: "forget", id, revision: rev() }, c));
+      for (const action of ["models", "timeline", "entities", "pages", "relations", "observations", "documents"] as const)
+        assert.doesNotMatch(JSON.stringify(await me.explore({ action }, c)), /JuniperFmt|Octopus|Nebula/);
+    }, ctx, { principal });
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await worker?.close(ctx);
+    await server.close(ctx);
+  }
+});

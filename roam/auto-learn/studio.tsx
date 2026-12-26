@@ -11,6 +11,7 @@ import type { Activity, Brain, Change, DreamAction, DreamStatus, Memory, Snapsho
 import { MAX_NODES, MAX_TEXT, sharedTerms, snapshotAt } from "./engine.ts";
 import { messages } from "./messages.ts";
 import { DefensePanel } from "./defense-panel.tsx";
+import { AtlasPanel, Navigation, type Tab } from "./atlas-panel.tsx";
 import { Scene } from "./scene.tsx";
 
 type Filter = "all" | Memory["status"];
@@ -19,6 +20,8 @@ const filters = ["all", "pending", "approved"] as const;
 
 export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]> }) {
   const { t, locale } = useMessages(messages);
+  const [tab, pickTab] = useState<Tab>("brain");
+  const [offset, page] = useState(0);
   const live = held.data.snapshot;
   const dream = held.data.dreaming;
   const thoughts = held.data.thoughts;
@@ -52,16 +55,19 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
   const history = index < live.events.length;
   const data = useMemo(() => history ? snapshotAt(live, index) : live, [live, history, index]);
   const { nodes, enabled } = data;
-  const { visible, edges } = useMemo(() => {
+  const { visible, edges, start, size } = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const visible = data.nodes.filter(n => (filter === "all" || n.status === filter) && n.text.toLowerCase().includes(needle));
+    const matches = data.nodes.filter(n => (filter === "all" || n.status === filter) && n.text.toLowerCase().includes(needle));
+    const pos = selected ? matches.findIndex(n => n.id === selected) : -1;
+    const start = pos >= 0 ? 120 * Math.floor(pos / 120) : offset < matches.length ? offset : 0;
+    const visible = matches.slice(start, start + 120);
     const ids = new Set(visible.map(n => n.id));
-    return { visible, edges: data.edges.filter(e => ids.has(e.a) && ids.has(e.b)) };
-  }, [data, query, filter]);
+    return { visible, size: matches.length, start, edges: data.edges.filter(e => ids.has(e.a) && ids.has(e.b)) };
+  }, [data, query, filter, offset, selected]);
   const note = visible.find(n => n.id === selected);
   const pending = visible.filter(n => n.status === "pending").length;
   const active = data.events.at(-1)?.ids ?? [];
-  const reset = () => { setFilter("all"); search(""); };
+  const reset = () => { setFilter("all"); search(""); page(0); };
   const go = (next: number) => {
     reset();
     jump({ revision: live.revision, index: next });
@@ -99,10 +105,13 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
             <Button hierarchy={enabled ? "secondary" : "primary"} disabled={locked} data-learn={enabled ? "pause" : "enable"}
               onClick={() => write({ action: enabled ? "pause" : "enable" })}>{t(enabled ? "pause" : "enable")}</Button>
             <Button hierarchy={enabled ? "primary" : "secondary"} disabled={locked || nodes.length >= MAX_NODES}
-              data-learn="add" iconStart={<AddIcon />} onClick={() => { select(null); add(true); setRefused(false); }}>{t("add")}</Button>
+              data-learn="add" iconStart={<AddIcon />} onClick={() => { pickTab("brain"); select(null); add(true); setRefused(false); }}>{t("add")}</Button>
           </Stack>
         )}
       </Stack>
+      {!history && <Navigation tab={tab} pick={key => { pickTab(key); setRefused(false); }} disabled={locked} />}
+      {tab !== "brain" && !history ?
+        <AtlasPanel key={tab} tab={tab} held={held} open={id => { reset(); select(id); pickTab("brain"); }} /> : <>
       {history ? <Text className={css.meta}>{t("replay")}</Text> : enabled ? (
         <Notice.Root live={false}>
           <Notice.Icon /><Notice.Trigger>{t("how")}</Notice.Trigger>
@@ -201,12 +210,17 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
         <>
           <Stack direction="row" align="center" gap="small" wrap="wrap">
             <Search aria-label={t("search")} placeholder={t("search")} data-learn="search" value={query} rootClassName={css.search}
-              onValueChange={value => { search(value); select(null); }} />
+              onValueChange={value => { page(0); search(value); select(null); }} />
             <SegmentedControl.Root<Filter> density="compact" aria-label={t("filter")} value={[filter]}
-              onValueChange={([next]) => { if (next) { setFilter(next); select(null); } }}>
+              onValueChange={([next]) => { if (next) { page(0); setFilter(next); select(null); } }}>
               {filters.map(value => <SegmentedControl.Item value={value} key={value}>{t(value)}</SegmentedControl.Item>)}
             </SegmentedControl.Root>
           </Stack>
+          {size > 120 && <Stack direction="row" gap="small" align="center" wrap="wrap">
+            <Button hierarchy="secondary" disabled={!start} onClick={() => { select(null); page(start - 120); }}>{t("previous")}</Button>
+            <Text className={css.meta}>{start + 1}–{start + visible.length} / {size}</Text>
+            <Button hierarchy="secondary" disabled={start + 120 >= size} onClick={() => { select(null); page(start + 120); }}>{t("more")}</Button>
+          </Stack>}
           {visible.length === 0 ? (
             <Stack gap="small" align="start">
               <Text>{t("noResults")}</Text><Button hierarchy="secondary" onClick={reset}>{t("clear")}</Button>
@@ -229,7 +243,7 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
                   error={adding ? undefined : error} pick={id => { if (id !== note.id) reset(); pick(id); }} />
               ) : (
                 <Stack align="stretch" gap="small" className={css.side}>
-                  <Heading level={2} size={5}>{t("notes")} · {visible.length} / {MAX_NODES}</Heading>
+                  <Heading level={2} size={5}>{t("notes")} · {size} / {MAX_NODES}</Heading>
                   <Stack align="stretch" className={css.list} gap="xxSmall">
                     {visible.toSorted((a, b) => b.updated - a.updated).map(n => (
                       <Button key={n.id} data-memory={n.id} hierarchy="tertiary" className={css.row}
@@ -245,6 +259,7 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
           )}
         </>
       )}
+      </>}
     </Stack>
   );
 }
@@ -284,7 +299,7 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
   return (
     <Stack align="stretch" gap="medium" className={css.side} data-learn="inspector">
       <Stack direction="row" gap="auto" align="center">
-        <Heading level={2} size={5}>{t("detail")}</Heading>
+        <Heading level={2} size={5}>{t("detail")} · {note.id}</Heading>
         <IconButton aria-label={t("notes")} onClick={() => pick(id)}><CloseIcon /></IconButton>
       </Stack>
       <Chip.Root variant="soft" semantic={note.status === "pending" ? "warning" : "positive"} className={css.badge}>

@@ -115,3 +115,14 @@ test("inconsistent preferences and model-only patterns stay pending, capped and 
   assert.deepEqual(newGraph.nodes, result.nodes);
   assert.equal(newGraph.events.some(x => x.kind === "forgotten"), false);
 });
+
+test("a replayed Dreaming message cannot count as a second independent confirmation", () => {
+  const { s, b } = start();
+  const statement = "I prefer short replies.";
+  const once = consolidate(s, b, review(statement), 3, () => 1);
+  const retry = consolidate(once, b, review(statement), 4, () => 0);
+  assert.equal(b.notes[0].support, 1);
+  assert.equal(retry.nodes[0].status, "pending");
+  const fresh = consolidate(retry, b, review(statement), 5, () => 1);
+  assert.equal(fresh.nodes[0].status, "approved");
+});

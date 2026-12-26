@@ -1,8 +1,8 @@
-import type { Command, Result, Snapshot } from "./contract.ts";
+import { features, type Command, type Feature, type Result, type Snapshot } from "./contract.ts";
 import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
 
 const browse = ["status", "query", "event", "offset", "limit"];
-const options: Record<Command["action"], string[]> = {
+const options: Record<Exclude<Command["action"], Feature>, string[]> = {
   status: [], thoughts: [], thoughts_on: [], thoughts_off: [], verdict: ["id", "verdict"], defense: [], defense_set: ["policy"], enable: [], pause: [], dream_on: [], dream_off: [], dream_now: [], history: ["offset", "limit"],
   list: browse, search: browse, graph: browse, inspect: ["id", "event"],
   add: ["text"], edit: ["text", "id"], approve: ["id"], forget: ["id"],
@@ -19,8 +19,9 @@ const fold = (text: string) => text.normalize("NFKC").toLowerCase();
 export function command(s: Snapshot, c: Command, now: number): { snapshot: Snapshot; result: Result } {
   const fail = (message: string) => ({ snapshot: s, result: { ok: false, message } });
   const { action, event, offset = 0, limit = 10 } = c;
+  if (features.some(f => f === action)) return fail("Requires the personal atlas.");
   if (!Object.hasOwn(options, action) || Object.entries(c).some(([field, value]) => value !== undefined &&
-      field !== "action" && field !== "revision" && !options[action].includes(field))) {
+      field !== "action" && field !== "revision" && !options[action as keyof typeof options].includes(field))) {
     return fail("Unsupported action or option.");
   }
   if (s.revision < 0 || (c.revision !== undefined && c.revision !== s.revision)) return fail("Stale revision. Read again.");

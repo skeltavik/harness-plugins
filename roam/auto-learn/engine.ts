@@ -1,34 +1,17 @@
+import { terms, unmarked } from "./words.ts";
+import { Index } from "./retrieval.ts";
+export { unmarked } from "./words.ts";
 import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
 import type { Activity, Change, Edge, Memory, Snapshot } from "./contract.ts";
 
 export const MAX_TEXT = 240;
-export const MAX_NODES = 200;
+export const MAX_NODES = 2048;
 const MAX_EVENTS = 200;
 const MAX_NEIGHBORS = 4;
 const MAX_RECALL = 3;
 
 export function initial(): Snapshot {
   return { enabled: false, revision: 0, nodes: [], edges: [], events: [] };
-}
-
-// Avoid linking every pair of notes that starts with “In this project we use …”.
-const common = new Set(`
-  about again all also always and any are ask been before but can could did does doing don't each for from get give
-  had has have help here how into just like make more must need never not now only our out please prefer prefers equals
-  preference preferences project projects remember should show some tell than that the their them then there these they
-  this those use used uses using want was what when where which who why will with work would you your
-  aan alle als altijd bij deze die dit doen door dus een eens geen gebruik gebruiken gebruikt geef graag had heb
-  hebben heeft hem het hier hoe hun kan kiezen kies kunnen liever maar met meer mijn moet moeten naar niet nooit nog
-  ons onze ook over uit van voor wat welke welk werk wij wil willen wordt zoals zijn zou
-`.trim().split(/\s+/));
-const acronyms = new Set(["ai", "cd", "ci", "c#", "db", "js", "ml", "ts", "ui", "ux"]);
-
-export const unmarked = (text: string) => text.replace(/\[REDACTED:[a-z0-9_]{2,36}\]/g, " ");
-
-// A redaction marker contributes neither topics, matches nor confidence.
-function terms(text: string): Set<string> {
-  const words = unmarked(text).normalize("NFKC").toLowerCase().match(/c(?:\+\+|#)|[\p{L}\p{N}]+/gu) ?? [];
-  return new Set(words.filter(word => acronyms.has(word) || (word.length >= 3 && /\p{L}/u.test(word) && !common.has(word))));
 }
 
 export function sharedTerms(a: string, b: string): string[] {
@@ -51,10 +34,19 @@ function connections(nodes: Memory[], events: Activity[]): Edge[] {
     }
   }
   const pairs: (Edge & { frequency: number; distance: number })[] = [];
-  for (let i = 0; i < approved.length; i++) {
-    const { id: a, words } = approved[i];
-    for (let j = i + 1; j < approved.length; j++) {
-      const { id: b, words: other } = approved[j];
+  // Inverted lists cap the fan-out of generic topics instead of sorting O(n²) pairs.
+  const posts = new Map<string, number[]>();
+  for (let j = 0; j < approved.length; j++) {
+    const { id: b, words: other } = approved[j];
+    const neighbors = new Set<number>();
+    for (const word of other) {
+      const prior = posts.get(word) ?? [];
+      for (const i of prior.slice(-12)) neighbors.add(i);
+      prior.push(j);
+      posts.set(word, prior);
+    }
+    for (const i of neighbors) {
+      const { id: a, words } = approved[i];
       let matches = 0, rarest = Infinity;
       for (const term of words) {
         if (!other.has(term)) continue;
@@ -103,7 +95,9 @@ export function snapshotAt(s: Snapshot, index: number): Snapshot {
 
 function record(s: Snapshot, now: number, kind: Activity["kind"], ids: string[], nodes = s.nodes): Snapshot {
   const events = [...s.events, { at: now, kind, ids }].slice(-MAX_EVENTS);
-  return { ...s, revision: s.revision + 1, nodes, events, edges: connections(nodes, events) };
+  const refresh = kind !== "proposed" && kind !== "enabled" && kind !== "paused" ||
+    (s.events.length === MAX_EVENTS && s.events[0].kind === "recalled");
+  return { ...s, revision: s.revision + 1, nodes, events, edges: refresh ? connections(nodes, events) : s.edges };
 }
 
 // Remove references to the previous contents, retaining joint recalls for the other notes.
@@ -167,21 +161,7 @@ export function change(s: Snapshot, c: Change, now: number, source: "agent" | "m
   return record(s, now, "approved", [id], s.nodes.map(n => n.id === id ? { ...n, status: "approved", updated: now } : n));
 }
 
-function recall(s: Snapshot, text: string, allowed: (note: Memory) => boolean): Memory[] {
-  const query = terms(text);
-  if (!query.size) return [];
-  const candidates = s.nodes.filter(n => n.status === "approved" && !unsafe(n.text)).map(node => ({
-    node, matches: [...terms(node.text)].filter(term => query.has(term)),
-  })).filter(c => c.matches.length && allowed(c.node));
-  // A single shared word is weak evidence: require a specific term, short query and unique owner.
-  const ranked = candidates.filter(({ matches }) => matches.length > 1 ||
-    (query.size <= 4 && matches[0].length >= 4 && candidates.filter(c => c.matches.includes(matches[0])).length === 1));
-  ranked.sort((a, b) => b.matches.length - a.matches.length);
-  if (ranked.length > MAX_RECALL && ranked[MAX_RECALL].matches.length === ranked[MAX_RECALL - 1].matches.length) return [];
-  return ranked.slice(0, MAX_RECALL).map(c => c.node);
-}
-
-export function processInput(s: Snapshot, text: string, now: number, allowed: (note: Memory) => boolean = () => true): { snapshot: Snapshot; facts: string[] } {
+export function processInput(s: Snapshot, text: string, now: number, allowed: (note: Memory) => boolean = () => true, index?: () => Index): { snapshot: Snapshot; facts: string[] } {
   const unchanged = { snapshot: s, facts: [] };
   if (!s.enabled || s.revision < 0 || !Number.isSafeInteger(now) || now < 0 ||
       typeof text !== "string" || text.length > 2048 || controls.test(text)) return unchanged;
@@ -193,7 +173,13 @@ export function processInput(s: Snapshot, text: string, now: number, allowed: (n
     return snapshot ? { snapshot, facts: [] } : unchanged;
   }
   if (unsafe(line)) return unchanged;
-  const found = recall(s, line, allowed);
+  const search = index?.() ?? new Index(s.nodes.filter(n => n.status === "approved"), s.edges);
+  const hits = search.rank(line, { now, automatic: true, limit: MAX_RECALL, budget: 240 });
+  const selected = new Map(s.nodes.map(n => [n.id, n]));
+  const found = hits.flatMap(hit => {
+    const n = selected.get(hit.id);
+    return n?.status === "approved" && !unsafe(n.text) && allowed(n) ? [n] : [];
+  });
   if (!found.length) return unchanged;
   const ids = found.map(n => n.id);
   const nodes = s.nodes.map(n => ids.includes(n.id) ? { ...n, hits: n.hits + 1, lastHit: now } : n);

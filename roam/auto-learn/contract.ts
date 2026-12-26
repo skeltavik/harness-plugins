@@ -62,21 +62,33 @@ export type Cue = Static<typeof Cue>;
 export const Quote = obj({ id: str(), text: str(), source: str(), updated: int() });
 export type Quote = Static<typeof Quote>;
 
-// No target person in params. Only the authenticated person's graph is readable.
-export const Brain = learn.remote("brain", {
-  version: 3, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
-  state: { snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
-  methods: {
-    think: method(obj({ on: bool(), revision: int() }), bool()),
-    configure: method(obj({ policy: Policy, revision: int() }), bool()),
-    change: method(Change, bool()),
-    dream: method(obj({ action: DreamAction, revision: int() }), bool()),
-  },
-  ticks: { review: { gives: ["snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
+// Companion to the immutable v1 library schema. Never store generated prose as new evidence.
+export const Predicate = oneOf("depends_on", "uses", "created_by", "caused_by", "resolved_by", "contradicts", "replaces", "supports", "prefers", "contains");
+export type Predicate = Static<typeof Predicate>;
+const Period = obj({ id: str(), from: int(), until: int(), by: opt(str()) });
+export const Atlas = obj({
+  archived: arr(Memory), periods: arr(Period), aliases: arr(obj({ name: str(), alias: str(), id: str() })),
+  links: arr(obj({ a: str(), b: str(), kind: Predicate, at: int() })),
+  views: arr(obj({ id: str(), title: str(), query: str(), kind: oneOf("page", "model"), at: int() })),
+  documents: arr(obj({ id: str(), title: str(), bank: str(), at: int(), lines: arr(str()) })),
+  confirmations: arr(obj({ id: str(), at: int(), key: str() })),
+  checks: int(), selected: int(), recalls: int(), matched: int(), reviewed: int(), units: int(), last: int(), inputTokens: int(), outputTokens: int(), costMicros: int(), metered: int(),
 });
-
+export type Atlas = Static<typeof Atlas>;
+export const RecordView = obj({
+  id: str(), title: str(), body: str(), refs: arr(str()), at: int(), tags: arr(str()),
+  confirmed: opt(int()), first: opt(int()), history: opt(arr(int())), prior: opt(arr(str())),
+  score: opt(int()), count: opt(int()), until: opt(int()), target: opt(str()),
+});
+export type RecordView = Static<typeof RecordView>;
+export const features = ["recall", "reflect", "observations", "models", "pages", "model_save", "page_save",
+  "view_remove", "timeline", "retire", "restore", "supersede", "purge", "entities", "relations", "alias",
+  "unalias", "link", "unlink", "banks", "documents", "document_add", "document_remove", "knowledge", "analytics"] as const;
+export type Feature = typeof features[number];
 export const Command = obj({
-  action: oneOf("status", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict"),
+  action: oneOf("status", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict", ...features),
+  target: opt(str({ max: 100 })), relation: opt(Predicate), title: opt(str({ max: 100 })), bank: opt(str({ max: 64 })),
+  passage: opt(str({ max: 16000 })), budget: opt(int({ min: 32, max: 1800 })), asOf: opt(int({ min: 0 })),
   verdict: opt(Verdict),
   policy: opt(Policy),
   id: opt(str({ max: 100 })), text: opt(str({ max: 240 })), query: opt(str({ max: 240 })),
@@ -85,10 +97,24 @@ export const Command = obj({
 });
 export type Command = Static<typeof Command>;
 export const Result = obj({
-  ok: bool(), message: str(), enabled: opt(bool()), revision: opt(int()), notes: opt(arr(Memory)),
+  ok: bool(), message: str(), records: opt(arr(RecordView)), used: opt(int()), enabled: opt(bool()), revision: opt(int()), notes: opt(arr(Memory)),
   edges: opt(arr(Edge)), events: opt(arr(Activity)), total: opt(int()), next: opt(int()), id: opt(str()), pending: opt(int()), dreaming: opt(DreamStatus), protection: opt(Defense), thoughts: opt(Thoughts),
 });
 export type Result = Static<typeof Result>;
+
+// No target person in params. Only the authenticated person's graph is readable.
+export const Brain = learn.remote("brain", {
+  version: 4, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
+  state: { snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
+  methods: {
+    explore: method(Command, Result),
+    think: method(obj({ on: bool(), revision: int() }), bool()),
+    configure: method(obj({ policy: Policy, revision: int() }), bool()),
+    change: method(Change, bool()),
+    dream: method(obj({ action: DreamAction, revision: int() }), bool()),
+  },
+  ticks: { review: { gives: ["explore", "snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
+});
 
 export const Pending = obj({ task: int(), person: PersonId, dreaming: opt(bool()), thinking: opt(bool()), policy: opt(Policy) });
 export const PermissionState = obj({ pending: union([Pending, nul()]) });
@@ -113,16 +139,16 @@ export const DreamRequest = obj({
 export type DreamRequest = Static<typeof DreamRequest>;
 export const Finding = obj({ text: str({ max: 240 }), turn: int(), origin: oneOf("local", "model") });
 export type Finding = Static<typeof Finding>;
-export const Review = obj({ findings: arr(Finding), model: bool(), busy: bool() });
+export const Review = obj({ findings: arr(Finding), model: bool(), busy: bool(), usage: opt(obj({ input: int(), output: int(), costMicros: int() })) });
 export type Review = Static<typeof Review>;
 export const Reflection = learn.remote("reflection", {
-  version: 1, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
+  version: 2, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
   methods: { review: method(DreamRequest, union([Review, nul()])) },
 });
 
 // Only the matching worker can report a human-authored input to the server.
 export const Turn = learn.remote("turn", {
-  version: 3, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
+  version: 4, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
   methods: {
     suggest: method(obj({ author: PresentPerson, cue: Cue }), union([Quote, nul()])),
     agent: method(obj({ author: PresentPerson, command: Command }), Result),

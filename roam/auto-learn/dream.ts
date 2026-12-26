@@ -107,7 +107,7 @@ export function direct(text: string) {
 }
 
 // Equivalent preference openings, not fuzzy matches: negations, scope and values stay intact.
-function equivalent(a: string, b: string) {
+export function equivalent(a: string, b: string) {
   return duplicate(a, b) || (preference.test(a) && preference.test(b) &&
     duplicate(a.replace(preference, ""), b.replace(preference, "")));
 }
@@ -123,7 +123,7 @@ export function conflicts(s: Snapshot, b: Book) {
   }
 }
 
-export function consolidate(graph: Snapshot, b: Book, review: Review | null, now: number) {
+export function consolidate(graph: Snapshot, b: Book, review: Review | null, now: number, evidence?: (id: string, turns: Set<number>) => number) {
   b.activeUntil = 0;
   b.last = now;
   b.runs++;
@@ -155,7 +155,8 @@ export function consolidate(graph: Snapshot, b: Book, review: Review | null, now
     } else b.merged++;
     b.merged += turns.size - 1;
     // Don't change provenance or auto-approve manual/agent drafts.
-    if (info) info.support += turns.size;
+    const fresh = evidence?.(note.id, turns) ?? turns.size;
+    if (info) info.support += fresh;
   }
   // Check all candidates together before promotion. Ambiguous changes stay pending, never overwrite a prior note.
   conflicts(s, b);

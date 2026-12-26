@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+- Extend the existing per-person library to 2,048 notes. Add an offline Dutch/English concept index, BM25, graph and time signals, reranking and bounded evidence for Recall and Reflect.
+- Derive observations, topic models and Markdown pages from approved notes, with evidence IDs, confirmation dates and conflict signals. Add saved questions, entity aliases and directed relations.
+- Distinguish archive, replacement, restoration and permanent deletion. Add private reference collections with document and line citations, separate from personal evidence.
+- Extend optional Thoughts with screened task topics and completed work categories. Keep Dreaming's existing consent and request ceilings. No new inference service.
+- Add English and Dutch Elanor navigation, a directed graph, document import, Markdown export, history and usage metrics. Existing library, protection, reminder and Dreaming schemas stay intact.
+
 ## [0.3.0]
 
 - Resolve all placed Durable inputs, including steering, for one authenticated person. Deduplicate captures and recall, and enqueue eligible Dreaming inputs separately.

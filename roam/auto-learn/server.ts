@@ -7,10 +7,13 @@ import { audit, defaults, screen, validPolicy } from "./defense.ts";
 import { ConversationChoice, PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
 import { command } from "./commands.ts";
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { Book, conflicts, consolidate, control, DAY, emptyBook, enqueue, IDLE, report, reset, take } from "./dream.ts";
-import { Brain, Change, Command, Cue, Defense, DreamTurn, Quote, Thoughts, Recall, Reflection, type Review, Result, Snapshot, Turn } from "./contract.ts";
+import { Book, conflicts, consolidate, control, DAY, equivalent, emptyBook, enqueue, IDLE, report, reset, take } from "./dream.ts";
+import { Atlas, features, Brain, Change, Command, Cue, Defense, DreamTurn, Quote, Thoughts, Recall, Reflection, type Review, Result, Snapshot, Turn } from "./contract.ts";
 import { change, initial, marker, MAX_TEXT, processInput } from "./engine.ts";
 import { silent, suggest } from "./thoughts.ts";
+import { Catalog, explore } from "./atlas.ts";
+import { curate, detach, emptyAtlas, mutations } from "./curation.ts";
+import { tokens } from "./retrieval.ts";
 import { learn } from "./plugin.ts";
 
 // One local document per person; the page never sees the worker's receipts.
@@ -33,9 +36,12 @@ const Protections = learn.document("protections", {
 const Reminders = learn.document("reminders", {
   schema: Thoughts, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: silent,
 });
+const Atlases = learn.document("atlas", {
+  schema: Atlas, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: emptyAtlas,
+});
 const Store = learn.local("store", {
-  version: 3, params: {}, members: {
-    libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
+  version: 4, params: {}, members: {
+    atlases: keyed(Atlas), libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
     completed: method(obj({ session: SessionId, author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
     remove: method(obj({ person: PersonId })),
     suggest: method(obj({ person: PersonId, session: SessionId, cue: Cue }), union([Quote, nul()])),
@@ -62,7 +68,7 @@ function screened<T extends Change | Command>(s: Snapshot, d: Defense, input: T,
 
 // Never cache question or answer text. Resolve an already counted hit against
 // the current library on retries and later tool rounds, respecting edits.
-function processTurn(store: Library, d: Defense, thoughts: Thoughts, key: string, text: string, at: number): Recall {
+function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library, d: Defense, thoughts: Thoughts, key: string, text: string, at: number): Recall {
   if (!store.graph.enabled || at < store.since) return skipped;
   const outdated = new Set(thoughts.items.filter(row => row.verdict === "outdated" && key.startsWith(row.session + "/")).map(row => row.id));
   const allowed = (note: Snapshot["nodes"][number]) => !outdated.has(note.id) && screen(note.text, d.policy).action === "allow";
@@ -81,9 +87,19 @@ function processTurn(store: Library, d: Defense, thoughts: Thoughts, key: string
   const decision = screen(body, d.policy, prefix ? MAX_TEXT : 2048);
   if (prefix) audit(d, "capture", decision, Date.now());
   const safe = decision.action === "allow" || (prefix && decision.action === "redact");
-  const result = safe ? processInput(store.graph, text.slice(0, text.length - body.length) + decision.text, Date.now(), allowed)
+  const now = Date.now();
+  const result = safe ? processInput(store.graph, text.slice(0, text.length - body.length) + decision.text, now, allowed,
+    () => catalog.get(person, store.graph, a, d.policy, now).index)
     : { snapshot: store.graph, facts: [] };
   const drafted = result.snapshot.nodes.length > store.graph.nodes.length;
+  if (drafted) {
+    a.confirmations = [...a.confirmations.slice(-4095), { key, at, id: result.snapshot.nodes.at(-1)!.id }];
+  } else if (safe && !prefix) {
+    a.recalls++;
+    if (result.facts.length) a.matched++;
+    a.units += result.facts.reduce((sum, fact) => sum + tokens(fact), 0);
+  }
+  a.last = now;
   store.graph = result.snapshot;
   const ids = result.facts.map(text => store.graph.nodes.find(n => n.text === text)!.id);
   store.receipts = [...store.receipts.slice(-127), { key, ids, drafted }];
@@ -95,9 +111,10 @@ function scrubThoughts(thoughts: Thoughts, input: Change | Command) {
   if (input.action === "edit" || input.action === "forget") thoughts.items = thoughts.items.filter(i => i.id !== input.id);
 }
 
-function replace(store: Library, book: Book, next: Snapshot, input: Change | Command, now: number) {
+function replace(atlas: Atlas, store: Library, book: Book, next: Snapshot, input: Change | Command, now: number) {
   if (next.enabled && !store.graph.enabled) store.since = now;
   if (input.action === "edit" || input.action === "forget") {
+    detach(atlas, input.id!);
     for (const receipt of store.receipts) receipt.ids = receipt.ids.filter(id => id !== input.id);
   }
   if (input.action === "pause" || input.action === "edit" || input.action === "forget")
@@ -108,6 +125,8 @@ function replace(store: Library, book: Book, next: Snapshot, input: Change | Com
 
 export default defineFacet(host => {
   host.serve(Store, (_params, self) => {
+    const catalog = new Catalog();
+    const atlases = self.document(Atlases);
     const libraries = self.document(Libraries);
     const books = self.document(Books);
     const protections = self.document(Protections);
@@ -172,14 +191,33 @@ export default defineFacet(host => {
           return;
         }
         const defense = await tx.draft(protections, person);
+        const atlas = await tx.draft(atlases, person);
+        if (result?.usage) {
+          atlas.inputTokens += result.usage.input;
+          atlas.outputTokens += result.usage.output;
+          atlas.costMicros += result.usage.costMicros;
+          atlas.metered++;
+        }
         const checked = result && { ...result, findings: result.findings.filter(f => {
-          if (!turns.some(t => t.id === f.turn)) return false;
+          if (!turns.some(t => t.id === f.turn) || atlas.archived.some(n => equivalent(n.text, f.text))) return false;
           const decision = screen(f.text, defense.policy);
           // Dreaming needs literal evidence. Never promote or re-send a redacted fragment.
           if (decision.action !== "allow") audit(defense, "dream", { ...decision, action: "block" }, Date.now());
           return decision.action === "allow";
         }) };
-        library.graph = consolidate(library.graph, book, checked, Date.now());
+        library.graph = consolidate(library.graph, book, checked, Date.now(), (id, entries) => {
+          let fresh = 0;
+          for (const entry of entries) {
+            const key = session + "/" + entry;
+            if (atlas.confirmations.some(e => e.id === id && e.key === key)) continue;
+            fresh++;
+            atlas.confirmations.push({ id, key, at: turns.find(t => t.id === entry)!.at });
+          }
+          if (atlas.confirmations.length > 4096) atlas.confirmations = atlas.confirmations.slice(-4096);
+          return fresh;
+        });
+        atlas.last = Date.now();
+        catalog.clear(person);
       }, ctx);
     }
 
@@ -214,11 +252,12 @@ export default defineFacet(host => {
       }
     });
     function notify(person: string, action: string) {
-      if (["dream_off", "pause", "forget", "edit"].includes(action)) running.get(person)?.abort();
+      if (["edit", "forget", "pause", "defense_set"].includes(action) || Object.hasOwn(mutations, action)) catalog.clear(person);
+      if (["dream_off", "pause", "forget", "edit", "retire", "supersede", "purge"].includes(action)) running.get(person)?.abort();
       if (action.startsWith("dream_") || action === "pause") wake();
     }
     return {
-      libraries, books, protections, reminders,
+      atlases, libraries, books, protections, reminders,
       completed: async (input, ctx) => {
         const person = input.author.person;
         if (!(await books.get(person, ctx))?.on) return null;
@@ -233,6 +272,8 @@ export default defineFacet(host => {
       },
       remove: async ({ person }, ctx) => {
         running.get(person)?.abort();
+        catalog.clear(person);
+        await atlases.retire(person, ctx);
         await reminders.retire(person, ctx);
         await protections.retire(person, ctx);
         await books.retire(person, ctx);
@@ -245,13 +286,37 @@ export default defineFacet(host => {
         const recalled = new Set(store.receipts.filter(row => row.key.startsWith(session + "/")).flatMap(row => row.ids));
         const state = await tx.draft(reminders, person);
         const defense = await tx.draft(protections, person);
-        return suggest(store.graph, state, session, cue, defense.policy, recalled, Date.now());
+        const a = await tx.draft(atlases, person);
+        const quote = suggest(store.graph, state, session, cue, defense.policy, recalled, Date.now());
+        if (state.on) { a.checks++; if (quote) a.selected++; a.last = Date.now(); }
+        return quote;
       }, ctx),
       agent: async ({ person, session, input }, ctx) => {
         const answer = await self.tx<Result>(async tx => {
           const store = await tx.draft(libraries, person);
           const now = Date.now();
           const defense = await tx.draft(protections, person);
+          const atlas = await tx.draft(atlases, person);
+          // The app may curate privately while paused. The worker always supplies a session.
+          if (features.some(f => f === input.action)) {
+            if (session && !store.graph.enabled) return { ok: false, message: "Learning paused." };
+            const thoughts = await tx.draft(reminders, person);
+            if (!Object.hasOwn(mutations, input.action)) {
+              const view = explore(store.graph, atlas, defense, thoughts, input, now,
+                () => catalog.get(person, store.graph, atlas, defense.policy, now, input.asOf));
+              if (view.ok && input.action === "reflect") atlas.reviewed++;
+              return JSON.parse(JSON.stringify(view)) as Result;
+            }
+            const result = curate(store.graph, atlas, defense, input, now, !session);
+            if (result.ok && ["retire", "supersede", "purge", "restore"].includes(input.action)) {
+              const book = await tx.draft(books, person);
+              reset(book, now, book.on, input.id);
+              conflicts(store.graph, book);
+              thoughts.items = thoughts.items.filter(i => i.id !== input.id);
+              for (const row of store.receipts) row.ids = row.ids.filter(id => id !== input.id);
+            }
+            return result;
+          }
           if (!store.graph.enabled && !["status", "enable", "pause"].includes(input.action))
             return { ok: false, message: "Auto-Learn is off. No agent access to notes." };
           const safe = screened(store.graph, defense, input, "agent", now);
@@ -297,7 +362,7 @@ export default defineFacet(host => {
             result.revision = store.graph.revision;
           } else if (snapshot.revision !== store.graph.revision) {
             scrubThoughts(thoughts, input);
-            replace(store, book, snapshot, input, now);
+            replace(atlas, store, book, snapshot, input, now);
           }
           if (input.action === "status" || input.action.startsWith("dream_") || (result.notes && input.event === undefined)) {
             const state = report(book, now);
@@ -317,7 +382,7 @@ export default defineFacet(host => {
           const next = change(store.graph, safe, now);
           if (!next) return false;
           scrubThoughts(await tx.draft(reminders, person), input);
-          replace(store, await tx.draft(books, person), next, input, now);
+          replace(await tx.draft(atlases, person), store, await tx.draft(books, person), next, input, now);
           return true;
         }, ctx);
         if (ok) notify(person, input.action);
@@ -331,7 +396,7 @@ export default defineFacet(host => {
           const batch = book.batches.find(x => key.startsWith(x.session + "/"));
           if (batch && batch.due > Date.now()) batch.due = Date.now() + IDLE;
         }
-        return processTurn(library, await tx.draft(protections, person), await tx.draft(reminders, person), key, text, at);
+        return processTurn(catalog, person, await tx.draft(atlases, person), library, await tx.draft(protections, person), await tx.draft(reminders, person), key, text, at);
       }, ctx),
     };
   });
@@ -346,6 +411,8 @@ export default defineFacet(host => {
     const store = self.get(Store, {});
     const mine = store.libraries.at(person);
     return {
+      explore: (input, ctx) => features.some(f => f === input.action)
+        ? store.agent({ person, input }, ctx) : Promise.resolve({ ok: false, message: "Unsupported atlas action." }),
       thoughts: () => store.reminders.at(person),
       think: async ({ on, revision }, ctx) => (await store.agent({ person, input: { revision, action: on ? "thoughts_on" : "thoughts_off" } }, ctx)).ok,
       protection: () => store.protections.at(person),

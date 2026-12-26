@@ -35,9 +35,13 @@ export async function reflect(models: Pick<Models, "getModel" | "completeSimple"
     const reply = await models.completeSimple(model, {
       systemPrompt: prompt, messages: [{ role: "user", content, timestamp: Date.now() }],
     }, { ...predictionOptions(model, signal), maxTokens: 512, maxRetries: 0 });
-    if (signal.aborted || reply.stopReason !== "stop") return local;
+    if (signal.aborted) return local;
+    const count = (n: number) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    const usage = reply.usage ? { input: count(reply.usage.input), output: count(reply.usage.output),
+      costMicros: count(Math.round(reply.usage.cost?.total * 1_000_000)) } : undefined;
+    if (reply.stopReason !== "stop") return { ...local, usage };
     const selected = select(reply.content.map(p => p.type === "text" ? p.text : "").join(""), rows);
-    if (selected) return { model: true, busy: false, findings: selected };
+    return selected ? { model: true, busy: false, findings: selected, usage } : { ...local, usage };
   } catch { /* No retry or model substitution. Local extraction is still available. */ }
   return local;
 }

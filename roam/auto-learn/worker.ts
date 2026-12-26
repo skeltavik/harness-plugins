@@ -5,7 +5,7 @@ import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works
 import { PluginJobs } from "../async-workloads/contract.ts";
 import { humanRun } from "./inputs.ts";
 import { screen } from "./defense.ts";
-import { fileWords, reminder } from "./thoughts.ts";
+import { workWords, reminder } from "./thoughts.ts";
 import { learn } from "./plugin.ts";
 import { serveAgent } from "./agent.ts";
 import { type Recall, Reflection, type Review, Turn } from "./contract.ts";
@@ -137,7 +137,7 @@ export default defineFacet(host => {
                 result.push({ input, result: await turn.process(input, root) });
               }
               const latest = result.at(-1);
-              const words = run.rounds && latest?.result.proactive ? fileWords(messages) : [];
+              const words = run.rounds && latest?.result.proactive ? workWords(messages, latest.input.text) : [];
               let thought = "";
               if (latest && words.length >= 2 && isMain()) {
                 const cue = { run: run.first, last: Number(latest.input.turn), words };

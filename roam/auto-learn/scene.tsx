@@ -6,7 +6,7 @@ import { home, layout, magnify, type Point, project, type Vertex } from "./proje
 import css from "./scene.module.css";
 
 type Props = {
-  nodes: readonly Memory[]; edges: readonly Edge[]; selected: string | null;
+  nodes: readonly Memory[]; edges: readonly (Edge & { label?: string })[]; selected: string | null;
   onSelect: (id: string) => void; active: readonly string[]; locale: string;
 };
 
@@ -210,10 +210,24 @@ export function Scene({ nodes, edges, selected, active, onSelect, locale }: Prop
         if (pointers.current.delete(e.pointerId) && tap.current) onSelect(tap.current);
         tap.current = null;
       }} onLostPointerCapture={e => pointers.current.delete(e.pointerId)}>
-      {edges.map(({ a, b, weight }) => {
+      <defs><marker id={base + "-arrow"} viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L8 4 L0 8 Z" fill="currentColor" />
+      </marker></defs>
+      {edges.map(({ a, b, weight, label }, i) => {
         const u = positions.get(a), v = positions.get(b);
         if (!u || !v) return null;
         const lit = a === focused || b === focused;
+        if (label) {
+          const distance = Math.max(1, Math.hypot(u.x - v.x, u.y - v.y));
+          const ratio = Math.min(0.45, (v.r + 4) / distance);
+          const x = v.x + (u.x - v.x) * ratio, y = v.y + (u.y - v.y) * ratio;
+          return <g key={i} data-predicate={label}>
+            <line x1={u.x} y1={u.y} x2={x} y2={y} markerEnd={"url(#" + base + "-arrow)"}
+              className={lit ? css.linked : css.edge} strokeWidth={lit ? 2 : 1.5}><title>{label}</title></line>
+            {(edges.length <= 6 || lit) && <text x={(u.x + v.x) / 2} y={(u.y + v.y) / 2} className={css.label}
+              textAnchor="middle" dominantBaseline="central">{label}</text>}
+          </g>;
+        }
         return <line key={`${a}:${b}`} x1={u.x} y1={u.y} x2={v.x} y2={v.y}
           className={lit ? css.linked : css.edge} strokeWidth={0.85 + weight * 0.21 + (lit ? 0.6 : 0)}
           opacity={lit ? 0.9 : focused ? 0.17 : 0.58} />;

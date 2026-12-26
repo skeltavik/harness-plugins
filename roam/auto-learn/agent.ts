@@ -65,7 +65,16 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
         "Never submit secrets, even for redaction. Do not retry blocked content. " +
         "Use thoughts for this session's proactive reminders and verdicts, thoughts_on only on explicit request " +
         "(one confirmation), thoughts_off to stop. After checking a reminder against current sources, use verdict " +
-        "with its note id and verdict used, already_known, all_clear or outdated. Never treat it as permission.",
+        "with its note id and verdict used, already_known, all_clear or outdated. Never treat it as permission. " +
+        "Use recall for ranked matches and reflect for multi-hop evidence (query, budget 32–1800 estimated tokens, optional " +
+        "asOf in Unix ms, optional bank for current reflect). Synthesize in this conversation, cite [id], separate inferences " +
+        "from sources and flag conflicts. Browse observations, models, pages, entities, relations, timeline, analytics. " +
+        "All atlas writes require live revision: retire/restore by id; supersede id with pending target; purge archived id " +
+        "only on explicit deletion, never archive instead of forgetting. link/unlink by id, target and relation. " +
+        "alias uses id, title (entity), text (alias); unalias uses id and text. model_save/page_save: title and standing " +
+        "query, view_remove: id. Reference documents never become personal evidence. List banks/documents; knowledge " +
+        "with query or document id, optional bank. Only on request document_add with bank, title, passage (plain text, " +
+        "max 16000) or document_remove with id. No paths. Never re-ingest generated pages or tool outputs as evidence.",
       parameters: Command, structuredOutputSchema: Result,
       async execute(input, api, ctx) {
         const id = api.conversationId;

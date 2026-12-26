@@ -164,3 +164,61 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await page.close(ctx);
   }
 });
+
+test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);
+  const { server, as: principal, browser } = page;
+  const click = (id: string) => browser.click('[data-atlas="' + id + '"]');
+  const field = (name: string, value: string) => browser.type('[data-field="' + name + '"]', value);
+  const wait = (text: string) => browser.wait('document.querySelector("[data-panel]")?.innerText.includes(' + JSON.stringify(text) + ')');
+  try {
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const write = (action: "enable" | "approve" | "add", data = {}) =>
+        me.change({ revision: me.snapshot.value.revision, action, ...data }, c);
+      assert.ok(await write("enable"));
+      for (const text of ["Orion uses JuniperFmt.", "Orion builds with Bun."]) {
+        assert.ok(await write("add", { text }));
+        assert.ok(await write("approve", { id: me.snapshot.value.nodes.at(-1)!.id }));
+      }
+    }, ctx, { principal });
+    await page.open("/?app=skeltavik.auto-learn.app");
+    await click("observations");
+    await wait("JuniperFmt");
+    await click("relations");
+    await wait("JuniperFmt");
+    await browser.wait('document.querySelectorAll("svg [data-predicate]").length >= 1');
+    await click("entities");
+    await wait("Orion");
+    await click("pages");
+    await click("create");
+    await field("title", "Project atlas");
+    await field("query", "Orion");
+    await click("save");
+    await wait("# Project atlas");
+    await click("models");
+    await wait("JuniperFmt");
+    await click("documents");
+    await click("create");
+    await field("title", "Guidelines");
+    await field("bank", "Manuals");
+    await field("passage", "Special reference for Octopus.");
+    await click("save");
+    await wait("Guidelines");
+    await click("open-document");
+    await wait("Special reference");
+    await click("timeline");
+    await click("retire");
+    await click("restore");
+    await browser.wait('document.querySelectorAll("[data-atlas=retire]").length >= 2');
+    await browser.size(PHONE);
+    await click("analytics");
+    await wait("Recall requests");
+    await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    await click("brain");
+    await browser.wait('document.querySelectorAll("[data-memory]").length === 2');
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally { await page.close(ctx); }
+});

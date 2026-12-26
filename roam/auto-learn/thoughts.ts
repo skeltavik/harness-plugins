@@ -2,6 +2,8 @@ import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/worker";
 import type { Cue, Policy, Quote, Snapshot, Thoughts } from "./contract.ts";
 import { screen } from "./defense.ts";
+import { concept, classify } from "../../pi/auto-learn/src/concepts.ts";
+import { terms } from "./words.ts";
 import { sharedTerms } from "./engine.ts";
 
 export const silent = (): Thoughts => ({ on: false, since: 0, items: [] });
@@ -33,6 +35,43 @@ export function fileWords(messages: Readonly<NonNullable<EntryRecord["model"]>>)
   return [...words].slice(0, 12);
 }
 
+// File matches stay available; other actions only supply fixed categories.
+// Never parse output or error text. Only check shell prefixes for fixed test/build categories.
+export function workWords(messages: Readonly<NonNullable<EntryRecord["model"]>>, request: string) {
+  const hints = fileWords(messages);
+  if (!request || screen(request, undefined, 2048).action !== "allow") return hints;
+  const recent = new Map<string, boolean>();
+  let i = messages.length - 1;
+  for (; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "toolResult") break;
+    recent.set(m.toolCallId, m.isError);
+  }
+  const assistant = messages[i];
+  if (!recent.size || assistant?.role !== "assistant") return hints;
+  let failure = false, batch = 0;
+  const signal = new Set<string>();
+  for (const call of assistant.content) {
+    if (call.type !== "toolCall" || !recent.has(call.id) || call.name === "auto_learn") continue;
+    batch++;
+    failure ||= !!recent.get(call.id);
+    if (call.name === "bash" && typeof call.arguments?.command === "string") {
+      const prefix = call.arguments.command.slice(0, 100).trim();
+      if (/^(?:(?:npm|bun|pnpm|yarn)(?: run)? (?:test|check)|pytest|cargo test|node --test)\b/.test(prefix)) signal.add("test");
+      if (/^(?:npm|bun|pnpm|yarn)(?: run)? build\b/.test(prefix)) signal.add("build");
+    }
+    if (call.name === "edit" || call.name === "write") signal.add("change");
+    if (call.name === "async_workload") signal.add("background");
+    if (call.name === "goal" || call.name === "todo") signal.add("decision");
+  }
+  if (failure) signal.add("error");
+  if (hints.length >= 2 && !failure) return hints;
+  if (!failure && !signal.size && batch < 3) return hints;
+  const topics = [...terms(request)].filter(w => w.length >= 4 && w.length <= 40 && /^\p{L}+$/u.test(w));
+  if (!topics.length && !hints.length) return [];
+  return [...new Set([...hints, ...signal, ...topics])].slice(0, 12);
+}
+
 // One unambiguous, approved, currently safe quote per run. Don't reframe a
 // previous suggestion as new merely because another file has similar words.
 export function suggest(s: Snapshot, state: Thoughts, session: SessionId, cue: Cue, policy: Policy,
@@ -41,14 +80,20 @@ export function suggest(s: Snapshot, state: Thoughts, session: SessionId, cue: C
   const prior = state.items.filter(row => row.session === session);
   if (prior.some(row => row.run === cue.run)) return null;
   const seen = new Set(prior.map(row => row.id));
-  const topic = cue.words.join(" ");
+  const topic = new Set(cue.words.map(concept));
+  const categories = classify(cue.words);
   const ranked = s.nodes.filter(n => n.status === "approved" && !recalled.has(n.id) && !seen.has(n.id))
-    .map(note => ({ note, score: sharedTerms(note.text, topic).length }))
+    .map(note => {
+      const words = terms(note.text);
+      const common = new Set([...words].map(concept).filter(w => topic.has(w)));
+      const sameClass = common.size >= 2 && classify(words).some(c => categories.includes(c));
+      return { note, score: common.size + (sameClass ? 0.25 : 0) };
+    })
     .filter(({ score, note }) => score >= 2 && screen(note.text, policy).action === "allow")
     .sort((a, b) => b.score - a.score);
   if (!ranked.length || ranked[1]?.score === ranked[0].score) return null;
   const { id, text, source, updated } = ranked[0].note;
-  if (s.nodes.some(n => seen.has(n.id) && sharedTerms(n.text, text).length >= ranked[0].score)) return null;
+  if (s.nodes.some(n => seen.has(n.id) && sharedTerms(n.text, text).length >= Math.floor(ranked[0].score))) return null;
   state.items = [...state.items.slice(-63), { session, run: cue.run, id, at }];
   return { id, text, source, updated };
 }

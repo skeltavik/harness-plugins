@@ -89,3 +89,12 @@
   .page { padding-block: var(--semantic-dimension-space-padding-small); }
   .page > div { padding-inline: var(--semantic-dimension-space-padding-small); }
 }
+
+.records, .metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--semantic-dimension-space-gap-medium);
+  overflow-wrap: anywhere;
+}
+.metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.records > *, .metrics > * { min-inline-size: 0; }
