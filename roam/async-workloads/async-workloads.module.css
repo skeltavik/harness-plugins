@@ -1,0 +1,82 @@
+/* Follow the chat field's outer edges and stand before the input when active. */
+[data-composer-below]:has([data-async-jobs-panel]) {
+  display: contents;
+}
+[data-composer]:has(+ [data-composer-below] [data-async-jobs-panel]) {
+  order: 1;
+}
+.panel {
+  min-inline-size: 0;
+  margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
+  color: var(--semantic-color-text-secondary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  font-variant-numeric: tabular-nums;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--semantic-dimension-space-gap-small);
+  max-inline-size: 100%;
+  padding: var(--semantic-dimension-space-gap-xx-small) 0;
+  border: none;
+  border-radius: var(--semantic-dimension-radius-small);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: var(--semantic-color-text-information);
+  white-space: nowrap;
+}
+.heading:hover {
+  background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+.heading:focus-visible {
+  outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring);
+}
+.heading svg {
+  inline-size: 1em;
+  block-size: 1em;
+  flex: none;
+}
+.heading[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.dot {
+  flex: none;
+  inline-size: 0.62em;
+  block-size: 0.62em;
+  border-radius: 50%;
+  background: currentColor;
+}
+.list {
+  display: grid;
+  gap: var(--semantic-dimension-space-gap-xx-small);
+  max-block-size: min(23vh, 12em);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0 0 var(--semantic-dimension-space-gap-x-small);
+  list-style: none;
+}
+.list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--semantic-dimension-space-gap-small);
+  min-inline-size: 0;
+}
+.kind {
+  color: var(--semantic-color-text-secondary);
+}
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--semantic-color-text-primary);
+}
+.list li[data-status="running"] .status {
+  color: var(--semantic-color-text-information);
+}
+.list li[data-status="queued"] .status {
+  color: var(--semantic-color-text-warning);
+}

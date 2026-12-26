@@ -23,7 +23,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       return (await until(one.thing, (thing) => thing !== "", within("This device", c))) as MachineId;
     }, ctx);
     const h = await testHarness(server, {
-      plugins: [join(repo, "roam/async-workloads"), builtInPlugin("environments")],
+      plugins: [join(repo, "roam/async-workloads"), join(repo, "roam/todos"), builtInPlugin("environments")],
       settings: "agent thing",
       location: { machine: device, folder: dir } as Location,
     }, ctx);
@@ -63,6 +63,37 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       const afterCancel = await call({ action: "list", name: "sleeper" });
       assert.match(afterCancel.text, /cancelled/);
 
+      // A tool workload runs an active direct tool with exact arguments through Durable's ToolTask.
+      const toolStarted = await call({
+        action: "tool", tool: "todo", name: "checklist-tool",
+        args: { items: [{ text: "from async tool", status: "in_progress" }] },
+      });
+      assert.equal(toolStarted.isError, false, toolStarted.text);
+      const toolId = /^([a-f0-9]{10})\s/m.exec(toolStarted.text)?.[1];
+      assert.ok(toolId, toolStarted.text);
+      await sleep(250);
+      const toolShown = await call({ action: "show", id: toolId! });
+      assert.equal(toolShown.isError, false, toolShown.text);
+      assert.match(toolShown.text, /done/);
+      assert.match(toolShown.text, /from async tool/);
+
+      // An agent workload runs a hidden conversation on the current model and tools.
+      h.respond([
+        reply([fauxToolCall("async_workload", { action: "agent", task: "Reply with: agent answer", name: "agent-job" })], { stopReason: "toolUse" }),
+        reply("agent answer"),
+        reply("agent answer"),
+      ]);
+      assert.equal((await h.ask("Let an agent check", ctx)).status, "done");
+      const agentStarted = h.results().at(-1)!;
+      assert.equal(agentStarted.isError, false, agentStarted.text);
+      const agentId = /^([a-f0-9]{10})\s/m.exec(agentStarted.text)?.[1];
+      assert.ok(agentId, agentStarted.text);
+      await sleep(500);
+      const agentShown = await call({ action: "show", id: agentId! });
+      assert.equal(agentShown.isError, false, agentShown.text);
+      assert.match(agentShown.text, /done/);
+      assert.match(agentShown.text, /agent answer/);
+
       // Wake asks the conversation to continue when the job finishes.
       h.respond([
         reply([fauxToolCall("async_workload", { action: "shell", command: "sleep 0.15; printf 'woke'", name: "waker", wake: true })], { stopReason: "toolUse" }),
@@ -83,16 +114,18 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       assert.equal(woke, true);
       assert.equal(h.results().at(-1)?.isError, false);
 
-      // A worker restart marks an active job interrupted; its id is still known.
-      const long = await call({ action: "shell", command: "sleep 5", name: "restarting" });
+      // A detached shell job survives a worker restart and finishes while the new worker reattaches.
+      const long = await call({ action: "shell", command: "sleep 0.4; printf survived", name: "surviving" });
       assert.equal(long.isError, false, long.text);
       const restartId = /^([a-f0-9]{10})\s/m.exec(long.text)?.[1];
       assert.ok(restartId, long.text);
       await sleep(80);
       await h.restart(ctx);
-      const stale = await call({ action: "show", id: restartId! });
-      assert.equal(stale.isError, false, stale.text);
-      assert.match(stale.text, /interrupted/);
+      await sleep(550);
+      const survived = await call({ action: "show", id: restartId! });
+      assert.equal(survived.isError, false, survived.text);
+      assert.match(survived.text, /done/);
+      assert.match(survived.text, /survived/);
 
       assert.deepEqual(h.errors, []);
     } finally {
