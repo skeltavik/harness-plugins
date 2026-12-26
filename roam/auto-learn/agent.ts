@@ -1,14 +1,16 @@
 import {
-  allow, constant, deny, bool, type Context, contribute, type FacetHost, type PiRoamPrincipal, forbidden, invalid, type PersonId, until,
+  allow, constant, deny, bool, withCancel, type Context, contribute, type FacetHost, type PiRoamPrincipal, forbidden, invalid, type PersonId, until,
 } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
-  admitBySessionAccess, type ConversationId, defineDoc, defineExtension, defineSignal,
+  admitBySessionAccess, type ConversationId, defineDoc, defineSignal,
   type TaskId, WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
-  answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings,
+  answered, defineTool, HarnessPlugins, HeldThings, type OpenHarness, SessionHarness, SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
+import { memoryTools } from "./tools.ts";
+import { watchProfile } from "../shared/profile.ts";
 import { analyze } from "./deep.ts";
 import { Analysis, type Deep, type DeepResult, Command, Permission, type PermissionState, Result, Turn } from "./contract.ts";
 import { humanRun } from "./inputs.ts";
@@ -211,7 +213,30 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
         }, ctx);
       },
     });
-    self.contribute(HarnessPlugins, [defineExtension({ name: learn.id("tools"), tools: [tool] })]);
+    const full = memoryTools(tool,false);
+    if (process.env.HARNESS_TOOL_PROFILE !== "compact") {
+      self.contribute(HarnessPlugins, full);
+      return;
+    }
+    const compact = memoryTools(tool,true);
+    const tools = self.writable(full);
+    self.contribute(HarnessPlugins,tools);
+    const held = self.registry(HeldThings);
+    self.onLive(async ctx => {
+      const handle = await held.watch(ctx);
+      let active = withCancel(ctx);
+      function follow(value: typeof held.value) {
+        active.cancel();
+        const life = active = withCancel(ctx);
+        const publish = (on:boolean) => {
+          if (!life.context.abortSignal?.aborted) tools.set(on ? compact : full);
+        };
+        void watchProfile(value,life.context,publish).catch(()=>publish(false));
+      }
+      follow(handle.value);
+      handle.start(async call => follow(call.kind === "value" ? call.value : null));
+      try { await handle.closed; } finally { active.cancel(); }
+    });
   });
 
   host.serve(Permission, ({ conversation }, principal, _access, part) => {

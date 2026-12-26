@@ -85,7 +85,7 @@ export const features = ["recall", "reflect", "observations", "models", "pages",
   "view_remove", "timeline", "retire", "restore", "supersede", "purge", "entities", "relations", "alias",
   "unalias", "link", "unlink", "banks", "documents", "document_add", "document_remove", "knowledge", "analytics"] as const;
 export type Feature = typeof features[number];
-export const Command = obj({
+export const commandFields = {
   action: oneOf("status", "english_on", "english_off", "sweep", "deep_sweep", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict", ...features),
   target: opt(str({ max: 100 })), relation: opt(Predicate), title: opt(str({ max: 100 })), bank: opt(str({ max: 64 })),
   passage: opt(str({ max: 16000 })), budget: opt(int({ min: 32, max: 1800 })), asOf: opt(int({ min: 0 })),
@@ -94,7 +94,8 @@ export const Command = obj({
   id: opt(str({ max: 100 })), text: opt(str({ max: 240 })), query: opt(str({ max: 240 })),
   offset: opt(int({ min: 0 })), limit: opt(int({ min: 1, max: 20 })),
   event: opt(int({ min: 0 })), revision: opt(int({ min: 0 })), status: opt(oneOf("pending", "approved")),
-});
+};
+export const Command = obj(commandFields);
 export type Command = Static<typeof Command>;
 export const Result = obj({
   ok: bool(), message: str(), english: opt(bool()), records: opt(arr(RecordView)), used: opt(int()), enabled: opt(bool()), revision: opt(int()), notes: opt(arr(Memory)),

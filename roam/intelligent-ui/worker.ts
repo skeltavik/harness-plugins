@@ -27,7 +27,9 @@ const render = defineTool({
 	direct: true,
 	scope: "main",
 	replay: "unsafe",
-	description: guide,
+	description: process.env.HARNESS_TOOL_PROFILE === "compact"
+    ? 'Interactive answer; no secrets, visible in chat. One line per block, max 48, no JS/fences. Heading("Sales"), Text("Note"), Slider($n,"Count",1,10,1,2), Metric("Total",$n*4), Bars("Cost",["A","B"],[3,4]), Line, Table, Map, Flow, Check, Select, Number. Use real or labelled example data. Update with panel, base and append or source. Do not duplicate as text.'
+    : guide,
 	parameters: obj({
 		title: opt(str({ min: 1, max: 150 })),
 		source: opt(str({ min: 1, max: 24000 })),
