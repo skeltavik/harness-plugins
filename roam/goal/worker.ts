@@ -100,7 +100,7 @@ export default defineFacet(host => {
     };
     const tool = defineTool({
       name: "goal", direct: true, scope: "main", executionMode: "sequential",
-      description: "Main autonomous goal. Read status freely. Only start/replace (objective) or resume when asked; may run indefinitely. " +
+      description: "Main autonomous goal. Read status freely. Only start/replace (objective) or resume when asked for autonomous follow-through; may run indefinitely. " +
         "Both accept a positive main-answer token budget and guard (warn/pause on repetition; default off). Resume retains usage. " +
         "Complete after verification, block if stuck, pause to stop, clear to forget.",
       parameters: obj({

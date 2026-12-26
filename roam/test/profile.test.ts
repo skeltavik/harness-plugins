@@ -50,15 +50,17 @@ test("compact catalog: daily and nested actions share the same personal library"
         assert.equal(h.results().at(-1)?.isError,true);
         assert.match(h.results().at(-1)!.text,/direct tool/);
       }
+      const root=await (await h.harness(ctx)).durable.root(ctx);
+      const guide = async () => (await root.agent(ctx)).tools.find(t=>t.name==="render_ui")!.description;
+      assert.doesNotMatch(await guide(), /bram__intelligent_ui__panel__read/);
       const held=(await h.host.registry(HeldThings,ctx)).value!;
       const item=held.things.get(CodemodeKind.name)!.at(-1)!;
       await server.host.root(async scope=>{
         const edit=withTicks(await scope.get(CodemodeKind.contract,{thing:item.thing,workspace:item.workspace}),"edit")!;
         assert.equal(await edit.switchCodemode({on:false},scope),false);
       },ctx,{principal});
-      const root=await (await h.harness(ctx)).durable.root(ctx);
       for(let i=0;i<100;i++){
-        if(!(await root.agent(ctx)).tools.some(t=>t.name==="codemode"))break;
+        if(!(await root.agent(ctx)).tools.some(t=>t.name==="codemode") && (await guide()).includes("bram__intelligent_ui__panel__read"))break;
         await new Promise(resolve=>setTimeout(resolve,10));
       }
       h.respond([reply([fauxToolCall("auto_learn",{action:"list"})],{stopReason:"toolUse"}),reply("ok")]);
@@ -66,6 +68,7 @@ test("compact catalog: daily and nested actions share the same personal library"
       assert.doesNotMatch(h.sections().get("codemode")??"",/skeltavik__memory/);
       assert.match(h.results().at(-1)?.text??"",/Orion uses Bun/);
       assert.equal((await root.agent(ctx)).tools.filter(t=>t.name==="auto_learn").length,1);
+      assert.match(await guide(), /bram__intelligent_ui__panel__read/);
       assert.deepEqual(h.errors,[]);
     } finally {await h.close(ctx)}
   } finally {await server.close(ctx)}
