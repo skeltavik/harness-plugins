@@ -19,10 +19,8 @@ const key = "answer";
 
 const ask = defineTool({
   name: "ask_user_question", direct: true, scope: "main", executionMode: "sequential", replay: "safe",
-  description: "Ask the person when a decision matters and you cannot infer their preference. " +
-    "Pauses this run until they submit or cancel. Group 1–4 questions, each with a short header, 2–4 distinct " +
-    "choices with descriptions, optional Markdown preview, and optional multiSelect. Free text and notes are built in. " +
-    "Don't ask for secrets. Replies are visible in the session. Cancellation is not consent.",
+  description: "Pause for important choices you can't infer. Group 1–4 questions with short headers and 2–4 distinct options each. " +
+    "Optional Markdown preview and multiSelect; free text built in. Replies are session-visible. No secrets. Cancellation isn't consent.",
   parameters: obj({ questions: Questions }), structuredOutputSchema: Result,
   async execute({ questions }, api, ctx) {
     validate(questions);

@@ -26,7 +26,7 @@ function source(agent: Agent) {
 function loaderTool(enabled: () => boolean) {
   return defineTool({
     name: loader, direct: true, callers: ["model"],
-    description: "Read instructions for an exact name in the current compact skill index.",
+    description: "Load instructions by exact indexed skill name.",
     parameters: obj({ name: str() }),
     async execute({ name }, api, context) {
       if (!enabled()) throw forbidden("Dynamic Context is no longer enabled here.");

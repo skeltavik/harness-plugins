@@ -680,12 +680,9 @@ export default defineFacet((host) => {
       scope: "main",
       executionMode: "sequential",
       description:
-        "Manage background workloads in this session: shell commands (requires bash), one non-interactive direct tool with exact " +
-        "arguments, or a separate agent task on the current model and tools. Give each a short descriptive name; " +
-        "wake: true asks the conversation to summarize on completion. show with wake changes following. list, show (output tail) and " +
-        "cancel take an id or unique name. Plugin jobs expose status only. Tool and agent jobs live in the session's Durable harness; local Node shell jobs keep " +
-        "running in a detached runner if Pi Roam closes. Only start background work when the user asks for it; use " +
-        "wake: true when they ask to be told on completion, and do not poll.",
+        "Start only on request: shell (bash), one non-interactive direct tool with exact args, or an agent on current model/tools. " +
+        "Give a short name. If asked to notify, set wake:true; don't poll. List, show tail or cancel by id/unique name. " +
+        "Show with wake changes notifications. Plugin jobs: status only. Local Node shells can outlive Roam.",
       parameters,
       async execute(args, api, context: Context) {
         if (args.action === "list") return text(own.list(args.name));

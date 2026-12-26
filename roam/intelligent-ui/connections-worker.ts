@@ -50,7 +50,9 @@ export const connectedTool = (mayWork: (machine: string) => boolean) =>
 		replay: "unsafe",
 		executionMode: "sequential",
 		description:
-			"Show a verified read-only panel in this session using existing permissions. cloudflare: deployed Worker names, 24h requests, errors and CPU p99 via MCP. blender: shares the actual viewport PNG and scene inventory via MCP. terminal: session window list and open-live buttons, no commands or stored output. Only use when sharing that source with session readers is intended. Omit refresh for a new card; pass a previous key as refresh only to update the same source on request. No arbitrary API calls.",
+			"Only when sharing with session readers is intended. Read-only with existing permissions: cloudflare Workers + 24h requests, errors, CPU p99; " +
+			"blender viewport PNG + inventory (both MCP); terminal windows + live links, no commands/output. " +
+			"No arbitrary API calls. Omit refresh for new; pass prior key only for requested same-source updates.",
 		parameters: obj({ provider: Provider, refresh: opt(SnapshotKey) }),
 		structuredOutputSchema: obj({ key: SnapshotKey, provider: Provider, revision: int(), items: int() }),
 		subject(_args, outcome) {

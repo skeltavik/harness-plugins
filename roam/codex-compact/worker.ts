@@ -197,13 +197,9 @@ export function hooks(session: () => SessionSettings | null | undefined, account
   function control() {
     return defineTool({
       name: "codex_compact", direct: true, scope: "main", executionMode: "sequential",
-      description: "Manage Remote V2 for main and subagents. on/off, threshold and reset apply to all; " +
-        "v2 and status address main only. Read status freely. " +
-        "Status checks the latest committed summary or a specific summaryId; unverified does not imply native. " +
-        "Only change settings or request maintenance when asked. on/off detach checkpoints. " +
-        "threshold needs tokens (integer >=1024 or auto for 90%). reset clears cached state and unpauses, " +
-        "preserving settings. v2 queues one attempt before the next eligible request, not an immediate result. " +
-        "Only built-in Codex OAuth; maintenance uses quota.",
+      description: "Codex OAuth Remote V2 (uses quota). Main status: latest committed summary or summaryId; unverified ≠ native. " +
+        "Only change on request. Main v2 queues one attempt next eligible request. Main + subagents: on/off detach checkpoints, " +
+        "threshold takes tokens ≥1024 or auto (90%), reset clears cache and unpauses without changing settings.",
       parameters: obj({
         action: oneOf("status", "on", "off", "threshold", "v2", "reset"),
         summaryId: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),

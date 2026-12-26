@@ -100,10 +100,9 @@ export default defineFacet(host => {
     };
     const tool = defineTool({
       name: "goal", direct: true, scope: "main", executionMode: "sequential",
-      description: "Manage the main conversation's autonomous objective. Read status freely. " +
-        "Only start or resume when the person asks for autonomous follow-through; it can keep running without a limit. " +
-        "start replaces the goal and needs objective. Optional tokens is a positive main-answer budget for start or resume. " +
-        "Optional guard on start/resume: warn or pause on repetition; off by default. Resume keeps usage. Call complete after verification, block when stuck, pause to stop or clear to forget.",
+      description: "Main autonomous goal. Read status freely. Only start/replace (objective) or resume when asked; may run indefinitely. " +
+        "Both accept a positive main-answer token budget and guard (warn/pause on repetition; default off). Resume retains usage. " +
+        "Complete after verification, block if stuck, pause to stop, clear to forget.",
       parameters: obj({
         action: oneOf("status", "start", "pause", "resume", "clear", "complete", "block"),
         guard:opt(GuardMode), objective: opt(str({ min: 1, max: 16000 })), tokens: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),

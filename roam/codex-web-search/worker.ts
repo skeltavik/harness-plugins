@@ -56,17 +56,15 @@ export function searchTool(
 ) {
   return defineTool({
     name, direct: true, callers: ["model"],
-    description: "Search the public web via OpenAI Codex for current information and cite source URLs. " +
-      "Use only standalone public queries; never send private files, credentials, or conversation history.",
+    description: "Search via OpenAI Codex and cite URLs. Only standalone public queries (8 KiB total), never private files, credentials or chat history.",
     parameters: obj({
-      query: described(str({ min: 1, max: maxQueryChars }), "A public search query (8 KiB total across all queries)."),
-      additional_queries: opt(described(arr(str({ min: 1, max: 2000 }), { max: maxQueries - 1 }),
-        "Additional public queries for this request.")),
-      recency_days: opt(described(int({ min: 1, max: 3650 }), "Prefer results from the last N days.")),
+      query: str({ min: 1, max: maxQueryChars }),
+      additional_queries: opt(arr(str({ min: 1, max: 2000 }), { max: maxQueries - 1 })),
+      recency_days: opt(described(int({ min: 1, max: 3650 }), "Prefer the last N days.")),
       domains: opt(described(arr(str({ min: 1, max: 253, pattern: "^[A-Za-z0-9.-]+$" }), { max: maxDomains }),
-        "Restrict results to plain domains such as docs.python.org.")),
-      response_length: opt(described(oneOf(...responseLengths), "Requested length of the answer.")),
-      max_results: opt(described(int({ min: 1, max: maxResultsLimit }), "Maximum number of cited sources.")),
+        "Limit to bare domains, e.g. docs.python.org.")),
+      response_length: opt(oneOf(...responseLengths)),
+      max_results: opt(described(int({ min: 1, max: maxResultsLimit }), "Citation limit.")),
     }),
     async execute(params, api, context) {
       const signal = context.abortSignal;

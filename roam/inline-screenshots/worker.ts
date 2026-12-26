@@ -25,10 +25,8 @@ function layout({ mimeType, data }: Snapshot): Record<string, number> {
 
 const show = defineTool({
   name: "show_screenshot", direct: true, scope: "main", replay: "safe",
-  description: "Show a local screenshot or image inline in this chat. When the person asks to see screenshots, " +
-    "use this instead of replying with filenames, Markdown images or a widget. Call once per image, with an optional " +
-    "short caption. Use read to inspect without posting inline. Shares a snapshot with session readers; never share secrets. " +
-    "Accepts local paths only (PNG, JPEG, WebP or GIF), not URLs.",
+  description: "When asked to show a screenshot, post it inline with this tool, not paths, Markdown or widgets. " +
+    "One local PNG/JPEG/WebP/GIF per call, no URLs. Session-visible; never share secrets. Use read to inspect without posting.",
   parameters: obj({ path: str({ min: 1, max: 4096 }), caption: opt(str({ max: 240 })) }),
   structuredOutputSchema: obj({ screenshot: int({ min: 1 }) }),
   subject(_args, outcome) {
