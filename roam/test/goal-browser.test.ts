@@ -19,8 +19,11 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
     const provider = await testModelProvider(server, {
       workspace: pi, by: principal, script: [
-        callAnswer("goal", { action: "start", tokens: 50000, objective: "test the entire application" }),
-        callAnswer("goal", { action: "complete" }), "Verified.", callAnswer("goal", { action: "clear" }), "Cleared.",
+        callAnswer("goal", { action: "start", tokens: 50000, objective: "test the entire application",
+          milestones: ["Build succeeds", "Tests pass", "Smoke check"] }),
+        callAnswer("goal", { action: "complete", milestone: 1 }), callAnswer("goal", { action: "pause" }), "Paused.",
+        callAnswer("goal", { action: "resume" }), callAnswer("goal", { action: "complete", milestone: 2 }),
+        callAnswer("goal", { action: "complete", milestone: 3 }), "Verified.", callAnswer("goal", { action: "clear" }), "Cleared.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -35,7 +38,18 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     assert.equal(await browser.evaluate(node), null);
     await browser.type(field, "Test the entire application as a goal.");
     await browser.enter();
+    await browser.wait(`${node}?.dataset.goalStatus === "paused"`);
+    assert.match(await browser.evaluate<string>(`${node}.textContent`), /1\/3/);
+    await browser.click(badge);
+    await browser.wait('document.querySelector("[data-milestone=current]")');
+    assert.deepEqual(await browser.evaluate('Array.from(document.querySelectorAll("[data-milestone]"), e => e.dataset.milestone)'),
+      ["done", "current", "pending"]);
+    assert.match(await browser.evaluate<string>('document.querySelector("[aria-current=step]").textContent'), /Tests pass.*tokens/);
+    await browser.escape();
+    await browser.type(field, "Resume");
+    await browser.enter();
     await browser.wait(`${node}?.dataset.goalStatus === "complete"`);
+    assert.match(await browser.evaluate<string>(`${node}.textContent`), /3\/3/);
     assert.match(await browser.evaluate<string>(`${node}.textContent`), /50K/);
     assert.doesNotMatch(await browser.evaluate<string>(`${node}.textContent`), /entire application/);
     assert.equal(await browser.evaluate('document.querySelector("[data-composer-below] [data-goal-status]")'), null);

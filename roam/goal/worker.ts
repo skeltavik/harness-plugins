@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
-import { GuardMode, GoalStatus, Reading } from "./contract.ts";
+import { GuardMode, GoalStatus, Milestones, Reading } from "./contract.ts";
 import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, monitoring, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
@@ -16,7 +16,8 @@ import { goal } from "./plugin.ts";
 // from that exact control (including legacy controls) or replay from the log.
 export function goalPoints(open:()=>OpenHarness|undefined) {
   return durablePoints<Log>(goal.id("projection-v2"),open,
-    log=>({...log,state:log.state && {...log.state,objective:undefined}}),
+    log=>({...log,state:log.state && {...log.state,objective:undefined,
+      plan:log.state.plan && {ends:log.state.plan.ends}}}),
     async (raw,id,ctx)=>{
       const log=raw as Log;
       if (!log || typeof log!=="object" || Array.isArray(log)) return;
@@ -30,7 +31,14 @@ export function goalPoints(open:()=>OpenHarness|undefined) {
       if (!entry || entry.conversationId!==id || entry.id!==s.start) return;
       const start=event(entry,s.start);
       if (start?.kind!=="person" || start.command?.kind!=="start") return;
-      return {...log,state:{...s,objective:start.command.objective}};
+      const { objective, milestones } = start.command;
+      const ends = s.plan?.ends;
+      if (milestones) {
+        if (!Array.isArray(ends) || ends.length > milestones.length ||
+            (s.status === "complete") !== (ends.length === milestones.length) ||
+            ends.some((n,i) => !Number.isSafeInteger(n) || n < (ends[i-1] ?? 0) || n > s.used)) return;
+      } else if (s.plan) return;
+      return {...log,state:{...s,objective,plan:milestones && ends ? {titles:milestones,ends} : undefined}};
     });
 }
 export function history(boundary?: Boundary, sink?: Sink, points?:Checkpoints<Log>) {
@@ -100,15 +108,15 @@ export default defineFacet(host => {
     };
     const tool = defineTool({
       name: "goal", direct: true, scope: "main", executionMode: "sequential",
-      description: "Main autonomous goal. Read status freely. Only start/replace (objective) or resume when asked for autonomous follow-through; may run indefinitely. " +
-        "Both accept a positive main-answer token budget and guard (warn/pause on repetition; default off). Resume retains usage. " +
-        "Complete after verification, block if stuck, pause to stop, clear to forget.",
+      description: "Only start/replace (objective, optional milestones) or resume autonomy on request; potentially unlimited. " +
+        "Main-answer budget survives resume. Optional repetition guard. Read status freely. Verify before complete; block if stuck.",
       parameters: obj({
         action: oneOf("status", "start", "pause", "resume", "clear", "complete", "block"),
+        milestones: opt(Milestones), milestone: opt(int({ min: 1 })),
         guard:opt(GuardMode), objective: opt(str({ min: 1, max: 16000 })), tokens: opt(int({ min: 1, max: Number.MAX_SAFE_INTEGER })),
       }),
       structuredOutputSchema: obj({ goal: union([Reading, nul()]), note: opt(str()) }),
-      async execute({ action, objective, tokens, guard }, api, ctx) {
+      async execute({ action, objective, tokens, guard, milestones, milestone }, api, ctx) {
         const id = api.conversationId;
         const open = harness.value;
         if (!open || !main(id)) throw invalid("args", "Goal is only available in the main conversation.");
@@ -116,11 +124,19 @@ export default defineFacet(host => {
           throw invalid("args", "Only start takes a non-empty objective.");
         if ((tokens !== undefined || guard !== undefined) && action !== "start" && action !== "resume")
           throw invalid("args", "Only start and resume take tokens or guard.");
+        const titles = milestones?.map(title => title.trim());
+        if (titles && (action !== "start" || titles.some(title => !title)))
+          throw invalid("args", "Only start takes non-empty milestones.");
+        if (milestone !== undefined && action !== "complete")
+          throw invalid("args", "Only complete takes a milestone number.");
         const source = await open.durable.conversation(id, ctx);
         if (!source) throw invalid("args", "Conversation is not available.");
         const live = (await api.snapshot(LiveDoc, id, ctx))?.run;
         if (action !== "status") {
-          const command: Command = action === "start" ? { kind: action, objective: objective!.trim(), budget: tokens ?? null, ...(guard?{guard}:{}) }
+          const command: Command = action === "start" ? {
+            kind: action, objective: objective!.trim(), budget: tokens ?? null,
+            ...(titles ? { milestones: titles } : {}), ...(guard ? { guard } : {}),
+          } : action === "complete" && milestone !== undefined ? { kind: action, milestone, first: live?.first }
             : action === "resume" ? { kind: action, ...(tokens?{budget:tokens}:{}), ...(guard?{guard}:{}) } : { kind: action };
           const at = api.now();
           await api.commit(async tx => {
@@ -138,7 +154,15 @@ export default defineFacet(host => {
         }
         const log = await read(id, source, ctx);
         const note = action !== "status" && log.command?.note;
-        return answered({ goal: reading(log, live?.first, api.now()), ...(note ? { note } : {}) });
+        const result = { goal: reading(log, live?.first, api.now()), ...(note ? { note } : {}) };
+        // The next reminder already carries the current step. Avoid repeating the
+        // objective and coverage in the transcript; keep the full Code Mode result.
+        if (log.state?.plan && !note && (action === "start" || action === "complete" || action === "resume")) {
+          const { plan, status } = log.state;
+          return { output: [{ type: "text" as const, text: `${status} · ${plan.ends.length}/${plan.titles.length}` }],
+            structuredOutput: result };
+        }
+        return answered(result);
       },
     });
     self.contribute(HarnessPlugins, [defineExtension({
@@ -162,7 +186,8 @@ export default defineFacet(host => {
         if (!source) return null;
         const log = await read(id, source, ctx);
         const live = await open.durable.snapshot(LiveDoc, id, ctx);
-        return reading(log, live?.run?.first, Date.now());
+        const sample = reading(log, live?.run?.first, Date.now());
+        return sample && log.state?.plan ? { ...sample, plan: log.state.plan } : sample;
       },
     };
   }, { admit: admitBySessionAccess(GoalStatus) });

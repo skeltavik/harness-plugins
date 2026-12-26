@@ -1,3 +1,7 @@
+## [0.4.0]
+
+- Add optional sequential milestones with one shared budget, current-only reminders and per-milestone usage in the footer.
+
 ## [0.3.0]
 
 - Manage objectives with the native `goal` tool instead of slash commands. Preserve existing objectives and the footer.

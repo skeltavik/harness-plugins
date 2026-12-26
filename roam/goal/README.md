@@ -4,11 +4,26 @@ Ask the main agent in plain language: “Keep working until all tests pass, with
 
 ## Agent tool
 
-The main agent can call `goal` directly or in Code Mode, e.g. `await tools.goal({action: "status"})`. The response contains the goal (meter and elapsed milliseconds) or null, and an optional note.
+The main agent can call `goal` directly or in Code Mode, e.g. `await tools.goal({action: "status"})`. The structured response contains the goal (meter and elapsed milliseconds) or null, and an optional note. For milestone goals, successful start, resume and completion calls show only status and verified/total in the direct transcript.
 
 - `start` replaces the current goal. Supply `objective` and optionally a positive integer `tokens`.
 - `status` only reads. `pause` stops automatic continuation; `resume` retains usage and optionally sets a new **total** token threshold.
 - `complete` records verified work, `block` records a blocker. Both end automatic continuation. `clear` removes the goal, not the transcript.
+
+## Optional milestones
+
+“Keep working until the release is verified. Use milestones for the build, tests and smoke check, with 50,000 tokens total.”
+
+```js
+await tools.goal({action: "start", objective: "Verify the release", tokens: 50000,
+  milestones: ["Build succeeds", "Tests pass", "Smoke check passes"]})
+// After verifying the build:
+await tools.goal({action: "complete", milestone: 1})
+```
+
+Only `start` takes a flat, ordered list of 1–20 short labels (up to 120 characters each). Use Todos for detailed steps. Keep the overall acceptance criteria in the objective. After verifying each milestone, call `complete` with its **one-based** number. This advances one step; the last call certifies the whole objective too. Missing, stale or out-of-order numbers do not advance. For these goals a legacy `Goal: complete` text marker pauses rather than skipping verification. Block, pause and resume retain progress and usage. Start replaces both.
+
+The footer shows verified/total. Open the flag for the list and reported main-answer tokens per milestone (differences between completion readings, not separate budgets). Only the current number, total and label are added to the reminder and meter, not the whole list. The original start call remains in conversation history. No extra planning model, continuation loop or polling. Goals without milestones still use plain `complete`.
 
 ## Runtime
 

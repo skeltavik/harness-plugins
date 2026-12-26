@@ -5,7 +5,7 @@ import { catalog } from "./catalog.ts";
 import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
 import { owner, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage as reply, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-roam/v1/worker";
-import { answerEvent, GoalEntry, FOLLOW, meter, parse, reading, reduce, type Log } from "../goal/engine.ts";
+import { answerEvent, GoalEntry, FOLLOW, meter, parse, prompt, reading, reduce, type Log } from "../goal/engine.ts";
 import { goalPoints, history } from "../goal/worker.ts";
 import { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
@@ -111,8 +111,11 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
         return meter(await history()(root.id, root, ctx));
       }
       assert.equal(await ask("normal", "hello"), null);
+      const bad = [[], ["   "], ["x".repeat(121)], Array(21).fill("step")];
+      assert.equal(await ask("Invalid plan", ...bad.map(milestones => ({ action:"start", objective:"Check", milestones })), "Rejected."), null);
+      assert.ok(h.results().slice(-bad.length).every(r => r.isError));
       const done = await ask("Build it", {action:"start", objective:"Build it"}, "first step", {action:"complete"}, "Verified.");
-      assert.match(prompts[2]!, /Goal mode/);
+      assert.match(prompts.at(-3)!, /Goal mode/);
       assert.equal(done?.status, "complete");
       assert.equal(done?.rounds, 1);
       const harness=await h.harness(ctx);
@@ -271,13 +274,14 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
         const msg=reply([fauxToolCall(name,args)],{stopReason:"toolUse"});
         return msg;
       };
-      h.respond([call("goal",{action:"start",objective:"release",guard:"warn"}),
+      h.respond([call("goal",{action:"start",objective:"release",guard:"warn",milestones:[" Build ","Test"]}),
         call("todo",{items:[{text:"check",status:"in_progress"}]}),
         call("goal",{action:"start",objective:" "}),
         call("todo",{items:[{text:"check",status:"completed"}]}),
-        call("goal",{action:"pause"}),reply("Waiting.")]);
+        call("goal",{action:"complete",milestone:1}),call("goal",{action:"pause"}),reply("Waiting.")]);
       assert.equal((await h.ask("Work until pause",ctx)).status,"done");
-      assert.deepEqual(h.results().slice(-5).map(r=>!!r.isError),[false,false,true,false,false]);
+      assert.deepEqual(h.results().slice(-6).map(r=>!!r.isError),[false,false,true,false,false,false]);
+      assert.equal(h.results().at(-2)!.text,"active · 1/2");
       const state=(await history()(root.id,root,ctx)).state!;
       const receipts=async (source:typeof root,after:number)=>{
         const rows=(await source.entries({order:"descending"},64,undefined,ctx)).items;
@@ -286,7 +290,8 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       };
       // The scripted provider estimates usage on dispatch, not from the supplied reply.
       const before=await receipts(root,state.start);
-      assert.equal(before.length,4);
+      assert.equal(before.length,5);
+      assert.deepEqual(state.plan,{titles:["Build","Test"],ends:[before.slice(1).reduce((a,b)=>a+b,0)]});
       assert.equal(state.used,before.reduce((a,b)=>a+b,0));
       assert.equal(state.status,"paused");
       const {CompactionTask}=await import("@earendil-works/pi-roam/v1/worker");
@@ -299,7 +304,12 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       assert.ok(outcome.status==="completed" && outcome.result.submissionId);
       assert.ok((await (await store.submission(outcome.result.submissionId,ctx))!.wait(ctx)).entry);
       await h.restart(ctx);
-      h.respond([call("goal",{action:"resume"}),call("goal",{action:"complete"}),reply("Verified.")]);
+      h.respond([call("goal",{action:"resume"}),({messages})=>{
+        const reminder=JSON.stringify(messages.at(-1));
+        assert.match(reminder,/2\/2: Test/);
+        assert.doesNotMatch(reminder,/Build/);
+        return call("goal",{action:"complete",milestone:2});
+      },reply("Verified.")]);
       assert.equal((await h.ask("Resume",ctx)).status,"done");
       const fresh=await (await h.harness(ctx)).durable.root(ctx);
       const end=(await history()(fresh.id,fresh,ctx)).state!;
@@ -307,7 +317,12 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       const after=await receipts(fresh,end.armed);
       assert.equal(after.length,1);
       assert.equal(end.used,state.used+after[0]);
-      assert.equal(JSON.parse(h.results().at(-1)!.text).goal.meter.used,end.used);
+      assert.equal(h.results().at(-1)!.text,"complete · 2/2");
+      assert.deepEqual(end.plan?.ends,[state.plan!.ends[0],end.used]);
+      if (process.env.HARNESS_PROJECTIONS!=="off" && process.env.HARNESS_CHECKPOINTS!=="off") {
+        const open=await h.harness(ctx);
+        assert.deepEqual((await goalPoints(()=>open).load(fresh.id,ctx))?.value.state?.plan,end.plan);
+      }
       assert.deepEqual(h.errors,[]);
     } finally {await h.close(ctx)}
   } finally {await server.close(ctx)}
@@ -337,4 +352,46 @@ test("signature whitespace normalization stays compatible with stored progress",
     const old = createHash("sha256").update(text.replace(/\s+/gu, " ").trim()).digest("hex").slice(0,32);
     assert.equal(signature(text), old);
   }
+});
+
+test("milestones: compact current-only reminders, ordered verification and one shared budget", () => {
+  const start = (milestones?: string[]) => reduce({}, {kind:"person", id:1,
+    command:{kind:"start", objective:"Release", budget:100, milestones}});
+  const finish = (s:Log, milestone?:number) => reduce(s, {kind:"person", id:3, command:{kind:"complete", milestone}});
+  const plain = start();
+  assert.doesNotMatch(prompt(plain,1)!, /milestone/i);
+  assert.equal(finish(plain).state?.status, "complete");
+  assert.equal(finish(plain,1).state?.status, "active");
+  const many = start(["Build", ...Array(19).fill("hidden".repeat(20))]);
+  assert.doesNotMatch(prompt(many,1)! + JSON.stringify(reading(many,1,1)), /hidden/);
+  assert.match(prompt(many,1)!, /1\/20: Build/);
+  assert.ok(prompt(many,1)!.length - prompt(plain,1)!.length < 80);
+  const first = reduce(start(["Build", "Test"]), {kind:"answer", tokens:40});
+  for (const n of [undefined, 2, 3]) {
+    const rejected = finish(first,n);
+    assert.ok(rejected.command?.note);
+    assert.deepEqual(rejected.state,first.state);
+  }
+  const stale = reduce(first,{kind:"person",id:5,command:{kind:"complete",milestone:1,first:4}});
+  assert.deepEqual(stale.state,first.state);
+  const legacy = reduce(first,answerEvent(reply("Goal: complete")));
+  assert.equal(legacy.state?.status,"paused");
+  assert.deepEqual(legacy.state?.plan?.ends,[]);
+  const second = finish(first,1);
+  assert.deepEqual(second.state?.plan?.ends,[40]);
+  assert.equal(meter(second,1)?.milestone,"2/2: Test");
+  assert.doesNotMatch(prompt(second,1)!,/Build/);
+  assert.deepEqual(finish(second,1).state,second.state);
+  const limited = reduce(second,{kind:"answer",tokens:65});
+  assert.equal(limited.state?.status,"budget");
+  assert.deepEqual(finish(limited,2).state,limited.state);
+  assert.equal(person(limited,"/goal resume",4).state?.status,"budget");
+  const resumed = person(limited,"/goal resume --tokens 200",5);
+  assert.equal(meter(resumed,5)?.milestone,"2/2: Test");
+  const end = finish(reduce(resumed,{kind:"answer",tokens:10}),2);
+  assert.equal(end.state?.status,"complete");
+  assert.deepEqual(end.state?.plan?.ends,[40,115]);
+  assert.equal(meter(end,5)?.milestone,undefined);
+  assert.equal(person(second,"/goal new").state?.plan,undefined);
+  assert.equal(person(second,"/goal clear").state,undefined);
 });
