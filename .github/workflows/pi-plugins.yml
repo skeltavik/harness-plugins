@@ -113,7 +113,7 @@ jobs:
           trap 'rm -f "$metadata"' EXIT
           curl --fail --silent --show-error --retry 3 --max-time 20 --output "$metadata" \
             'https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest'
-          version="$(node pi/compat/prepare-latest.mjs "$metadata")"
+          version="$(node pi/compat/prepare-latest.mjs "$metadata" pi/codex-compact)"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
       - name: Install Proton Pass locked dependencies

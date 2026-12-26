@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { resolve } from "node:path";
-import { repoRoot, verifyPiCatalog, verifyPiHostDependencies } from "./repo-inventory.mjs";
+import { resolve, dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { repoRoot, piPluginDirs, verifyPiCatalog, verifyPiHostDependencies } from "./repo-inventory.mjs";
 
 const cli = ["pi/compat/repo.mjs"];
 const run = (...args) => execFileSync(process.execPath, [...cli, ...args], { encoding: "utf8" });
@@ -61,4 +63,42 @@ test("rejects unknown filters and malformed calls", () => {
 	assert.notEqual(reject("check", "pi/typo").status, 0);
 	assert.notEqual(reject("list", "pi", "extra").status, 0);
 	assert.notEqual(reject("verify", "pi").status, 0);
+});
+
+test("scoped latest-host preparation leaves the independently locked Proton Pass package unchanged", () => {
+	const root = mkdtempSync(resolve(tmpdir(), "harness-prepare-"));
+	try {
+		const copy = relative => {
+			const target = resolve(root, relative);
+			mkdirSync(dirname(target), { recursive: true });
+			copyFileSync(resolve(repoRoot, relative), target);
+		};
+		for (const file of ["package.json", "pi/compat/prepare-latest.mjs", "pi/compat/plugin-dirs.mjs",
+			"pi/compat/repo-inventory.mjs"]) copy(file);
+		for (const path of piPluginDirs) {
+			copy(path + "/package.json");
+			copy(path + "/bun.lock");
+			const manifest = JSON.parse(readFileSync(resolve(root, path, "package.json"), "utf8"));
+			for (const entry of manifest.pi.extensions) copy(path + "/" + entry);
+		}
+		const version = "999.0.0";
+		const metadata = resolve(root, "fixture.json");
+		writeFileSync(metadata, JSON.stringify({ name: "@earendil-works/pi-coding-agent", version,
+			dependencies: { "@earendil-works/pi-ai": version, "@earendil-works/pi-tui": version } }));
+		const prepare = (only = []) => spawnSync(process.execPath, [
+			resolve(root, "pi/compat/prepare-latest.mjs"), metadata, ...only,
+		], { encoding: "utf8", cwd: root });
+		const read = file => readFileSync(resolve(root, file), "utf8");
+		const locked = read("pi/proton-pass/package.json"), lockfile = read("pi/proton-pass/bun.lock");
+		const agent = "@earendil-works/pi-coding-agent";
+		assert.notEqual(prepare(["pi/typo"]).status, 0);
+		const result = prepare(["pi/codex-compact"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(result.stdout.trim(), version);
+		assert.equal(JSON.parse(read("pi/codex-compact/package.json")).devDependencies[agent], version);
+		assert.equal(read("pi/proton-pass/package.json"), locked);
+		assert.equal(read("pi/proton-pass/bun.lock"), lockfile);
+		assert.equal(prepare().status, 0);
+		assert.equal(JSON.parse(read("pi/proton-pass/package.json")).devDependencies[agent], version);
+	} finally { rmSync(root, { recursive: true, force: true }); }
 });

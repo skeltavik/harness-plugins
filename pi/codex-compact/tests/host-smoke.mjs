@@ -19,7 +19,9 @@ if (process.argv[2] !== '--isolated') {
     execFileSync('git', ['archive', '--output', archive, 'HEAD', 'package.json', 'pi'], { cwd: repo });
     execFileSync('tar', ['-xf', archive, '-C', join(root, 'package')]);
     execFileSync(process.execPath, [here, '--isolated', ...process.argv.slice(2)], {
-      cwd: join(root, 'workspace'), timeout: 20000, stdio: 'inherit',
+      // The cold SDK import, local install and catalog checks share this watchdog.
+      // Hosted Intel macOS can approach 20s even when every assertion passes.
+      cwd: join(root, 'workspace'), timeout: 60000, stdio: 'inherit',
       env: {
         PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
         HOME: root, TMPDIR: root, PI_CODING_AGENT_DIR: join(root, 'profile'),
@@ -90,7 +92,9 @@ if (process.argv[2] !== '--isolated') {
         assert.deepEqual(cancelled.details, {code:'cancelled'});
         const headless = await pass[0].execute('fixture', {action:'ssh'}, undefined, undefined, {mode:'rpc', hasUI:true});
         assert.deepEqual(headless.details, {code:'tui'});
-        const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, {mode:'tui', hasUI:true});
+        // The status workflow requires an actual dialog interface, not just hasUI.
+        // Reuse the inert TUI fixture; no real user, credentials or bridge connection.
+        const status = await pass[0].execute('fixture', {action:'status'}, undefined, undefined, tui);
         assert.deepEqual(status.details, {code:'config'}); // bridge found via the installed package, no credentials
       }
       await f.session.prompt('Offline fixture');
