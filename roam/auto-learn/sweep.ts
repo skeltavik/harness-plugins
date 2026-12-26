@@ -1,3 +1,4 @@
+import { alreadyKnown } from "./deep.ts";
 import type { Book } from "./dream.ts";
 import { direct, equivalent, sentences } from "./dream.ts";
 import type { Atlas, Harvest, Policy, Snapshot } from "./contract.ts";
@@ -33,7 +34,7 @@ export function importDrafts(graph: Snapshot, atlas: Atlas, policy: Policy, scan
     omitted += batch.omitted;
     for (const text of batch.candidates) {
       if (screen(text, policy).action !== "allow" || !sentences(text).includes(text)) { omitted++; continue; }
-      if (known.some(previous => equivalent(previous, text))) { duplicates++; continue; }
+      if (alreadyKnown(text, known) || known.some(previous => equivalent(previous, text))) { duplicates++; continue; }
       const updated = added < 100 && change(next, { action: "add", text, revision: next.revision }, now, "agent");
       if (!updated) { omitted++; continue; }
       next = updated;

@@ -8,6 +8,7 @@ import { screen } from "./defense.ts";
 import { workWords, reminder } from "./thoughts.ts";
 import { learn } from "./plugin.ts";
 import { serveAgent } from "./agent.ts";
+import { eligible } from "./deep.ts";
 import { candidates } from "./sweep.ts";
 import { type Harvest, Historical, type Recall, Reflection, type Review, Turn } from "./contract.ts";
 import { MAX_TURNS, sentences } from "./dream.ts";
@@ -57,7 +58,7 @@ export default defineFacet(host => {
     const harness = part.registry(SessionHarness);
     const settings = part.registry(SessionSettings);
     return {
-      async scan({ person, after, before, policy }, ctx) {
+      async scan({ person, after, before, policy, deep }, ctx) {
         const open = await until(harness, value => !!value, ctx);
         if (!open || open.closing) return null;
         await open.ready(ctx);
@@ -79,7 +80,8 @@ export default defineFacet(host => {
             const input = humanInput(entry);
             if (!input || input.author.person !== person || !(input.at > after && input.at <= before)) continue;
             batch.inputs++;
-            for (const text of candidates(input.text, policy)) {
+            const choices = deep ? (eligible(input.text, policy) ? [input.text] : []) : candidates(input.text, policy);
+            for (const text of choices) {
               if (batch.candidates.length < 128) batch.candidates.push(text);
               else batch.omitted++;
             }

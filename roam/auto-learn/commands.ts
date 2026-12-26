@@ -2,7 +2,7 @@ import { features, type Command, type Feature, type Result, type Snapshot } from
 import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
 
 const browse = ["status", "query", "event", "offset", "limit"];
-const options: Record<Exclude<Command["action"], Feature | "sweep">, string[]> = {
+const options: Record<Exclude<Command["action"], Feature | "sweep" | "deep_sweep">, string[]> = {
   status: [], thoughts: [], thoughts_on: [], thoughts_off: [], verdict: ["id", "verdict"], defense: [], defense_set: ["policy"], enable: [], pause: [], dream_on: [], dream_off: [], dream_now: [], history: ["offset", "limit"],
   list: browse, search: browse, graph: browse, inspect: ["id", "event"],
   add: ["text"], edit: ["text", "id"], approve: ["id"], forget: ["id"],
@@ -19,7 +19,7 @@ const fold = (text: string) => text.normalize("NFKC").toLowerCase();
 export function command(s: Snapshot, c: Command, now: number): { snapshot: Snapshot; result: Result } {
   const fail = (message: string) => ({ snapshot: s, result: { ok: false, message } });
   const { action, event, offset = 0, limit = 10 } = c;
-  if (action === "sweep") return fail("Requires a confirmed historical sweep.");
+  if (action === "sweep" || action === "deep_sweep") return fail("Requires a confirmed historical sweep.");
   if (features.some(f => f === action)) return fail("Requires the personal atlas.");
   if (!Object.hasOwn(options, action) || Object.entries(c).some(([field, value]) => value !== undefined &&
       field !== "action" && field !== "revision" && !options[action as keyof typeof options].includes(field))) {

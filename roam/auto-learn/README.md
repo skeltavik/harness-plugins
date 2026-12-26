@@ -21,6 +21,14 @@ Local Dutch/English rules select explicit memories, stated preferences, recurrin
 
 The sweep can include pre-activation text. A destructive memory edit, pause or prior review reset conservatively limits history for the entire person to the latest safety boundary. Incomplete activation history can also limit coverage. A concurrent library revision change rejects the import. Inaccessible or timed-out sessions are skipped, not retried. No permanent scan queue or extra transcript is kept.
 
+### Optional AI sweep
+
+Ask explicitly for an AI comparison of historical chats (`deep_sweep` with no other fields). **Separate confirmation every time**; the panel identifies the current session’s model and provider. This is not a local-only operation. It combines your screened messages across eligible sessions and sends them to this one provider, which may process or log them. An already-submitted call cannot be recalled. No automatic follow-ups or retries. The local sweep and ongoing Dreaming remain separate.
+
+- The same author, access, history cutoff and consent protections apply. Unlike local rules, short questions can be evidence. Use only intact single-part text up to 240 characters. Reject sensitive, redacted, control-like or quoted input conservatively. These filters can miss private content; do not consent if that is a concern.
+- Newest 128 eligible messages per chat, interleaved across chats and deduplicated. One extra tool-free inference, at most 240 distinct messages and 32,000 characters of source text plus prompt and JSON framing, 1,600 output tokens, no previous conversation, titles, IDs, notes, attachments or tool results. The attempt is claimed before remote work. May use quota or incur charges independently of Dreaming. No request when fewer than two messages qualify.
+- The model proposes at most 12 groups. Each needs two to six separate supporting messages, a matching keyword in each and a verbatim topic phrase. Only the phrase and a fixed Dutch category label become a draft. No free-form model prose or transcript copy is retained by Auto-Learn. Labels are hypotheses, not facts or permissions. Equivalent or already-covered topics are skipped. Review in the app before approval. The caller gets aggregate counts only.
+
 ## Start in chat
 
 Ask the main agent in an ordinary conversation. For example:

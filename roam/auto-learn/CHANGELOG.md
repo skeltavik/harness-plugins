@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0]
+
+- Add separately confirmed historical AI analysis for project, technology and preference patterns across live sessions. One bounded tool-free request, local filtering, evidence validation and draft-only results. No change to automatic learning or the local-only sweep.
+
 ## [0.5.0]
 
 - Add a separately confirmed, local historical sweep of the requesting person's main chats. Filter and deduplicate candidates before adding drafts, with access rechecks and a privacy cutoff after edits and deletions.

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BACKGROUND_CONTEXT as ctx, withTicks } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as ctx, sessionOf, withTicks } from "@earendil-works/pi-roam/v1";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { callAnswer, ids, testModelProvider, TEST_MODEL_PROVIDER, BROWSER_SKIP, DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
@@ -153,6 +153,8 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
     const provider = await testModelProvider(server, {
       workspace: pi, by: principal, script: [
+        // A fresh completion has no prior assistant turns, so faux returns script[0].
+        '[{"kind":"project","topic":"Orion","refs":[0,1]}]',
         callAnswer("auto_learn", { action: "enable" }),
         callAnswer("auto_learn", { action: "add", text: "Tangent builds with Bun." }),
         callAnswer("auto_learn", { action: "list" }), "Draft ready.",
@@ -168,6 +170,8 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
           sensitive_data: "block", base64_decode: "block", detect_secrets: "redact", eu_pii: "redact", exclude: [],
         } }), "Policy updated.",
         callAnswer("auto_learn", { action: "sweep" }), "Sweep complete.",
+        callAnswer("auto_learn", { action: "deep_sweep" }), "AI declined.",
+        callAnswer("auto_learn", { action: "deep_sweep" }), "AI done.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -185,6 +189,8 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     const snapshot = () => server.host.root(async c =>
       withTicks(await c.get(Brain, {}), "review")!.snapshot.value, ctx, { principal });
     await page.open(`/w/${pi}/${workspace}`);
+    await send("Show example JSON.");
+    await browser.wait('document.body.innerText.includes("Orion")');
     await send("Enable learning, add Tangent builds with Bun and list my notes.");
     await confirm("enable", "allow", "Draft ready.");
     const s = await snapshot();
@@ -218,6 +224,29 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await send("Review my historical messages.");
     await confirm("sweep", "allow", "Sweep complete.");
     assert.deepEqual((await snapshot()).nodes.map(n => [n.text, n.status]), [["I prefer compact charts.", "pending"]]);
+    await send("Compare earlier chats with AI.");
+    await confirm("deep_sweep", "deny", "AI declined.");
+    assert.equal((await snapshot()).nodes.length, 1);
+    // The second supporting question exists only in another real session.
+    await server.host.root(async c => {
+      const by = { kind: "person", person: principal.person } as const;
+      const { workspace: peer } = await makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+        workspace: pi, name: "Other", by,
+        input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+      }, c);
+      const agent = await c.get(SessionControl, { session: sessionOf(peer) });
+      await agent.send({ author: { ...by, name: principal.name }, text: "How are Orion tests going?", requestId: "peer" }, c);
+      for (let i = 0; ; i++) {
+        const result = await agent.answer({ entries: 12 }, c);
+        if (result.answers.length && result.state === "idle") break;
+        if (i >= 200) throw new Error("Missing peer answer");
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }, ctx);
+    await send("Could we also check Orion builds?");
+    await confirm("deep_sweep", "allow", "AI done.");
+    assert.deepEqual((await snapshot()).nodes.map(n => [n.text, n.status]),
+      [["I prefer compact charts.", "pending"], ["Terugkerend project: Orion", "pending"]]);
     assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

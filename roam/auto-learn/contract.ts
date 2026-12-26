@@ -86,7 +86,7 @@ export const features = ["recall", "reflect", "observations", "models", "pages",
   "unalias", "link", "unlink", "banks", "documents", "document_add", "document_remove", "knowledge", "analytics"] as const;
 export type Feature = typeof features[number];
 export const Command = obj({
-  action: oneOf("status", "sweep", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict", ...features),
+  action: oneOf("status", "sweep", "deep_sweep", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict", ...features),
   target: opt(str({ max: 100 })), relation: opt(Predicate), title: opt(str({ max: 100 })), bank: opt(str({ max: 64 })),
   passage: opt(str({ max: 16000 })), budget: opt(int({ min: 32, max: 1800 })), asOf: opt(int({ min: 0 })),
   verdict: opt(Verdict),
@@ -104,7 +104,7 @@ export type Result = Static<typeof Result>;
 
 // No target person in params. Only the authenticated person's graph is readable.
 export const Brain = learn.remote("brain", {
-  version: 5, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
+  version: 6, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
   state: { snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
   methods: {
     explore: method(Command, Result),
@@ -116,11 +116,11 @@ export const Brain = learn.remote("brain", {
   ticks: { review: { gives: ["explore", "snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
 });
 
-export const Pending = obj({ task: int(), person: PersonId, sweep: opt(bool()), dreaming: opt(bool()), thinking: opt(bool()), policy: opt(Policy) });
+export const Pending = obj({ task: int(), person: PersonId, deep: opt(ModelChoice), sweep: opt(bool()), dreaming: opt(bool()), thinking: opt(bool()), policy: opt(Policy) });
 export const PermissionState = obj({ pending: union([Pending, nul()]) });
 export type PermissionState = Static<typeof PermissionState>;
 export const Permission = learn.remote("permission", {
-  version: 4, params: { session: SessionId, conversation: ConversationKey },
+  version: 5, params: { session: SessionId, conversation: ConversationKey },
   hostAddress: ({ session }) => Session({ session }), admission: obj({}),
   state: { current: PermissionState }, methods: { respond: method(obj({ task: int(), allow: bool() })) },
   ticks: { read: { gives: ["current"] }, send: { gives: ["respond"] } },
@@ -146,20 +146,33 @@ export const Reflection = learn.remote("reflection", {
   methods: { review: method(DreamRequest, union([Review, nul()])) },
 });
 
+// No prompt or transcript in the tool arguments, receipts or return value.
+export const Deep = obj({ conversation: ConversationKey, model: ModelChoice, task: int() });
+export type Deep = Static<typeof Deep>;
+export const DeepResult = obj({
+  json: str({ max: 8192 }), usage: opt(obj({ input: int(), output: int(), costMicros: int() })),
+});
+export type DeepResult = Static<typeof DeepResult>;
+export const Analysis = learn.remote("analysis", {
+  version: 1, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
+  methods: { analyze: method(obj({ deep: Deep, rows: arr(str({ max: 240 })) }), union([DeepResult, nul()])) },
+});
+
 // Server-only. No transcript API: only screened candidates from one person's own inputs.
 export const Harvest = obj({ inputs: int(), omitted: int(), candidates: arr(str({ max: 240 })) });
 export type Harvest = Static<typeof Harvest>;
 export const Historical = learn.remote("historical", {
-  version: 1, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
-  methods: { scan: method(obj({ person: PersonId, after: int(), before: int(), policy: Policy }), union([Harvest, nul()])) },
+  version: 2, params: { session: SessionId }, hostAddress: ({ session }) => Session({ session }), admission: obj({}),
+  methods: { scan: method(obj({ person: PersonId, after: int(), before: int(), policy: Policy, deep: opt(bool()) }), union([Harvest, nul()])) },
 });
 
 // Only the matching worker can report a human-authored input to the server.
 export const Turn = learn.remote("turn", {
-  version: 5, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
+  version: 6, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
   methods: {
     suggest: method(obj({ author: PresentPerson, cue: Cue }), union([Quote, nul()])),
     agent: method(obj({ author: PresentPerson, command: Command }), Result),
+    deep: method(obj({ author: PresentPerson, deep: Deep, revision: int() }), Result),
     completed: method(obj({ author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
     eligible: method(obj({ person: PersonId, at: int() }), bool()),
     process: method(obj({

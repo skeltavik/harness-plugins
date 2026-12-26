@@ -4,7 +4,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { PI_WORKSPACE, RolePlaces, sessionOf } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { type Harvest, Historical } from "./contract.ts";
+import { grounded, sample } from "./deep.ts";
+import { Analysis, Deep, type DeepResult, type Harvest, Historical } from "./contract.ts";
 import { barrier, importDrafts } from "./sweep.ts";
 import { PersonsRemoved, ServerRuntime, SessionAccess, callerKey } from "@earendil-works/pi-roam/v1/server";
 import { audit, defaults, screen, validPolicy } from "./defense.ts";
@@ -44,8 +45,8 @@ const Atlases = learn.document("atlas", {
   schema: Atlas, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: emptyAtlas,
 });
 const Store = learn.local("store", {
-  version: 5, params: {}, members: {
-    sweep: method(obj({ author: PresentPerson, session: SessionId, revision: int() }), Result),
+  version: 6, params: {}, members: {
+    sweep: method(obj({ author: PresentPerson, session: SessionId, revision: int(), deep: opt(Deep) }), Result),
     atlases: keyed(Atlas), libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
     completed: method(obj({ session: SessionId, author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
     remove: method(obj({ person: PersonId })),
@@ -138,6 +139,7 @@ export default defineFacet(host => {
     const reminders = self.document(Reminders);
     const runtime = self.registry(ServerRuntime);
     let wake = () => {};
+    const analyzing = new Map<string, AbortController>();
     const running = new Map<string, AbortController>();
 
     async function run(person: string, ctx: Context) {
@@ -257,13 +259,14 @@ export default defineFacet(host => {
       }
     });
     function notify(person: string, action: string) {
+      if (["pause", "forget", "edit", "defense_set", "retire", "supersede", "purge"].includes(action)) analyzing.get(person)?.abort();
       if (["edit", "forget", "pause", "defense_set"].includes(action) || Object.hasOwn(mutations, action)) catalog.clear(person);
       if (["dream_off", "pause", "forget", "edit", "retire", "supersede", "purge"].includes(action)) running.get(person)?.abort();
       if (action.startsWith("dream_") || action === "pause") wake();
     }
     return {
       atlases, libraries, books, protections, reminders,
-      sweep: async ({ author, session: origin, revision }, ctx) => {
+      sweep: async ({ author, session: origin, revision, deep }, ctx) => {
         const { person } = author;
         const principal = { kind: "person", ...author } as const;
         const stale = { ok: false, message: "Memory or access changed. No historical drafts saved." };
@@ -284,7 +287,7 @@ export default defineFacet(host => {
           const caller = await access(origin);
           const valid = () => caller.state.value.kind === "live" && caller.answer.value?.ticks.includes("read") &&
             caller.answer.value.ticks.includes("send");
-          const rows: { result: Harvest; readable: () => boolean }[] = [];
+          const rows: { result: Harvest; readable: () => boolean; ref: typeof caller }[] = [];
           // Hold access (not workers) through commit. Release each worker before opening the next one.
           for (const session of sessions) {
             scope.abortSignal?.throwIfAborted();
@@ -297,11 +300,40 @@ export default defineFacet(host => {
                 ...(scope.abortSignal ? [scope.abortSignal] : [])]), scope);
               const result = await host.root(async root => {
                 const worker = await root.get(Historical, { session });
-                return readable() && valid() ? worker.scan({ person, after, before, policy }, root) : null;
+                return readable() && valid() ? worker.scan({ person, after, before, policy, deep: !!deep }, root) : null;
               }, call);
-              if (result && readable()) rows.push({ result, readable });
+              if (result && readable()) rows.push({ result, readable, ref });
             } catch { scope.abortSignal?.throwIfAborted(); } // Missing workers count as skipped; no transcript logs.
           }
+          let proposals: string[] | null = null, reviewed = 0;
+          let response: DeepResult | null = null;
+          const allReadable = () => valid() && rows.every(r => r.readable());
+          if (deep) {
+            if (!allReadable() || analyzing.has(person)) return stale;
+            const selected = sample(rows.map(row => row.result), policy);
+            reviewed = selected.length;
+            if (reviewed < 2) return { ok: false, message: "Too few screened messages for comparison. No model call." };
+            const stop = new AbortController();
+            analyzing.set(person, stop);
+            try {
+              const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(70000),
+                ...(scope.abortSignal ? [scope.abortSignal] : [])]);
+              const call = withAbortSignal(signal, scope);
+              const cancel = () => stop.abort();
+              void until(caller.answer, () => !valid(), call).then(cancel, cancel);
+              for (const row of rows) void until(row.ref.answer, () => !row.readable(), call).then(cancel, cancel);
+              response = await host.root(async root => {
+                const worker = await root.get(Analysis, { session: origin });
+                const latest = await libraries.get(person, call);
+                if (signal.aborted || !allReadable() || !latest?.graph.enabled || latest.graph.revision !== revision) return null;
+                return worker.analyze({ deep, rows: selected }, root);
+              }, call);
+              if (!response || signal.aborted || !allReadable()) return { ok: false, message: "Model analysis unavailable. No drafts. Do not retry." };
+              proposals = grounded(response.json, selected, policy);
+            } catch { return { ok: false, message: "Model analysis interrupted. No drafts. Do not retry." }; }
+            finally { stop.abort(); analyzing.delete(person); }
+          }
+          const usage = response?.usage;
           return self.tx<Result>(async tx => {
             const store = await tx.draft(libraries, person);
             const atlas = await tx.draft(atlases, person);
@@ -310,7 +342,16 @@ export default defineFacet(host => {
             if (!valid() || !store.graph.enabled || store.graph.revision !== revision ||
                 barrier(store.graph, book, store.since) !== after) return stale;
             const scans = rows.filter(r => r.readable()).map(r => r.result);
-            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, scans, Date.now());
+            if (deep && !allReadable()) return stale;
+            if (usage) {
+              atlas.inputTokens += usage.input;
+              atlas.outputTokens += usage.output;
+              atlas.costMicros += usage.costMicros;
+              atlas.metered++;
+            }
+            if (deep && !proposals) return { ok: false, message: "Invalid model response. No drafts. Do not retry." };
+            const batch = proposals ? [{ inputs: reviewed, candidates: proposals, omitted: 0 }] : scans;
+            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, batch, Date.now());
             if (added) {
               store.graph = graph;
               if (book.notes.length) conflicts(graph, book);
@@ -320,6 +361,7 @@ export default defineFacet(host => {
             return { ok: scans.length > 0, revision: graph.revision, total: graph.nodes.length,
               pending: graph.nodes.filter(n => n.status === "pending").length,
               message: `Main chats scanned: ${scans.length}/${sessions.length} live sessions. Eligible own text inputs: ${inputs}. New drafts: ${added}. Duplicates: ${duplicates}. Other candidates omitted: ${omitted}.` +
+                (deep ? ` One AI request: ${reviewed} distinct filtered messages; ${proposals!.length} grounded patterns.` : "") +
                 (after ? " A privacy cutoff excluded older messages." : "") };
           }, scope);
         }, ctx, { principal });
@@ -337,6 +379,7 @@ export default defineFacet(host => {
         return null;
       },
       remove: async ({ person }, ctx) => {
+        analyzing.get(person)?.abort();
         running.get(person)?.abort();
         catalog.clear(person);
         await atlases.retire(person, ctx);
@@ -514,6 +557,9 @@ export default defineFacet(host => {
     return {
       suggest: ({ author, cue }, ctx) => asAuthor<Quote | null>(author, ctx, null,
         root => store.suggest({ person: author.person, session, cue }, root)),
+      deep: ({ author, deep, revision }, ctx) =>
+        asAuthor<Result>(author, ctx, { ok: false, message: "No access to this session." },
+          root => store.sweep({ author, session, revision, deep }, root)),
       agent: ({ author, command: input }, ctx) =>
         asAuthor<Result>(author, ctx, { ok: false, message: "No access to this session." },
           root => input.action === "sweep" && input.revision !== undefined

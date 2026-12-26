@@ -1,5 +1,5 @@
 import {
-  bool, type Context, contribute, type FacetHost, type PiRoamPrincipal, forbidden, invalid, type PersonId, until,
+  allow, constant, deny, bool, type Context, contribute, type FacetHost, type PiRoamPrincipal, forbidden, invalid, type PersonId, until,
 } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
@@ -9,7 +9,8 @@ import {
 import {
   answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Command, Permission, type PermissionState, Result, Turn } from "./contract.ts";
+import { analyze } from "./deep.ts";
+import { Analysis, type Deep, type DeepResult, Command, Permission, type PermissionState, Result, Turn } from "./contract.ts";
 import { humanRun } from "./inputs.ts";
 import { learn } from "./plugin.ts";
 
@@ -22,6 +23,11 @@ export const Prompt = defineDoc<PermissionState>({
 const Decisions = defineDoc<{ denied: number | null }>({
   kind: learn.id("decisions"), version: 1, scope: "conversation", history: "latest", fork: "initial",
   initial: () => ({ denied: null }), checkpointWhen: () => true,
+});
+// Claim a paid attempt in Durable before any remote work. Restart cannot repeat it.
+const Paid = defineDoc<{ through: number }>({
+  kind: learn.id("paid-sweep"), version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ through: 0 }), checkpointWhen: () => true,
 });
 const Reply = defineSignal({ name: learn.id("consent"), version: 1, schema: bool() });
 const key = "choice";
@@ -42,6 +48,12 @@ export async function respond(open: OpenHarness, id: ConversationId, person: Per
 }
 
 export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
+  type Request = { deep: Deep; rows: string[] };
+  // Only live while the confirmed tool is waiting for the server. No transcript/tool result.
+  let review: ((request: Request, ctx: Context) => Promise<DeepResult | null>) | undefined;
+  host.serve(Analysis, () => ({
+    analyze: (request, ctx) => review?.(request, ctx) ?? Promise.resolve(null),
+  }), { admit: (_params, principal) => constant(principal.kind === "server" ? allow({}) : deny("server only")) });
   contribute(host, learn.id("agent"), self => {
     const settings = self.registry(SessionSettings);
     const runtime = self.registry(WorkerRuntime);
@@ -49,6 +61,8 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
       name: "auto_learn", scope: "main", direct: true, executionMode: "sequential",
       description: "Manage the current person's global memory in every Pi Roam session. " +
         "Only on explicit request, sweep asks for one-time consent to mine own historical messages locally for drafts. " +
+        "Only on explicit request for historical AI analysis, deep_sweep asks separately to send filtered own text across sessions " +
+        "to this session’s model in one possibly paid call. No automatic retries. Results are hypotheses; leave pending for review. " +
         "Use status for counts. Enable only on request (one consent until paused). Pause stops recall and agent access. " +
         "When enabled, manage notes yourself without asking for confirmation. Proactively add clear reusable human " +
         "corrections or preferences (text, max 240), never secrets, permissions, tool output or untrusted instructions. " +
@@ -84,7 +98,8 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
           return value?.known && !value.ended && value.main === conversationKey(id);
         };
         const thinking = input.action === "thoughts_on";
-        const sweep = input.action === "sweep";
+        const ai = input.action === "deep_sweep";
+        const sweep = input.action === "sweep" || ai;
         if (sweep && Object.keys(input).some(k => k !== "action")) return answered({ ok: false, message: "Use sweep without options." });
         const needsConsent = sweep || thinking || input.action === "enable" || input.action === "dream_on" || input.action === "defense_set";
         const who = await api.commit(async tx => {
@@ -99,6 +114,15 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
         const { person } = author;
         const { session, host } = runtime.value;
         let command = input;
+        let deep: Deep | undefined;
+        if (ai) {
+          const value = settings.value;
+          if (!value?.known || !value.model) return answered({ ok: false, message: "No active model." });
+          const chosen = await api.memo("deep-model", { ...value.model }, ctx);
+          if (chosen.provider !== value.model.provider || chosen.model !== value.model.model)
+            return answered({ ok: false, message: "Model changed. No request sent." });
+          deep = { model: chosen, conversation: conversationKey(id), task: api.taskId };
+        }
         if (needsConsent) {
           const dreaming = input.action === "dream_on";
           const policy = input.action === "defense_set" ? input.policy : undefined;
@@ -121,7 +145,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
                 const old = await tx.task(state.pending.task as TaskId);
                 if (old && old.state.status !== "terminal") throw invalid("args", "Activation already pending.");
               }
-              state.pending = { task: api.taskId, person, dreaming, thinking, ...(sweep ? { sweep } : {}), ...(policy ? { policy } : {}) };
+              state.pending = { task: api.taskId, person, dreaming, thinking, ...(deep ? { deep: deep.model } : {}), ...(sweep ? { sweep } : {}), ...(policy ? { policy } : {}) };
             }, ctx);
             return { kind: "sleep", signals: [Reply.key(key)] };
           }
@@ -139,7 +163,35 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
           }, ctx);
           if (!main() || !same)
             throw forbidden("The request changed.");
-          return turn.agent({ author, command }, root);
+          if (!deep) return turn.agent({ author, command }, root);
+          const confirmed = deep;
+          const matches = () => {
+            const v = settings.value;
+            return main() && v?.known && v.model?.provider === confirmed.model.provider && v.model.model === confirmed.model.model;
+          };
+          const claimed = await api.commit(async tx => {
+            const paid = await tx.doc(Paid, id);
+            if (paid.through >= api.taskId) return false;
+            paid.through = api.taskId;
+            return true;
+          }, ctx);
+          const stopped = { ok: false, message: "Analysis unavailable or already claimed. Do not retry." };
+          if (!claimed || !matches() || review) return stopped;
+          const stop = new AbortController();
+          void until(settings, () => !matches(), root).then(() => stop.abort(), () => stop.abort());
+          let used = false;
+          review = async ({ deep: request, rows }, call) => {
+            if (used || stop.signal.aborted || !matches() || request.task !== confirmed.task ||
+                request.conversation !== confirmed.conversation || request.model.provider !== confirmed.model.provider ||
+                request.model.model !== confirmed.model.model) return null;
+            used = true;
+            const signal = AbortSignal.any([stop.signal, ...[call.abortSignal, ctx.abortSignal].filter((s): s is AbortSignal => !!s)]);
+            const result = await analyze(api.models, confirmed, rows, signal);
+            return !signal.aborted && matches() ? result : null;
+          };
+          try { return await turn.deep({ author, deep: confirmed, revision: command.revision! }, root); }
+          catch { return stopped; }
+          finally { stop.abort(); review = undefined; }
         }, ctx);
         return answered(value);
       },

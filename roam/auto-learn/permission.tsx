@@ -33,10 +33,11 @@ function Consent({ pending, sender }: {
   const heading = useId();
   const respond = (allow: boolean) => action.run(ctx => sender.respond({ task: pending.task, allow }, ctx));
   return (
-    <Stack role="region" aria-labelledby={heading} data-learn-permission={pending.sweep ? "sweep" : pending.thinking ? "thoughts_on" : pending.policy ? "defense_set" : pending.dreaming ? "dream_on" : "enable"} gap="small" align="stretch"
+    <Stack role="region" aria-labelledby={heading} data-learn-permission={pending.deep ? "deep_sweep" : pending.sweep ? "sweep" : pending.thinking ? "thoughts_on" : pending.policy ? "defense_set" : pending.dreaming ? "dream_on" : "enable"} gap="small" align="stretch"
       style={{ inlineSize: "100%", maxBlockSize: "45dvh", overflowY: "auto" }}>
-      <Heading id={heading} level={3} size={5}>{t(pending.sweep ? "sweepPrompt" : pending.thinking ? "thoughtPrompt" : pending.policy ? "defensePrompt" : pending.dreaming ? "dreamPrompt" : "enablePrompt")}</Heading>
-      <Text className={css.meta}>{t(pending.sweep ? "sweepScope" : pending.thinking ? "thoughtScope" : pending.policy ? "defenseHelp" : pending.dreaming ? "dreamScope" : "learningScope")}</Text>
+      <Heading id={heading} level={3} size={5}>{t(pending.deep ? "deepPrompt" : pending.sweep ? "sweepPrompt" : pending.thinking ? "thoughtPrompt" : pending.policy ? "defensePrompt" : pending.dreaming ? "dreamPrompt" : "enablePrompt")}</Heading>
+      <Text className={css.meta}>{t(pending.deep ? "deepScope" : pending.sweep ? "sweepScope" : pending.thinking ? "thoughtScope" : pending.policy ? "defenseHelp" : pending.dreaming ? "dreamScope" : "learningScope")}</Text>
+      {pending.deep && <Text className={css.meta}>{pending.deep.model} · {pending.deep.provider}</Text>}
       {pending.policy && <PolicyEditor value={pending.policy} />}
       <ErrorLine text={action.error} />
       <Stack direction="row" wrap="wrap" gap="small" align="center">
