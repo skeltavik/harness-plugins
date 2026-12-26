@@ -1,13 +1,22 @@
-/* Follow the chat field's outer edges and stand before the input when active. */
-[data-composer-below]:has([data-async-jobs-panel]) {
+/* Keep active work after the checklist (order 0) and next to the input.
+   Attached prompts own the input edge while they need a response. */
+[data-composer-below]:has(.panel) {
   display: contents;
 }
-[data-composer]:has(+ [data-composer-below] [data-async-jobs-panel]) {
-  order: 1;
+[data-composer]:has(+ [data-composer-below] .panel[data-async-jobs-panel]) {
+  order: 2;
+}
+[data-composer-below]:has([data-questionnaire], [data-protonpass]) .panel {
+  order: 0;
 }
 .panel {
+  order: 1;
   min-inline-size: 0;
   margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
+  padding-inline: var(--semantic-dimension-space-gap-small);
+  border-inline-start: 2px solid var(--semantic-color-text-information);
+  border-radius: var(--semantic-dimension-radius-small);
+  background: var(--semantic-color-background-fill-secondary);
   color: var(--semantic-color-text-secondary);
   font: var(--semantic-typography-ui-secondary);
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
