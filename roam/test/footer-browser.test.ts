@@ -102,7 +102,7 @@ test("Nerd Footer keeps its figures on the model's line and truncates a long pic
   }
 });
 
-test("Nerd Footer widens the chatbox and status line when the footer needs room", { skip: BROWSER_SKIP }, async testCase => {
+test("Nerd Footer widens the chatbox and status line to the available width", { skip: BROWSER_SKIP }, async testCase => {
   const { repo } = await catalog(testCase);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
@@ -111,7 +111,7 @@ test("Nerd Footer widens the chatbox and status line when the footer needs room"
     const provider = await testModelProvider(server, {
       workspace: pi,
       by: principal,
-      name: "OpenCode Go · DeepSeek V4.1 Flash 1214 test label",
+      name: "Faux",
       script: [
         callAnswer("goal", { action: "start", objective: "test the entire application" }),
         callAnswer("goal", { action: "complete" }),

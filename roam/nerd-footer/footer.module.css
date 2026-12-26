@@ -182,14 +182,13 @@
 [data-composer-footer] > :has(> .figures) {
   flex: none;
 }
-/* The footer measured that it needs more room: let the whole composer (input
-   and status line) follow it, centred in the conversation's available width. */
+/* On a wide conversation, let the whole composer (input and status line) use
+   the available width of the pane instead of Roam's fixed text column. */
 @container (inline-size > 50rem) {
-  [data-composer]:has([data-composer-footer]):has([data-footer-wide]) {
+  [data-composer]:has([data-composer-footer]) {
     align-self: center;
     margin-inline: 0;
-    inline-size: var(--nerd-composer-width);
-    max-inline-size: calc(
+    inline-size: calc(
       100cqi - 2 * var(--semantic-dimension-space-padding-x-large)
     );
   }
