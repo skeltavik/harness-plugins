@@ -1,3 +1,5 @@
+import { feedbackSnapshot } from "./feedback-snapshot.ts";
+import { recallHooks } from "./recall-hooks.ts";
 import { ProactiveRecall } from "./proactive.ts";
 import { forget, grounded, notes, relevantNotes, saveNote } from "./promotion.ts";
 import type { EmbeddingAdapters } from "./pi-embeddings.ts";
@@ -8,8 +10,8 @@ import { randomUUID } from "node:crypto";
 import { classifyFeedback, feedbackClassifier, type FeedbackBindings, type FeedbackGrant } from "./pi-feedback.ts";
 import { feedbackState, markedCorrection, standingReply } from "./feedback.mjs";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Skill } from "@earendil-works/pi-coding-agent";
-import { join, resolve, relative, sep } from "node:path";
-import { realpathSync } from "node:fs";
+import { resolve, relative, sep } from "node:path";
+import { authoredCollision, assertUnshadowed, snapshotSkill, config } from "./skill-files.ts";
 import { intentPrompt, judgePrompt, decodeIntents } from "./interpret.mjs";
 import { configureHelpers, decisionModel, helperStatus, judgeCorrection, noHelpers, searchReviewed, type Candidate, type Helpers, type Thresholds } from "./helpers.ts";
 import { comparisonPrompt, currentFields, decodeComparison, comparisonDecision } from "./compare.mjs";
@@ -39,30 +41,6 @@ function learned(ctx:ExtensionContext,kind:"💡"|"🔗"|"∅"|"📌",content=""
 const modelSpec=(m:{provider:string;id:string})=>m.provider+"/"+m.id;
 const parse=(s:string):Proposal=>{const x:unknown=JSON.parse(s);if(!x||typeof x!=="object"||!("action" in x)||typeof x.action!=="string")throw Error("Invalid proposal");return x as Proposal;};
 const scopeFor=(cwd:string)=>"repo:"+hash(resolve(cwd));
-function skillPath(path:string){
-  try{return realpathSync(path);}catch{return resolve(path);}
-}
-function authoredCollision(root:string,name:string,index:SkillIndex){
-  const managed=skillPath(join(root,name,"SKILL.md"));
-  return index.some(skill=>skill.name===name&&skillPath(skill.filePath)!==managed);
-}
-function assertUnshadowed(root:string,name:string,index:SkillIndex|undefined){
-  if(!index)throw Error("Pi skill index unavailable");
-  if(authoredCollision(root,name,index))throw Error("Authored skill collision");
-}
-function snapshotSkill(name:string,originals:ReturnType<Store["originals"]>){
-  const text=originals.get("SKILL.md");
-  if(typeof text!=="string")return undefined;
-  const entries=[...originals].sort(([a],[b])=>a<b?-1:a>b?1:0);
-  const digest=hash(JSON.stringify(entries));
-  if(digest===null)return undefined;
-  return {name,text,digest,files:entries.flatMap(([file,contents])=>contents===null?[]:[[file,contents] as const])};
-}
-function config(agentDir:string){
-  const state=resolve(process.env.AUTOLEARN_HOME??join(agentDir,"autolearn"));
-  const root=resolve(process.env.AUTOLEARN_SKILLS_DIR??join(state,"managed-skills"));
-  return {state,root};
-}
 export function register(
   Type: typeof import("typebox").Type, pi: ExtensionAPI, agentDir: string,
   embeddings?: EmbeddingAdapters, feedbackBindings?: FeedbackBindings, promotionProjects: readonly string[] = [],
@@ -388,31 +366,7 @@ export function register(
     return observing(ctx,turn)&&!turn.queued&&!ctx.hasPendingMessages()&&
       store().get("proactive:"+turn.scope,false)===true;
   }
-  pi.on("tool_result",(event,ctx)=>{
-    try{
-      const turn=activeTurn;
-      if(!turn?.proactive||event.parentToolCallId||!canRecall(ctx,turn))return;
-      turn.proactive.observe(event,event.toolCallId,ctx.cwd,store(),turn.scope);
-    }catch{/* Optional recall never changes tool execution. */}
-  });
-  pi.on("context",(event,ctx)=>{
-    try{
-      const turn=activeTurn, recall=turn?.proactive;
-      if(!turn||!recall||!canRecall(ctx,turn))return;
-      const messages=event.messages.slice();
-      let changed=false;
-      for(let i=messages.length-1;i>=0;i--){
-        const message=messages[i];
-        if(message.role==="user")break;
-        if(message.role!=="toolResult")continue;
-        const text=recall.hint(message.toolCallId,store(),turn.scope);
-        if(!text||message.content.some(c=>c.type==="text"&&c.text===text))continue;
-        messages[i]={...message,content:[...message.content,{type:"text",text}]};
-        changed=true;
-      }
-      if(changed)return {messages};
-    }catch{/* Never persist reminders in the tool transcript. */}
-  });
+  recallHooks(pi,()=>activeTurn,canRecall,store);
   pi.on("tool_call",(event,ctx)=>{
     if(disabled())return;
     try{
@@ -503,17 +457,7 @@ export function register(
   // tail after tools finish can evict the user or include later assistant claims.
   function workflowSnapshot(ctx:ExtensionContext,turn:Turn){
     if(!observing(ctx,turn)||turn.review!==reviews(turn.scope)||ctx.hasPendingMessages())return;
-    const branch=ctx.sessionManager.getBranch();
-    const user=branch.findLast(e=>e.type==="message"&&e.message.role==="user");
-    if(user?.type!=="message"||user.message.role!=="user"||textOf(user.message.content).trim()!==turn.text)return;
-    const before=branch.slice(0,branch.indexOf(user));
-    const offer=before.findLast(e=>e.type==="message"&&e.message.role!=="system");
-    const question=before.findLast(e=>e.type==="message"&&e.message.role==="user");
-    if(offer?.type!=="message"||offer.message.role!=="assistant"||offer.message.stopReason!=="stop"||
-      offer.id!==turn.priorAnswer||question?.type!=="message"||question.id!==turn.questionEntry||
-      question.message.role!=="user"||textOf(question.message.content).trim()!==turn.question)return;
-    const data=transcript([question,offer,user]);
-    if(data)return {entry:branch.at(-1)?.id,data};
+    return feedbackSnapshot(ctx,turn);
   }
   async function capturePreference(ctx:ExtensionContext,turn:Turn){
     if(!getWriter(ctx)||!modelSelection(ctx,"classifier"))return;

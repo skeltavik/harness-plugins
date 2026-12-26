@@ -55,7 +55,7 @@ import { RUNNER_SOURCE } from "./runner.ts";
 const OUTPUT_TAIL = 65536;
 const SHOW_TAIL = 24000;
 const MAX_JOBS = 16;
-const MAX_PER_FOLDER = 2;
+import { canLaunch, pendingNotice } from "./schedule.ts";
 const KEEP_FINISHED = 50;
 const RECENT = 5;
 
@@ -104,9 +104,6 @@ function requireTool(agent: Agent, name: string) {
   }
 }
 
-function folder(job: Job) {
-  return JSON.stringify([job.machine, job.cwd]);
-}
 
 export class Workloads {
   readonly #root: string;
@@ -354,8 +351,7 @@ export class Workloads {
     if (!open || open.closing) return this.#syncBusy();
     for (let i = 0; i < this.#queue.length;) {
       const job = this.#queue[i]!;
-      const running = [...this.#running.values()].filter(run => folder(run.job) === folder(job));
-      if (running.length >= MAX_PER_FOLDER) {
+      if (!canLaunch(job, this.#running.values())) {
         i++;
         continue;
       }
@@ -600,7 +596,7 @@ export class Workloads {
     const open = this.#open();
     // Old history predates delivery receipts. Only recover explicit pending
     // notifications, not every job ever followed in the conversation.
-    if (!open || open.closing || !job.wake || job.notified || !job.requestId || this.#notifying.has(job.id)) return;
+    if (!open || open.closing || !pendingNotice(job, this.#notifying)) return;
     this.#notifying.add(job.id);
     this.#syncBusy();
     const author: InputAuthor = { kind: "plugin", plugin: asyncWorkloads.name, name: "Async Workloads" };
