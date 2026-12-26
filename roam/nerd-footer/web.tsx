@@ -7,10 +7,13 @@ import {
   type SessionId,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import type {
-  ProviderId,
-  ProviderRows,
+import {
+  BUILT_IN_PROVIDERS,
+  builtInKindOf,
+  type ProviderId,
+  type ProviderRows,
 } from "@earendil-works/pi-roam/v1/providers";
+import { ProviderMark } from "@earendil-works/pi-roam/v1/web/providers";
 import {
   Components,
   ConfirmPopover,
@@ -100,6 +103,12 @@ function Footer(props: ComposerFooterViewProps) {
   const picker = isValidElement<Picker>(pickers) ? pickers.props : undefined;
   const provider = picker?.value?.provider;
   const row = picker?.models?.find((r) => r.provider === provider);
+  const providerType = row &&
+    BUILT_IN_PROVIDERS.find(
+      (builtIn) =>
+        builtIn.name === row.providerName || builtIn.name === row.name,
+    )?.providerType;
+  const providerKind = providerType && builtInKindOf(providerType)?.name;
   const title =
     row?.providerName === "OpenAI Codex"
       ? "Codex"
@@ -126,12 +135,22 @@ function Footer(props: ComposerFooterViewProps) {
       pickers={
         <div
           className={css.pickers}
+          data-provider-icon={providerKind ? "" : undefined}
           data-hide-goal={!opts.goalStatus || undefined}
           data-compact={opts.compact || undefined}
           data-thinking={
             opts.thinkingColor ? picker?.value?.thinking : undefined
           }
         >
+          {providerKind && row && (
+            <span className={css.providerIcon} aria-hidden="true">
+              <ProviderMark
+                kind={providerKind}
+                name={row.providerName}
+                size="1.15em"
+              />
+            </span>
+          )}
           {pickers}
         </div>
       }

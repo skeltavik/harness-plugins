@@ -102,7 +102,7 @@ test("Nerd Footer keeps its figures on the model's line and truncates a long pic
   }
 });
 
-test("Nerd Footer widens the chatbox and status line to the available width", { skip: BROWSER_SKIP }, async testCase => {
+test("Nerd Footer uses compact labels and a provider mark in the regular composer width", { skip: BROWSER_SKIP }, async testCase => {
   const { repo } = await catalog(testCase);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
@@ -111,7 +111,7 @@ test("Nerd Footer widens the chatbox and status line to the available width", { 
     const provider = await testModelProvider(server, {
       workspace: pi,
       by: principal,
-      name: "Faux",
+      name: "DeepSeek",
       script: [
         callAnswer("goal", { action: "start", objective: "test the entire application" }),
         callAnswer("goal", { action: "complete" }),
@@ -130,30 +130,39 @@ test("Nerd Footer widens the chatbox and status line to the available width", { 
     await browser.type(field, "Test the entire application as a goal.");
     await browser.enter();
     await browser.wait(`document.querySelector("[data-composer-footer] [data-goal-status]")`);
-    await browser.wait(`document.querySelector("[data-composer]").getBoundingClientRect().width > 850`);
+    await browser.wait(`document.querySelector("[data-provider-mark]")`);
     const layout = await browser.evaluate<{
       panelWidth: number; inputWidth: number; footerWidth: number;
-      providerScroll: number; providerClient: number; detailsRight: number; footerRight: number;
+      mark: string | null; providerDisplay: string; compact: boolean; capacityDisplay: string;
+      detailsRight: number; footerRight: number;
     }>(`(() => {
       const footer = document.querySelector("[data-composer-footer]");
       const panel = footer.closest("[data-composer]");
       const input = panel.querySelector("[data-composer-field]");
+      const mark = footer.querySelector("[data-provider-mark]");
       const provider = footer.querySelector('[class*="_model_picker_modelProvider"]');
+      const figures = footer.querySelector('[class*="_footer_figures"][data-compact]');
+      const capacity = footer.querySelector('[class*="_footer_capacity"]');
       const details = footer.querySelector('[class*="_composer_footer_details"]');
       return {
         panelWidth: panel.getBoundingClientRect().width,
         inputWidth: input.getBoundingClientRect().width,
         footerWidth: footer.getBoundingClientRect().width,
-        providerScroll: provider.scrollWidth,
-        providerClient: provider.clientWidth,
+        mark: mark?.getAttribute("data-provider-mark") ?? null,
+        providerDisplay: provider ? getComputedStyle(provider).display : "",
+        compact: figures !== null,
+        capacityDisplay: capacity ? getComputedStyle(capacity).display : "",
         detailsRight: details.getBoundingClientRect().right,
         footerRight: footer.getBoundingClientRect().right,
       };
     })()`);
-    assert.ok(layout.panelWidth > 850, JSON.stringify(layout));
-    assert.ok(layout.inputWidth > 800, JSON.stringify(layout));
-    assert.ok(layout.footerWidth > 840, JSON.stringify(layout));
-    assert.ok(layout.providerScroll <= layout.providerClient + 1, JSON.stringify(layout));
+    assert.ok(layout.panelWidth < 850, JSON.stringify(layout));
+    assert.ok(layout.inputWidth < 850, JSON.stringify(layout));
+    assert.ok(layout.footerWidth < 850, JSON.stringify(layout));
+    assert.equal(layout.mark, "deepseek");
+    assert.equal(layout.providerDisplay, "none");
+    assert.equal(layout.compact, true);
+    assert.equal(layout.capacityDisplay, "none");
     assert.ok(layout.detailsRight <= layout.footerRight + 1, JSON.stringify(layout));
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

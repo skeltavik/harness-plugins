@@ -6,7 +6,7 @@ const legacyDefaults = {
   contextBar: true,
   cacheIcon: true,
   accountLimits: true,
-  compact: false,
+  compact: true,
   gitBranch: false,
   mcpStatus: false,
 };
