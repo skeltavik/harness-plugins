@@ -12,7 +12,7 @@ import { learn } from "./plugin.ts";
 import { Studio } from "./studio.tsx";
 
 const app = learn.app("app");
-const read = ["snapshot", "dreaming"] as const;
+const read = ["snapshot", "dreaming", "protection", "thoughts"] as const;
 const glyph: PixelGlyph = {
   columns: 5,
   cells: [

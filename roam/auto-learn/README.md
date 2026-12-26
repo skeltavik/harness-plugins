@@ -14,12 +14,15 @@ Ask the main agent in an ordinary conversation. For example:
 
 Dutch works too: “Schakel Auto-Learn in”, “Welke notities staan nog open?” and “Vergeet de notitie over Orion”. No app visit is required. The model decides whether to call the tool for natural language, and can miss a correction. For predictable automatic capture, start a short, single-line message with **Remember:**, **Onthoud:**, **Correction:** or **Correctie:**. Each accepted note starts as a **draft**. A draft cannot be used for automatic recall.
 
-The direct main-agent tool is `auto_learn`. Its target is taken from the human who started the current request, not a supplied username. It does not accept a session or account selector. It refuses non-human starts and runs with multiple inputs.
+The direct main-agent tool is `auto_learn`. Its target is taken from the human who started the current request, not a supplied username. It does not accept a session or account selector. Messages can arrive together or while a tool is running. Durable's placed submission records resolve to committed entries. Every input in the active run must belong to the same authenticated person in the main conversation. A matching display name or a sender tag in text never suffices. Mixed-author, non-human and unresolved runs receive no new access. Earlier messages, replies or tool results cannot be retracted.
 
 | Action | Arguments and effect |
 | --- | --- |
 | `status`, `pause` | Read status and counts, or stop automatic capture and recall. Does not erase notes. |
 | `enable` | Ask to turn on learning for this person across all sessions until paused. |
+| `defense`, `defense_set` | Inspect personal policy and recent decisions, or request a policy change with full `policy` and current `revision`. |
+| `thoughts_on`, `thoughts_off`, `thoughts` | Enable or stop proactive recall, or list this session's reminder references and verdicts. |
+| `verdict` | Give the suggested note `id` and one of `used`, `already_known`, `all_clear`, `outdated` in `verdict`. |
 | `add` | `text`: when enabled the agent may propose an unverified draft, including a durable preference expressed in ordinary language. |
 | `list`, `search`, `graph` | Optional `status` (pending/approved) and `query` (required for search). Graph pages can include edges to another matching page. |
 | `inspect`, `history` | Note by `id` with incident edges, or retained events oldest first. |
@@ -27,7 +30,39 @@ The direct main-agent tool is `auto_learn`. Its target is taken from the human w
 
 Pages use zero-based `offset` and `limit` (default 10, maximum 20). Pass a zero-based `event` from history to list, search, graph or inspect for an earlier view. The optional app and the agent share one versioned store.
 
-**One opt-in, not one approval per task:** Only activation or resuming after pause requires the initiating person's confirmation. While enabled the main agent can autonomously read the full library, create proposals, approve, change and forget notes on later requests without asking again. "Approved" means eligible for recall, not necessarily reviewed by a human. Pause stops automatic processing and all agent access to note contents; status still returns counts. The person can still manage notes privately in the app.
+**One opt-in, not one approval per task:** Activation and resuming after pause require the initiating person's confirmation. Enabling optional Thoughts or Dreaming and changing the defense policy via chat have their own confirmations. While enabled the main agent can autonomously read the full library, create proposals, approve, change and forget notes on later requests without asking again. "Approved" means eligible for recall, not necessarily reviewed by a human. Pause stops automatic processing and all agent access to note contents; status still returns counts. The person can still manage notes privately in the app.
+
+## Memory Defense
+
+Inspired by [Hindsight Memory Defense](https://hindsight.ai/blog/memory-defense). A **local write filter** is active by default, including for manual notes. Before a note enters the graph, the app, main-agent tool and explicit chat captures apply the person's policy. A block drops the entire note. A redaction stores only the remainder with markers such as `[REDACTED:github_token]`. Markers do not create links. Approval and automatic recall check the current policy again. Dreaming requires unchanged, screened evidence both before inference and at consolidation; a redaction candidate is skipped rather than paraphrased.
+
+Ask “Toon mijn Memory Defense-beleid” or open **Auto-Learn → Memory Defense**. The four settings below accept `block` or `redact`. For example, to keep numeric ad account IDs, start with the live policy from `defense` and add a skip:
+
+```json
+{
+  "sensitive_data": "redact",
+  "detect_secrets": "redact",
+  "eu_pii": "redact",
+  "base64_decode": "block",
+  "exclude": ["credit_card"]
+}
+```
+
+- **Sensitive data** covers common provider credentials, tokens, database URLs, webhooks, email, US SSNs and Luhn-valid cards. **Additional providers** covers a small extra set of token prefixes. **EU identifiers** uses checksums (including IBAN, Dutch BSN, Belgian national register and Spanish ID) and format or label checks, including international phone numbers. **Base64** checks Basic headers and rescans bounded decoded blobs locally.
+- **Skips** default to none. Only `credit_card` and `bsn` are accepted, and only for contiguous digits explicitly labeled `ad_account_id`, `order_id`, `video_id`, `ticket_id`, `campaign_id` or `product_id`. Other checks still apply. Unknown and duplicate exceptions are rejected.
+- **Fixed blocks** include suspected prompt injection, fake trusted fields or roles, hidden controls, dangerous plaintext credential phrases in English and Dutch, and notes over 240 UTF-16 units. Source, owner, revision and approval are server-controlled, not writable tags. A block wins over a redaction. Conservative checks can reject the remainder of an otherwise redactable note.
+- The latest 64 server screening decisions for blocks and redactions store only action, channel, time and detector labels. Skipped inputs, schema rejections and content rejected before reaching the server need not appear. No raw matches or fingerprints. Removing an account retires its personal stores.
+- **Limits:** no external scanner, separate LLM, exhaustive vendor catalog or webhooks. False positives and misses are possible. Changing policy does not rewrite existing data. Inspect and edit or forget old notes privately: explicit reads can still show them. The filter protects the memory library, **not the original conversation, tool arguments, or provider logs**. Never paste secrets into chat.
+
+## Thoughts (optional, no extra inference request)
+
+Ask “Schakel Thoughts in” or open **Auto-Learn → Enable Thoughts**. Inspired by [Hindsight Thoughts](https://hindsight.ai/oss/blog/2026/12/22/thoughts), this is a deliberately narrower local implementation, not a second reasoning agent. By default it is off. Ordinary recall still runs on eligible human messages.
+
+While working, the main agent may open a file like `orion-billing.ts` even though the initial question did not mention billing. On the next model step after a matching `read`, `edit` or `write` result, the worker extracts at most 12 topic words from filenames, not directories. It does not inspect tool output, file contents, shell commands or assistant prose. No paths or topics are saved in Auto-Learn. They never serve as evidence to learn or approve a note.
+
+A unique best match needs at least two topic words, an approved note and a clean screen. Ties, weak matches, recent ordinary recalls and similar previous suggestions are suppressed. At most one extra quote per run, within the three-note budget, reaches the next model request with note id, exact text, origin and update time. This uses some context but no additional model call. Not every file operation results in a suggestion.
+
+The agent is asked to verify against current sources and record whether it used the note, already knew it, needed no change or found it outdated. Feedback is optional and never grants authority. An `outdated` verdict suppresses that note's automatic recall **in this session**, not in other sessions. It does not erase, edit or train on the note. Use normal review to correct it. The personal app shows recent reminders; the tool lists only this session's. The latest 64 references per person retain session, run, note id, timestamp and optional verdict. Suppression lasts while the reference is retained. Edits and deletions remove associated references; stopping Thoughts or pausing clears them all.
 
 ## Dreaming (optional, extra model usage)
 
@@ -59,6 +94,6 @@ Open **Auto-Learn** from Home or Switch app. Search or filter by status. Click a
 
 Up to 200 notes per person, 240 UTF-16 units each. Local deterministic checks reject many secrets, suspicious instructions, URLs and duplicates. Approval rejects simple conflicting assignments, not arbitrary conflicting prose. **Never send secrets.** The app's local library lives in Pi Roam's server data, not in browser storage or a separate account. A bounded record of the last 128 input identifiers and matched note IDs avoids counting retries twice. The library stores no full chat transcript, tool output or raw questions. Removing the person retires the library.
 
-Automatic processing uses the main conversation's single human input, not a plugin send, another agent, subagent, mention expansion or tool result. It skips mentions, long inputs (over 2,048 UTF-16 units) and unavailable memory. Matching is local and lexical: two shared topic terms, or a specific unique term of four or more characters in a short query. Up to three approved notes are included as untrusted data in a model request. A tie across the cutoff suppresses recall. Recall itself makes no extra model request. The optional Dreaming pass is separate. Matches can be wrong and a recorded recall does not prove that the answer used it.
+Automatic processing considers the latest 128 eligible messages of the same authenticated person in a run individually, not a plugin send, another agent, subagent, mention expansion or tool result. It skips mentions, long inputs (over 2,048 UTF-16 units) and unavailable memory. Matching is local and lexical: two shared topic terms, or a specific unique term of four or more characters in a short query. Across the run’s messages, up to three distinct approved notes are included as untrusted data in a model request. A tie across the cutoff suppresses recall. Recall itself makes no extra model request. The optional Dreaming pass is separate. Matches can be wrong and a recorded recall does not prove that the answer used it.
 
 **Cross-session disclosure:** Approved notes may reach the active model in any project or shared session you use. Other readers may see them in replies. Tool arguments and results are part of the chat, including drafts read through the tool. Use the personal app for private review. Pausing, editing or forgetting cannot retract prior messages, provider requests, backups or other copies. The graph is not model training and grants no permission to carry out instructions contained in notes.

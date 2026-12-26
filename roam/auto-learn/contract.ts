@@ -37,16 +37,48 @@ export const DreamStatus = obj({
 });
 export type DreamStatus = Static<typeof DreamStatus>;
 
+const Mode = oneOf("block", "redact");
+export const Policy = obj({
+  sensitive_data: Mode, detect_secrets: Mode, eu_pii: Mode, base64_decode: Mode,
+  exclude: arr(oneOf("credit_card", "bsn")),
+});
+export type Policy = Static<typeof Policy>;
+export const DefenseEvent = obj({
+  at: int(), action: Mode, source: oneOf("agent", "app", "capture", "dream"),
+  patterns: arr(str()),
+});
+export type DefenseEvent = Static<typeof DefenseEvent>;
+export const Defense = obj({ policy: Policy, audit: arr(DefenseEvent) });
+export type Defense = Static<typeof Defense>;
+
+const Verdict = oneOf("used", "already_known", "all_clear", "outdated");
+export const Thoughts = obj({
+  on: bool(), since: int(),
+  items: arr(obj({ session: SessionId, run: int(), id: str(), at: int(), verdict: opt(Verdict) })),
+});
+export type Thoughts = Static<typeof Thoughts>;
+export const Cue = obj({ run: int(), last: int(), words: arr(str({ max: 40 })) });
+export type Cue = Static<typeof Cue>;
+export const Quote = obj({ id: str(), text: str(), source: str(), updated: int() });
+export type Quote = Static<typeof Quote>;
+
 // No target person in params. Only the authenticated person's graph is readable.
 export const Brain = learn.remote("brain", {
-  version: 2, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
-  state: { snapshot: Snapshot, dreaming: DreamStatus },
-  methods: { change: method(Change, bool()), dream: method(obj({ action: DreamAction, revision: int() }), bool()) },
-  ticks: { review: { gives: ["snapshot", "change", "dreaming", "dream"] } },
+  version: 3, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
+  state: { snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
+  methods: {
+    think: method(obj({ on: bool(), revision: int() }), bool()),
+    configure: method(obj({ policy: Policy, revision: int() }), bool()),
+    change: method(Change, bool()),
+    dream: method(obj({ action: DreamAction, revision: int() }), bool()),
+  },
+  ticks: { review: { gives: ["snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
 });
 
 export const Command = obj({
-  action: oneOf("status", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now"),
+  action: oneOf("status", "enable", "pause", "list", "search", "inspect", "graph", "history", "add", "edit", "approve", "forget", "dream_on", "dream_off", "dream_now", "defense", "defense_set", "thoughts", "thoughts_on", "thoughts_off", "verdict"),
+  verdict: opt(Verdict),
+  policy: opt(Policy),
   id: opt(str({ max: 100 })), text: opt(str({ max: 240 })), query: opt(str({ max: 240 })),
   offset: opt(int({ min: 0 })), limit: opt(int({ min: 1, max: 20 })),
   event: opt(int({ min: 0 })), revision: opt(int({ min: 0 })), status: opt(oneOf("pending", "approved")),
@@ -54,21 +86,21 @@ export const Command = obj({
 export type Command = Static<typeof Command>;
 export const Result = obj({
   ok: bool(), message: str(), enabled: opt(bool()), revision: opt(int()), notes: opt(arr(Memory)),
-  edges: opt(arr(Edge)), events: opt(arr(Activity)), total: opt(int()), next: opt(int()), id: opt(str()), pending: opt(int()), dreaming: opt(DreamStatus),
+  edges: opt(arr(Edge)), events: opt(arr(Activity)), total: opt(int()), next: opt(int()), id: opt(str()), pending: opt(int()), dreaming: opt(DreamStatus), protection: opt(Defense), thoughts: opt(Thoughts),
 });
 export type Result = Static<typeof Result>;
 
-export const Pending = obj({ task: int(), person: PersonId, dreaming: opt(bool()) });
+export const Pending = obj({ task: int(), person: PersonId, dreaming: opt(bool()), thinking: opt(bool()), policy: opt(Policy) });
 export const PermissionState = obj({ pending: union([Pending, nul()]) });
 export type PermissionState = Static<typeof PermissionState>;
 export const Permission = learn.remote("permission", {
-  version: 2, params: { session: SessionId, conversation: ConversationKey },
+  version: 3, params: { session: SessionId, conversation: ConversationKey },
   hostAddress: ({ session }) => Session({ session }), admission: obj({}),
   state: { current: PermissionState }, methods: { respond: method(obj({ task: int(), allow: bool() })) },
   ticks: { read: { gives: ["current"] }, send: { gives: ["respond"] } },
 });
 
-export const Recall = obj({ facts: arr(str()), drafted: bool() });
+export const Recall = obj({ facts: arr(str()), drafted: bool(), proactive: opt(bool()) });
 export type Recall = Static<typeof Recall>;
 
 // Durable references, not a second copy of the conversation.
@@ -90,8 +122,9 @@ export const Reflection = learn.remote("reflection", {
 
 // Only the matching worker can report a human-authored input to the server.
 export const Turn = learn.remote("turn", {
-  version: 2, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
+  version: 3, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
   methods: {
+    suggest: method(obj({ author: PresentPerson, cue: Cue }), union([Quote, nul()])),
     agent: method(obj({ author: PresentPerson, command: Command }), Result),
     completed: method(obj({ author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
     eligible: method(obj({ person: PersonId, at: int() }), bool()),

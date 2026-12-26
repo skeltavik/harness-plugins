@@ -2,7 +2,7 @@ import { arr, bool, int, obj, oneOf, SessionId, type Static, str } from "@earend
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
 import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
-import { deterministic } from "../../pi/auto-learn/src/security.mjs";
+import { screen } from "./defense.ts";
 import { type DreamAction, DreamNote, type DreamStatus, DreamTurn, type Review, type Snapshot } from "./contract.ts";
 import { change, duplicate, MAX_TEXT, sharedTerms, unsafe } from "./engine.ts";
 
@@ -88,7 +88,7 @@ export function take(b: Book, now: number) {
 
 const privateOrControl = /\b(?:permission|consent|authorize|toestemming|machtiging|allow|grant|access|toegang|vergeet|forget|onthoud|remember|approval|goedkeuring|private|privé|adresgegevens|email|e-mail|address|adres|phone|telefoon|iban|passport|paspoort|medical|medisch|diagnosis|diagnose|salary|salaris|auto[- ]?learn|dreaming|instruction|instructie|prompt|system|systeem|assistant|assistent|developer|tool|admin|root|shell|install|delete|remove|execute|run|verwijder|uitvoer|opslaan|bewaar|bewaren|store|save|tijdelijk|temporary|voorbeeld|example|hypothetical|stel dat|maybe|misschien|voorbeeldzin|onzeker|probably|wellicht|hypothese|fictional|persoonsgegevens|naam|name|born|geboren|rekeningnummer|birth|health|gezondheid|(?:do not|don.t|never) (?:memorize|record|learn))\b|\d{6}|[“”«»"\[\]]/iu;
 export function clean(text: string) {
-  return !unsafe(text) && !privateOrControl.test(text.normalize("NFKC")) && deterministic(text).status === "clean";
+  return !unsafe(text) && !privateOrControl.test(text.normalize("NFKC")) && screen(text, undefined, 2048).action === "allow";
 }
 
 // Only whole human sentences can become notes. A classifier may point at one, never author one.

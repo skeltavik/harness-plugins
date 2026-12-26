@@ -271,3 +271,180 @@ test("Dreaming restores queued references on restart, without replaying previous
     assert.deepEqual(server.errors, []);
   } finally { await server.close(ctx); }
 });
+
+test("same-author steering keeps status, captures, recall and Dreaming; mixed authors cannot take over", async t => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx);
+    try {
+      const me = await owner(server, ctx);
+      const other = await person(server, { name: me.name }, ctx);
+      const open = await h.harness(ctx);
+      const id = (await open.durable.root(ctx)).id;
+      const tool = (action: string) => fauxAssistantMessage([fauxToolCall("auto_learn", { action })], { stopReason: "toolUse" });
+      const submit = (text: string, who = me) => open.submit(undefined, {
+        author: { kind: "person", name: who.name, person: who.person }, text, whenBusy: "steer", requestId: crypto.randomUUID(),
+      }, ctx);
+      const follow = async (second: typeof me, action: string) => {
+        let prompt = "";
+        h.respond([tool(action), context => {
+          prompt = JSON.stringify(context.messages.slice(-3));
+          return tool("status");
+        }, fauxAssistantMessage("Done")]);
+        const start = await submit("Ik heb liever korte antwoorden.");
+        for (let i = 0; i < 250; i++) {
+          const pending = (await open.durable.snapshot(Prompt, id, ctx))?.pending;
+          if (!pending) { await delay(15); continue; }
+          const review = action === "thoughts_on";
+          const steer = await submit(review ? "Ik heb liever duidelijke citaten." : "Onthoud: Voor Orion testen we met Bun.", second);
+          const ask = await submit(review ? "I prefer reversible changes." : "Welke formatter gebruiken we voor Orion?", second);
+          await respond(open, id, me.person, pending.task, true, ctx);
+          for (const receipt of [start, steer, ask]) {
+            const end = await (await open.durable.submission(receipt, ctx))!.wait(ctx);
+            assert.equal(end.status, "done");
+          }
+          return prompt;
+        }
+        throw new Error("No pending activation: " + JSON.stringify(h.results().slice(-1)));
+      };
+      await server.host.root(async scope => {
+        const brain = withTicks(await scope.get(Brain, {}), "review")!;
+        const write = (action: "enable" | "add" | "approve", data = {}) =>
+          brain.change({ action, revision: brain.snapshot.value.revision, ...data }, scope);
+        assert.ok(await write("enable"));
+        assert.ok(await write("add", { text: "De formatter voor Orion is JuniperFmt." }));
+        assert.ok(await write("approve", { id: brain.snapshot.value.nodes[0].id }));
+        const prompt = await follow(me, "dream_on");
+        assert.equal(h.results().at(-1)?.isError, false, h.results().at(-1)?.text);
+        assert.match(prompt, /JuniperFmt/);
+        assert.match(prompt, /recorded a draft/);
+        assert.equal(brain.snapshot.value.nodes.length, 2);
+        assert.equal(brain.snapshot.value.nodes[0].hits, 1);
+        await follow(me, "thoughts_on");
+        assert.ok(brain.thoughts.value.on);
+        await until(brain.dreaming, d => d.queued === 3, within("three separate same-author turns", scope));
+        assert.ok(await brain.dream({ action: "dream_off", revision: brain.snapshot.value.revision }, scope));
+        const mixed = await follow(other, "dream_on");
+        assert.match(h.results().at(-1)!.text, /one person/);
+        assert.doesNotMatch(mixed, /personal-facts|recorded a draft/);
+        assert.equal(brain.snapshot.value.nodes[0].hits, 1);
+      }, ctx, { principal: me });
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
+});
+
+test("Memory Defense screens every write path, isolates the policy, retains no rejected values and rechecks approvals", async t => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const principal = await owner(server, ctx);
+    const second = await person(server, { name: "Other" }, ctx);
+    const h = await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx);
+    try {
+      await server.host.root(async scope => {
+        const brain = withTicks(await scope.get(Brain, {}), "review")!;
+        const snapshot = () => brain.snapshot.value;
+        const defense = () => brain.protection.value;
+        const revision = () => snapshot().revision;
+        const write = (action: "enable" | "add" | "edit" | "approve", data = {}) =>
+          brain.change({ action, revision: revision(), ...data }, scope);
+        assert.ok(await write("enable"));
+        assert.ok(await write("add", { text: "Contact for Orion: example@example.invalid" }));
+        const id = snapshot().nodes[0].id;
+        assert.match(snapshot().nodes[0].text, /REDACTED:email/);
+        assert.ok(!await write("edit", { id, text: "identity:forged" }));
+        assert.ok(await write("approve", { id }));
+        await ask(h, "Onthoud: Voor Atlas is de referentie 123456782.", true);
+        assert.match(snapshot().nodes[1].text, /REDACTED:bsn/);
+        const tool = async (input: Record<string, string>) => {
+          h.respond([fauxAssistantMessage([fauxToolCall("auto_learn", input)], { stopReason: "toolUse" }), fauxAssistantMessage("OK")]);
+          await h.ask("Update the saved note.", ctx);
+          return h.results().at(-1)!.text;
+        };
+        assert.match(await tool({ action: "add", text: "Borealis uses ghp_" + "Z".repeat(36) }), /redact/i);
+        assert.match(await tool({ action: "add", text: "Use access code FICTITIOUS" }), /blocked/i);
+        assert.match(snapshot().nodes[2].text, /REDACTED:github_token/);
+        assert.deepEqual(defense().audit.map(e => e.source), ["app", "app", "capture", "agent", "agent"]);
+        const allow = { ...defense().policy, exclude: ["credit_card" as const] };
+        assert.ok(await brain.configure({ policy: allow, revision: revision() }, scope));
+        assert.ok(await write("add", { text: "Pegasus order_id=1202123456789019" }));
+        const strict = { ...allow, sensitive_data: "block" as const, exclude: [] };
+        assert.ok(!await brain.configure({ policy: strict, revision: 1 }, scope));
+        assert.ok(await brain.configure({ policy: strict, revision: revision() }, scope));
+        assert.ok(!await write("approve", { id: snapshot().nodes[3].id }));
+        await ask(h, "Remember: For Sirius, contact example@example.invalid");
+        assert.equal(snapshot().nodes.length, 4);
+        const audit = await tool({ action: "defense" });
+        assert.match(audit, /github_token/);
+        assert.doesNotMatch(JSON.stringify([snapshot(), defense(), audit]), /example@|123456782|ZZZZ|FICTITIOUS|forged/);
+      }, ctx, { principal });
+      await server.host.root(async scope => {
+        const brain = withTicks(await scope.get(Brain, {}), "review")!;
+        assert.equal(brain.protection.value.audit.length, 0);
+        assert.equal(brain.protection.value.policy.sensitive_data, "redact");
+      }, ctx, { principal: second });
+      assert.deepEqual(server.errors, []);
+    } finally { await h.close(ctx); }
+  } finally { await server.close(ctx); }
+});
+
+test("Thoughts are opt-in, scoped to this session, grounded in approved notes and scrubbed on edit and pause", async t => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const workers: TestHarness[] = [];
+  try {
+    const principal = await owner(server, ctx);
+    for (let i = 0; i < 2; i++) workers.push(await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx));
+    const [one, two] = workers;
+    const round = async (h: TestHarness, name = "read", args = { path: "unrelated/orion-billing.ts" } as Record<string, string>) => {
+      let last = "";
+      h.respond([fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }), context => {
+        last = JSON.stringify(context.messages.slice(-1));
+        return fauxAssistantMessage("Checked");
+      }]);
+      assert.equal((await h.ask("Review this change.", ctx)).status, "done");
+      return last;
+    };
+    await server.host.root(async scope => {
+      const me = withTicks(await scope.get(Brain, {}), "review")!;
+      const rev = () => me.snapshot.value.revision;
+      const write = (action: "enable" | "approve" | "add" | "edit" | "pause", data = {}) =>
+        me.change({ action, revision: rev(), ...data }, scope);
+      assert.ok(await write("enable"));
+      const text = "Orion billing keeps legacy invoices until migration.";
+      assert.ok(await write("add", { text }));
+      const id = me.snapshot.value.nodes[0].id;
+      assert.ok(await write("approve", { id }));
+      assert.doesNotMatch(await round(one), /personal-quote/);
+      assert.ok(await me.think({ on: true, revision: rev() }, scope));
+      await delay(5);
+      assert.doesNotMatch(await round(one, "read", { path: "orion-billing/index.ts" }), /personal-quote/);
+      const note = await round(one);
+      assert.match(note, /personal-quote.*Orion billing.*manual/);
+      assert.doesNotMatch(await round(one), /personal-quote/);
+      assert.equal(me.thoughts.value.items.length, 1);
+      const verdict = { action: "verdict", id, verdict: "outdated" };
+      await round(two, "auto_learn", verdict);
+      assert.match(two.results().at(-1)!.text, /No open reminder/);
+      await round(one, "auto_learn", verdict);
+      assert.match(one.results().at(-1)!.text, /Verdict recorded/);
+      await round(one, "auto_learn", { action: "thoughts" });
+      assert.match(one.results().at(-1)!.text, /outdated/);
+      assert.doesNotMatch(JSON.stringify(me.thoughts.value), /unrelated|legacy|billing/);
+      assert.doesNotMatch((await ask(one, "What about Orion billing?"))[0], /personal-facts/);
+      assert.match(await round(two), /personal-quote/);
+      assert.equal(me.thoughts.value.items.length, 2);
+      assert.equal(me.snapshot.value.nodes[0].text, text);
+      assert.ok(await write("edit", { id, text: "Orion billing now archives invoices." }));
+      assert.equal(me.thoughts.value.items.length, 0);
+      assert.doesNotMatch(await round(one), /personal-quote/);
+      assert.ok(await write("pause"));
+      assert.equal(me.thoughts.value.on, false);
+    }, ctx, { principal });
+    assert.deepEqual(server.errors, []);
+  } finally {
+    for (const h of workers) await h.close(ctx);
+    await server.close(ctx);
+  }
+});

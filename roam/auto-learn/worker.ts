@@ -3,6 +3,9 @@ import { conversationId, conversationKey, type ModelChoice, INPUT_ENTRY, inputAu
 import { defineExtension, type EntryId, type EntryRecord, type Models, GenerationTask, hook, LiveDoc, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { HarnessPlugins, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { PluginJobs } from "../async-workloads/contract.ts";
+import { humanRun } from "./inputs.ts";
+import { screen } from "./defense.ts";
+import { fileWords, reminder } from "./thoughts.ts";
 import { learn } from "./plugin.ts";
 import { serveAgent } from "./agent.ts";
 import { type Recall, Reflection, type Review, Turn } from "./contract.ts";
@@ -42,7 +45,7 @@ export function notice(text: string, result: Recall) {
   }
   const cue = /^(?:no[, ]|nee[, ]|actually\b|i prefer\b|please remember\b|remember that\b|from now on\b|ik wil voortaan\b|ik heb liever\b|voortaan\b|onthoud dat\b|mijn voorkeur\b)/i.test(text.trimStart());
   const facts = result.facts.length ? evidence(result.facts) : "";
-  if (!cue) return facts;
+  if (!cue || screen(text, undefined, 2048).action !== "allow") return facts;
   return (facts || sender) + "\nAuto-Learn is on. For a clear durable correction or preference in this person's " +
     "own message, use auto_learn add, then approve if well supported. Skip temporary tasks, private details and permissions.";
 }
@@ -103,7 +106,8 @@ export default defineFacet(host => {
   contribute(host, learn.id("turns"), self => {
     const settings = self.registry(SessionSettings);
     const runtime = self.registry(WorkerRuntime);
-    let candidate: { first: number; model: ModelChoice } | undefined;
+    const harness = self.registry(SessionHarness);
+    let candidate: { first: number; model: ModelChoice; turns: EntryId[] } | undefined;
     self.contribute(HarnessPlugins, [defineExtension({
       name: learn.id("recall"),
       hooks: [hook(GenerationTask, {
@@ -117,24 +121,41 @@ export default defineFacet(host => {
           const signal = AbortSignal.any([AbortSignal.timeout(1200), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
           const call = withAbortSignal(signal, ctx);
           try {
-            const run = (await api.snapshot(LiveDoc, api.conversationId, call))?.run;
-            if (!run?.first || run.inputs.length !== 1 || run.taskId !== api.taskId) return;
-            const page = await api.entries({ minEntryId: run.first, maxEntryId: run.first }, 1, undefined, call);
-            const first = page.items[0];
-            if (!first || first.conversationId !== api.conversationId) return;
-            const input = humanInput(first);
-            if (!input) return;
+            const open = harness.value;
+            if (!open || open.closing) return;
+            const run = await open.durable.commit(tx => humanRun(tx, api.conversationId), call);
+            if (!run || run.task !== api.taskId || !isMain()) return;
+            // Validate the entire run above, but never churn more than the receipt window on replay.
+            const inputs = run.entries.flatMap(entry => humanInput(entry) ?? []).slice(-128);
+            if (!inputs.length) return;
             const { session, host } = runtime.value;
-            const result = await host.root(async root => {
+            const { rows, thought } = await host.root(async root => {
               const turn = await root.get(Turn, { session });
-              if (!await turn.eligible({ person: input.author.person, at: input.at }, root)) return;
-              return turn.process(input, root);
+              const result = [];
+              for (const input of inputs) {
+                if (!await turn.eligible({ person: input.author.person, at: input.at }, root)) continue;
+                result.push({ input, result: await turn.process(input, root) });
+              }
+              const latest = result.at(-1);
+              const words = run.rounds && latest?.result.proactive ? fileWords(messages) : [];
+              let thought = "";
+              if (latest && words.length >= 2 && isMain()) {
+                const cue = { run: run.first, last: Number(latest.input.turn), words };
+                const quote = await turn.suggest({ author: run.author, cue }, root);
+                if (quote) thought = reminder(quote);
+              }
+              return { rows: result, thought };
             }, call);
-            if (signal.aborted || !result || !isMain()) return;
+            if (signal.aborted || !rows.length || !isMain()) return;
             const state = settings.value;
-            if (state?.known && state.model && sentences(input.text).length)
-              candidate = { first: run.first, model: state.model };
-            const note = notice(input.text, result);
+            if (state?.known && state.model) {
+              const turns = rows.filter(r => sentences(r.input.text).length).map(r => Number(r.input.turn) as EntryId);
+              if (turns.length) candidate = { first: run.first, model: state.model, turns };
+            }
+            // Keep the recall budget per request, not per message, newest matches first.
+            const facts = [...new Set(rows.slice().reverse().flatMap(r => r.result.facts))].slice(0, thought ? 2 : 3);
+            const hints = new Set(rows.map(r => notice(r.input.text, { ...r.result, facts: [] })).filter(Boolean));
+            const note = [facts.length ? evidence(facts) : "", thought, ...hints].filter(Boolean).join("\n");
             if (note) return { messages: [...messages, { role: "user", timestamp: api.now(), content: note }] };
           } catch {
             // An unavailable or withdrawn memory must not block a normal request.
@@ -160,14 +181,15 @@ export default defineFacet(host => {
           const signal = AbortSignal.any([AbortSignal.timeout(3000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
           const call = withAbortSignal(signal, ctx);
           try {
-            const first = await api.entry(end.first, call);
-            const input = first?.conversationId === api.conversationId && humanInput(first);
-            if (!input) return;
             const { session, host } = runtime.value;
             await host.root(async root => {
               const server = await root.get(Turn, { session });
-              await server.completed({ author: input.author, conversation, model: turn.model,
-                turn: { id: end.first, at: input.at } }, root);
+              for (const id of turn.turns.slice(-MAX_TURNS)) {
+                const entry = await api.entry(id, call);
+                const input = entry?.conversationId === api.conversationId && humanInput(entry);
+                if (input) await server.completed({ author: input.author, conversation, model: turn.model,
+                  turn: { id, at: input.at } }, root);
+              }
             }, call);
           } catch { /* Optional learning cannot fail a turn. */ }
         },

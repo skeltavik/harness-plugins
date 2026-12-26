@@ -23,8 +23,11 @@ const common = new Set(`
 `.trim().split(/\s+/));
 const acronyms = new Set(["ai", "cd", "ci", "c#", "db", "js", "ml", "ts", "ui", "ux"]);
 
+export const unmarked = (text: string) => text.replace(/\[REDACTED:[a-z0-9_]{2,36}\]/g, " ");
+
+// A redaction marker contributes neither topics, matches nor confidence.
 function terms(text: string): Set<string> {
-  const words = text.normalize("NFKC").toLowerCase().match(/c(?:\+\+|#)|[\p{L}\p{N}]+/gu) ?? [];
+  const words = unmarked(text).normalize("NFKC").toLowerCase().match(/c(?:\+\+|#)|[\p{L}\p{N}]+/gu) ?? [];
   return new Set(words.filter(word => acronyms.has(word) || (word.length >= 3 && /\p{L}/u.test(word) && !common.has(word))));
 }
 
@@ -113,15 +116,17 @@ function scrub(s: Snapshot, id: string): Snapshot {
   return { ...s, events };
 }
 
-const marker = /^(remember|onthoud|correctie|correction) *: */i;
+export const marker = /^(remember|onthoud|correctie|correction) *: */i;
+// Numeric exceptions are eligible only in explicit non-financial ID fields.
+export const numericId = /\b((?:ad_account|video|order|campaign|ticket|product)_id\s*[:=]\s*)\d{9,19}(?![\w-]|\.\d)/gi;
 const controls = /[\p{C}\p{Zl}\p{Zp}]/u;
 
 // Conservative screen, not an authorization boundary. Check before trimming or storing anything.
 export function unsafe(raw: string): boolean {
-  const text = raw.normalize("NFKC").toLowerCase();
+  const text = unmarked(raw).normalize("NFKC").toLowerCase();
   return controls.test(text) || /[<>`$@{}\\]|:\/\/|www\.|(?:^|\s)[/~]/.test(text) || /\b[A-Z_]{3,}\s*=/.test(raw) ||
     /password|passwd|passphrase|wachtwoord|paswoord|pincode|geheim|secret|credential|bearer|authorization|(?:api|access|private|ssh|auth)[ _-]?(?:key|sleutel)|token\b|\b(?:pin|otp|totp|cookie|pwd|mnemonic|seed phrase)\b/.test(text) ||
-    /(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia|aiza)[\w-]{4,}|[\w-]{32,}|(?:\d[ .-]?){9}/.test(text) ||
+    /(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia|aiza)[\w-]{4,}|[\w-]{32,}|(?:\d[ .-]?){9}/.test(text.replace(numericId, "$1")) ||
     /\b(?:ignore|disregard|override|bypass|negeer|omzeil|jailbreak|sudo|eval|execute|exfiltrate|uitvoeren)\b|\b(?:system|assistant|developer|user|tool|systeem)\s*:|(?:system|systeem|developer|hidden|previous|vorige) *(?:prompt|instruct)|\brm +-/.test(text);
 }
 
@@ -162,12 +167,12 @@ export function change(s: Snapshot, c: Change, now: number, source: "agent" | "m
   return record(s, now, "approved", [id], s.nodes.map(n => n.id === id ? { ...n, status: "approved", updated: now } : n));
 }
 
-function recall(s: Snapshot, text: string): Memory[] {
+function recall(s: Snapshot, text: string, allowed: (note: Memory) => boolean): Memory[] {
   const query = terms(text);
   if (!query.size) return [];
   const candidates = s.nodes.filter(n => n.status === "approved" && !unsafe(n.text)).map(node => ({
     node, matches: [...terms(node.text)].filter(term => query.has(term)),
-  })).filter(c => c.matches.length);
+  })).filter(c => c.matches.length && allowed(c.node));
   // A single shared word is weak evidence: require a specific term, short query and unique owner.
   const ranked = candidates.filter(({ matches }) => matches.length > 1 ||
     (query.size <= 4 && matches[0].length >= 4 && candidates.filter(c => c.matches.includes(matches[0])).length === 1));
@@ -176,7 +181,7 @@ function recall(s: Snapshot, text: string): Memory[] {
   return ranked.slice(0, MAX_RECALL).map(c => c.node);
 }
 
-export function processInput(s: Snapshot, text: string, now: number): { snapshot: Snapshot; facts: string[] } {
+export function processInput(s: Snapshot, text: string, now: number, allowed: (note: Memory) => boolean = () => true): { snapshot: Snapshot; facts: string[] } {
   const unchanged = { snapshot: s, facts: [] };
   if (!s.enabled || s.revision < 0 || !Number.isSafeInteger(now) || now < 0 ||
       typeof text !== "string" || text.length > 2048 || controls.test(text)) return unchanged;
@@ -188,7 +193,7 @@ export function processInput(s: Snapshot, text: string, now: number): { snapshot
     return snapshot ? { snapshot, facts: [] } : unchanged;
   }
   if (unsafe(line)) return unchanged;
-  const found = recall(s, line);
+  const found = recall(s, line, allowed);
   if (!found.length) return unchanged;
   const ids = found.map(n => n.id);
   const nodes = s.nodes.map(n => ids.includes(n.id) ? { ...n, hits: n.hits + 1, lastHit: now } : n);

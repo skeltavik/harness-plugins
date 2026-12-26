@@ -6,6 +6,7 @@ import type { ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcr
 import { useId } from "react";
 import css from "./brain.module.css";
 import { Permission, type PermissionState } from "./contract.ts";
+import { PolicyEditor } from "./defense-panel.tsx";
 import { messages } from "./messages.ts";
 
 export function PermissionPrompt({ where: { session, conversation } }: ComposerButtonProps) {
@@ -32,14 +33,15 @@ function Consent({ pending, sender }: {
   const heading = useId();
   const respond = (allow: boolean) => action.run(ctx => sender.respond({ task: pending.task, allow }, ctx));
   return (
-    <Stack role="region" aria-labelledby={heading} data-learn-permission={pending.dreaming ? "dream_on" : "enable"} gap="small" align="stretch"
+    <Stack role="region" aria-labelledby={heading} data-learn-permission={pending.thinking ? "thoughts_on" : pending.policy ? "defense_set" : pending.dreaming ? "dream_on" : "enable"} gap="small" align="stretch"
       style={{ inlineSize: "100%", maxBlockSize: "45dvh", overflowY: "auto" }}>
-      <Heading id={heading} level={3} size={5}>{t(pending.dreaming ? "dreamPrompt" : "enablePrompt")}</Heading>
-      <Text className={css.meta}>{t(pending.dreaming ? "dreamScope" : "learningScope")}</Text>
+      <Heading id={heading} level={3} size={5}>{t(pending.thinking ? "thoughtPrompt" : pending.policy ? "defensePrompt" : pending.dreaming ? "dreamPrompt" : "enablePrompt")}</Heading>
+      <Text className={css.meta}>{t(pending.thinking ? "thoughtScope" : pending.policy ? "defenseHelp" : pending.dreaming ? "dreamScope" : "learningScope")}</Text>
+      {pending.policy && <PolicyEditor value={pending.policy} />}
       <ErrorLine text={action.error} />
       <Stack direction="row" wrap="wrap" gap="small" align="center">
         <Button data-learn="deny" hierarchy="secondary" disabled={action.pending} onClick={() => respond(false)}>{t("cancel")}</Button>
-        <Button data-learn="allow" disabled={action.pending} onClick={() => respond(true)}>{t("allowEnable")}</Button>
+        <Button data-learn="allow" disabled={action.pending} onClick={() => respond(true)}>{t(pending.policy ? "applyPolicy" : "allowEnable")}</Button>
       </Stack>
     </Stack>
   );

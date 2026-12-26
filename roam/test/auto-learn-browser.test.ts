@@ -20,6 +20,21 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await click("enable");
     await count("[data-learn=pause]", 1);
     await count(nodes, 0);
+    await click("thought-switch");
+    await click("thought-confirm");
+    await browser.wait('document.body.innerText.includes("Stop Thoughts")');
+    await click("thought-switch");
+    await browser.wait('document.body.innerText.includes("Enable Thoughts")');
+    await click("defense");
+    await browser.click('[data-defense="sensitive_data-block"]');
+    await browser.click('[data-defense="credit_card"]');
+    await click("defense-save");
+    await count("[data-learn=defense-save]", 0);
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      assert.equal(me.protection.value.policy.sensitive_data, "block");
+      assert.deepEqual(me.protection.value.policy.exclude, ["credit_card"]);
+    }, ctx, { principal });
     await click("dream-switch");
     await click("dream-confirm");
     await count('[data-learn="dream-now"]', 1);
@@ -54,6 +69,10 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await click("live");
     await count(nodes, 2);
     await browser.size(PHONE);
+    await click("defense");
+    await count("[data-learn=defense-save]", 1);
+    await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    await click("defense");
     await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
     await browser.click('[data-memory]');
     await click("forget");
@@ -88,6 +107,9 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
         callAnswer("auto_learn", { action: "dream_on" }), "Declined.",
         callAnswer("auto_learn", { action: "dream_on" }), "Dream enabled.",
         callAnswer("auto_learn", { action: "dream_off" }), "Dream stopped.",
+        callAnswer("auto_learn", { action: "defense_set", revision: 8, policy: {
+          sensitive_data: "block", base64_decode: "block", detect_secrets: "redact", eu_pii: "redact", exclude: [],
+        } }), "Policy updated.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -131,6 +153,10 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await send("Turn off Dreaming.");
     await browser.wait('document.body.innerText.includes("Dream stopped.")');
     assert.equal(await dreaming(), false);
+    assert.equal((await snapshot()).revision, 8);
+    await send("Block sensitive data in my memory.");
+    await confirm("defense_set", "allow", "Policy updated.");
+    assert.equal((await snapshot()).revision, 9);
     assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

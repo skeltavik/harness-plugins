@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.auto-learn",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "Auto-Learn",
   "description": "Explore your personal knowledge graph and recall reviewed notes across sessions.",
   "requires": ["pi.harness", "pi.sessions", "pi.home", "pi.transcript", "skeltavik.asyncworkloads"]

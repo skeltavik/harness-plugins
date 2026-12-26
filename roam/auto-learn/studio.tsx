@@ -10,16 +10,26 @@ import css from "./brain.module.css";
 import type { Activity, Brain, Change, DreamAction, DreamStatus, Memory, Snapshot } from "./contract.ts";
 import { MAX_NODES, MAX_TEXT, sharedTerms, snapshotAt } from "./engine.ts";
 import { messages } from "./messages.ts";
+import { DefensePanel } from "./defense-panel.tsx";
 import { Scene } from "./scene.tsx";
 
 type Filter = "all" | Memory["status"];
 type Write = (change: Omit<Change, "revision">) => Promise<boolean>;
 const filters = ["all", "pending", "approved"] as const;
 
-export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming"]> }) {
+export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]> }) {
   const { t, locale } = useMessages(messages);
   const live = held.data.snapshot;
   const dream = held.data.dreaming;
+  const thoughts = held.data.thoughts;
+  const [confirmThoughts, showThoughts] = useState(false);
+  const think = async (on: boolean) => {
+    const review = held.can.review;
+    if (!review) return;
+    showThoughts(false);
+    const result = await action.run(ctx => review.think({ on, revision: live.revision }, ctx));
+    if (result.kind === "done") setRefused(!result.value);
+  };
   const [confirmDream, confirm] = useState(false);
   const schedule = async (choice: DreamAction) => {
     const review = held.can.review;
@@ -141,6 +151,42 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
           </Text>}
         </Stack>
       )}
+      {!history && enabled && <Stack align="stretch" gap="small">
+        <Stack direction="row" gap="auto" align="center" wrap="wrap">
+          <Stack direction="row" gap="small" align="center">
+            <Text>{t("thoughtTitle")}</Text>
+            <Chip.Root variant="soft" semantic={thoughts.on ? "positive" : "neutral"}>
+              <Chip.Label>{thoughts.on ? thoughts.items.length : t("dreamDisabled")}</Chip.Label>
+            </Chip.Root>
+          </Stack>
+          {(thoughts.on || !confirmThoughts) && <Button hierarchy="tertiary" data-learn="thought-switch" disabled={locked}
+            onClick={() => thoughts.on ? think(false) : showThoughts(true)}>{t(thoughts.on ? "thoughtOff" : "thoughtOn")}</Button>}
+        </Stack>
+        {!thoughts.on && confirmThoughts && <Card><Stack align="stretch" gap="small">
+          <Text>{t("thoughtScope")}</Text>
+          <Stack direction="row" wrap="wrap" gap="small">
+            <Button data-learn="thought-confirm" disabled={locked} onClick={() => think(true)}>{t("thoughtOn")}</Button>
+            <Button hierarchy="tertiary" onClick={() => showThoughts(false)}>{t("cancel")}</Button>
+          </Stack>
+        </Stack></Card>}
+        {thoughts.on && <Notice.Root live={false}>
+          <Notice.Icon /><Notice.Trigger>{t("thoughtTitle")} · {t("auditTitle")}</Notice.Trigger>
+          <Notice.Detail><Stack gap="small" align="stretch">
+            <Text>{t("thoughtScope")}</Text>
+            {thoughts.items.slice(-8).reverse().map(({ id, at, verdict }, i) => <Button key={i} hierarchy="tertiary"
+              disabled={locked} onClick={() => { reset(); select(id); }}>{id} · {new Date(at).toLocaleDateString(locale)} · {
+                t(verdict === "used" ? "usedNote" : verdict ?? "unanswered")}</Button>)}
+          </Stack></Notice.Detail>
+        </Notice.Root>}
+      </Stack>}
+      {!history && enabled && <DefensePanel value={held.data.protection} busy={locked} save={async policy => {
+        const review = held.can.review;
+        if (!review) return false;
+        const result = await action.run(ctx => review.configure({ policy, revision: live.revision }, ctx));
+        if (result.kind !== "done") return false;
+        setRefused(!result.value);
+        return result.value;
+      }} />}
       {adding && <Card><Editor write={write} busy={action.pending} close={() => { add(false); setRefused(false); }} /></Card>}
       {(!note || adding) && <ErrorLine text={error} />}
       {live.events.length > 0 && <Timeline key={live.revision} events={live.events} index={index} go={go} disabled={locked} />}

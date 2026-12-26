@@ -3,7 +3,7 @@ import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
 
 const browse = ["status", "query", "event", "offset", "limit"];
 const options: Record<Command["action"], string[]> = {
-  status: [], enable: [], pause: [], dream_on: [], dream_off: [], dream_now: [], history: ["offset", "limit"],
+  status: [], thoughts: [], thoughts_on: [], thoughts_off: [], verdict: ["id", "verdict"], defense: [], defense_set: ["policy"], enable: [], pause: [], dream_on: [], dream_off: [], dream_now: [], history: ["offset", "limit"],
   list: browse, search: browse, graph: browse, inspect: ["id", "event"],
   add: ["text"], edit: ["text", "id"], approve: ["id"], forget: ["id"],
 };
@@ -29,6 +29,14 @@ export function command(s: Snapshot, c: Command, now: number): { snapshot: Snaps
       enabled: s.enabled, revision: s.revision, total: s.nodes.length, pending: s.nodes.filter(n => n.status === "pending").length } };
   }
   if (!s.enabled && action !== "enable" && action !== "pause") return fail("Auto-Learn is off. No agent access to notes.");
+  if (action === "thoughts" || action === "thoughts_on" || action === "thoughts_off" || action === "verdict") {
+    if (action === "verdict" && (!c.id || !c.verdict)) return fail("Provide the suggested note id and verdict.");
+    return { snapshot: s, result: { ok: true, message: "Thoughts", revision: s.revision } };
+  }
+  if (action === "defense" || action === "defense_set") {
+    if (action === "defense_set" && (!c.policy || c.revision === undefined)) return fail("Provide policy and current revision.");
+    return { snapshot: s, result: { ok: true, message: "Memory Defense", revision: s.revision } };
+  }
   if (action === "dream_on" || action === "dream_off" || action === "dream_now")
     return { snapshot: s, result: { ok: true, message: "Dreaming", revision: s.revision } };
   if (action === "enable" || action === "pause" || action === "add" || action === "edit" || action === "approve" || action === "forget") {
