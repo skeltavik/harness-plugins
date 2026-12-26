@@ -2,9 +2,16 @@ import { createHmac } from "node:crypto";
 
 const segmenter = new Intl.Segmenter("und", { granularity: "word" });
 
-function tokenize(text) {
+function tokenize(text, limit = Infinity) {
   const normalized = text.normalize("NFKC").toLowerCase();
-  return Array.from(segmenter.segment(normalized)).filter(part => part.isWordLike).map(part => part.segment);
+  const words = [];
+  for (const part of segmenter.segment(normalized)) {
+    if (!part.isWordLike) continue;
+    words.push(part.segment);
+    // The caller only needs to know whether the word cap was exceeded.
+    if (words.length > limit) break;
+  }
+  return words;
 }
 
 // Literal overlap can justify asking, never a label. Require the complete fact
@@ -27,7 +34,7 @@ export function feedbackMatch(text, candidates) {
 
 export function signature(query, key, scope) {
   if (typeof query !== "string" || query.length > 2000) return null;
-  const words = tokenize(query);
+  const words = tokenize(query, 64);
   if (words.length > 64) return null;
   const vocabulary = [...new Set(words)];
   if (vocabulary.length < 3 || vocabulary.length > 32) return null;
