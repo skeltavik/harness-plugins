@@ -39,12 +39,22 @@ export function parse(text: string): Command | undefined {
 
 // Timestamps live in the log projection, not the model prompt. Resume starts a
 // new segment so idle time between the last answer and a resume never counts.
-type State = Meter & { progress?:Progress; start: number; armed: number; elapsedMs: number; lastAt: number };
+type State = Meter & { missingAnswers?:number; reportedToolTokens?:number; unreportedTools?:number; progress?:Progress; start: number; armed: number; elapsedMs: number; lastAt: number };
 export type Log = { state?: State; command?: { id: number; kind: Command["kind"]; note?: string } };
 type Event = { kind: "person"; id: number; at?: number; command?: Command } |
   { kind: "reset" | "follow" } |
-  { kind:"tool"; observation:Signal } |
-  { kind: "answer"; observation?:Signal; at?: number; tokens: number; signal?: "complete" | "blocked" };
+  { kind:"tool"; observation:Signal; reported?:number } |
+  { kind: "answer"; observation?:Signal; missing?:boolean; at?: number; tokens: number; signal?: "complete" | "blocked" };
+
+// Cache and reasoning breakdowns are subsets, not extra spend.
+function reported(u: AssistantMessage["usage"] | undefined) {
+  if (!u) return;
+  if (Number.isSafeInteger(u.totalTokens) && u.totalTokens>0) return u.totalTokens;
+  const parts=[u.input,u.output,u.cacheRead,u.cacheWrite];
+  if (!parts.every(n=>Number.isSafeInteger(n) && n>=0)) return;
+  const total=parts.reduce((a,b)=>a+b,0);
+  return Number.isSafeInteger(total) ? total : undefined;
+}
 
 export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"answer"}> {
   const text = message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim();
@@ -54,9 +64,8 @@ export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"an
   const observation:Signal|undefined = tools ? {kind:"call",key:calls.length===1
     ? signature(JSON.stringify([calls[0].name,calls[0].arguments])) : undefined}
     : message.stopReason==="stop" ? {kind:"reply",key:signature(text)} : undefined;
-  const u = message.usage;
-  const tokens = u.totalTokens || (u.input + u.output + u.cacheRead + u.cacheWrite) || 0;
-  return { kind: "answer", observation, tokens, at: message.timestamp + Math.round(message.durationMs ?? 0),
+  const tokens = reported(message.usage) ?? 0;
+  return { kind: "answer", observation, tokens, missing:tokens===0, at: message.timestamp + Math.round(message.durationMs ?? 0),
     signal: !tools && message.stopReason === "stop" && (result === "complete" || result === "blocked") ? result : undefined };
 }
 
@@ -68,7 +77,7 @@ export function event(entry: EntryRecord, legacyThrough = 0): Event | undefined 
   if (entry.kind === "pi.assistant" && message?.role === "assistant") return answerEvent(message);
   if (entry.kind==="pi.tool-result" && message?.role==="toolResult") {
     const changed=!["goal","todo","async_workload"].includes(message.toolName);
-    return {kind:"tool",observation:{kind:"result",changed,
+    return {kind:"tool",reported:reported(message.usage),observation:{kind:"result",changed,
       error:message.isError ? signature(message.content.flatMap(c=>c.type==="text"?[c.text]:[]).join("")) : undefined}};
   }
   if (message?.role !== "user") return;
@@ -113,7 +122,10 @@ export function reduce(log: Log, e: Event): Log {
   const alert=progress && warning(progress);
   const guarded=s.guard==="pause" && alert?.pause;
   const updated={...s,progress,warning:alert?.reason};
-  if (e.kind==="tool") return {...log,state:{...updated,status:guarded?"paused":s.status}};
+  if (e.kind==="tool") return {...log,state:{...updated,status:guarded?"paused":s.status,
+    reportedToolTokens:(s.reportedToolTokens??0)+(e.reported??0),
+    unreportedTools:(s.unreportedTools??0)+Number(e.reported===undefined)}};
+  updated.missingAnswers=(s.missingAnswers??0)+Number(!!e.missing);
   const used = s.used + e.tokens;
   const status = e.signal ?? (s.budget !== null && used >= s.budget ? "budget" : guarded ? "paused" : "active");
   const lastAt = Math.max(s.lastAt, e.at ?? 0);
@@ -126,7 +138,11 @@ export function reading(log: Log, first: number | undefined, now: number) {
   const s = log.state;
   if (!m || !s) return null;
   const live = m.status === "active" && s.lastAt ? Math.max(0, now - s.lastAt) : 0;
-  return { meter: m, elapsedMs: s.elapsedMs + live };
+  return { meter: m, elapsedMs: s.elapsedMs + live,coverage:{
+    scope:"main-answers" as const,missingAnswers:s.missingAnswers??0,reportedToolTokens:s.reportedToolTokens??0,
+    unreportedTools:s.unreportedTools??0,overrun:s.budget===null?0:Math.max(0,s.used-s.budget),
+    otherRequests:"unattributed" as const,
+  } };
 }
 
 export function meter(log: Log, first?: number): Meter | null {

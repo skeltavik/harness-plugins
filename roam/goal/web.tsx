@@ -12,12 +12,14 @@ import { goal } from "./plugin.ts";
 
 const messages = goal.messages({
   en: {
+    scope:"Main answers only · other requests not attributed", missing:"Answers without usage", tools:"Tool tokens (separate)", unknown:"Tools without usage", excess:"Over budget",
     title: "Goal", repetition:"Repeated answer", failures:"Repeated tool failure", "no-result":"No new tool result",
     active: "Pursuing goal", paused: "Goal paused", blocked: "Goal blocked", complete: "Goal achieved",
     budget: "Goal unmet", unlimited: "no limit",
     more: "Automatic continuations", help: "Ask the agent to pause, resume or clear the goal. Stop interrupts immediately.",
   },
   nl: {
+    scope:"Alleen hoofdantwoorden · overige aanvragen niet toegerekend", missing:"Antwoorden zonder meting", tools:"Tooltokens (apart)", unknown:"Tools zonder meting", excess:"Boven budget",
     title: "Doel", repetition:"Herhaald antwoord", failures:"Herhaalde toolfout", "no-result":"Geen nieuw toolresultaat",
     active: "Doel actief", paused: "Doel gepauzeerd", blocked: "Doel geblokkeerd", complete: "Doel bereikt",
     budget: "Budget bereikt", unlimited: "onbeperkt",
@@ -66,7 +68,7 @@ function MeterLine(target: { session: SessionId; conversation: ConversationKey }
   return sample && reader ? <Badge {...sample} /> : null;
 }
 
-function Badge({ meter: m, elapsedMs, at }: Reading & { at: number }) {
+function Badge({ meter: m, elapsedMs, at, coverage }: Reading & { at: number }) {
   const { t, locale } = useMessages(messages);
   const popup = usePopup();
   const [now, tick] = useState(at);
@@ -104,6 +106,10 @@ function Badge({ meter: m, elapsedMs, at }: Reading & { at: number }) {
               <div className={css.objective}>{m.objective}</div>
               {m.budget !== null && <progress max={m.budget} value={Math.min(m.budget, m.used)} aria-label={usage} />}
               <div>{usage}</div>
+              <small>{t("scope")}</small>
+              <div>{t("tools")}: {tokens(coverage.reportedToolTokens)} · {t("unknown")}: {coverage.unreportedTools}</div>
+              <div>{t("missing")}: {coverage.missingAnswers}</div>
+              {coverage.overrun>0 && <div>{t("excess")}: {coverage.overrun}</div>}
               {m.warning && <strong role="status">{t(m.warning)}</strong>}
               <div>{t("more")}: {m.rounds}</div>
               <div className={css.help}>{t("help")}</div>

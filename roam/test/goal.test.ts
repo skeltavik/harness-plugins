@@ -220,3 +220,28 @@ test("scripted host: stop a repeated answer and terminate repeated tool failure 
     } finally {await h.close(ctx)}
   } finally {await server.close(ctx)}
 });
+
+test("coverage on replay: main answers only, separate tool receipt and missing usage",async()=>{
+  const { event,GoalEntry }=await import("../goal/engine.ts");
+  const a=reply("ok");
+  const usage={...a.usage,totalTokens:7};
+  const rows=[
+    {kind:GoalEntry.kind,data:{command:{kind:"start",objective:"work",budget:10},at:1}},
+    {kind:"pi.assistant",model:[{...a,usage}]},
+    {kind:"pi.tool-result",model:[{role:"toolResult",toolName:"read",usage}]},
+    {kind:"pi.compaction",data:{usage}},
+    {kind:"child",data:{usage}},
+    {kind:"dream",data:{usage}},
+    {kind:"pi.tool-result",model:[{role:"toolResult",toolName:"other"}]},
+    {kind:"pi.assistant",model:[{...a,usage:undefined}]},
+    {kind:"pi.assistant",model:[{...a,usage}]},
+  ].map((row,i)=>({...row,id:i+1,conversationId:1} as unknown as Parameters<typeof event>[0]));
+  const read=history();
+  for(const replay of [read,read,history()]){
+    const log=await replay(rows[0].conversationId,{entries:async()=>({items:rows.slice().reverse()})},ctx);
+    assert.equal(log.state?.status,"budget");
+    assert.equal(log.state.used,14);
+    assert.deepEqual(reading(log,1,1)?.coverage,{scope:"main-answers",missingAnswers:1,reportedToolTokens:7,
+      unreportedTools:1,overrun:4,otherRequests:"unattributed"});
+  }
+});

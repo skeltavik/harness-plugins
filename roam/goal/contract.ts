@@ -10,11 +10,14 @@ const Meter = obj({
 });
 export type Meter = Static<typeof Meter>;
 
-export const Reading = obj({ meter: Meter, elapsedMs: int() });
+export const Reading = obj({ meter: Meter, elapsedMs: int(),
+  coverage:obj({scope:oneOf("main-answers"),missingAnswers:int(),reportedToolTokens:int(),
+    unreportedTools:int(),overrun:int(),otherRequests:oneOf("unattributed")}),
+});
 export type Reading = Static<typeof Reading>;
 
 export const GoalStatus = goal.remote("status", {
-  version: 4,
+  version: 5,
   params: { session: SessionId, conversation: ConversationKey },
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),

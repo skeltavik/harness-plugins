@@ -15,14 +15,14 @@ import { goal } from "./plugin.ts";
 // Persist the start entry id, not a second copy of the objective. Rehydrate
 // from that exact control (including legacy controls) or replay from the log.
 export function goalPoints(open:()=>OpenHarness|undefined) {
-  return durablePoints<Log>(goal.id("projection-v1"),open,
+  return durablePoints<Log>(goal.id("projection-v2"),open,
     log=>({...log,state:log.state && {...log.state,objective:undefined}}),
     async (raw,id,ctx)=>{
       const log=raw as Log;
       if (!log || typeof log!=="object" || Array.isArray(log)) return;
       const s=log.state;
       if (!s) return log;
-      if (![s.start,s.armed,s.rounds,s.used,s.elapsedMs,s.lastAt].every(n=>Number.isSafeInteger(n)&&n>=0) ||
+      if (![s.start,s.armed,s.rounds,s.used,s.elapsedMs,s.lastAt,s.missingAnswers??0,s.reportedToolTokens??0,s.unreportedTools??0].every(n=>Number.isSafeInteger(n)&&n>=0) ||
           !["active","complete","blocked","budget","paused"].includes(s.status) ||
           (s.budget!==null && !Number.isSafeInteger(s.budget))) return;
       const source=await open()?.durable.conversation(id,ctx);
@@ -102,7 +102,7 @@ export default defineFacet(host => {
       name: "goal", direct: true, scope: "main", executionMode: "sequential",
       description: "Manage the main conversation's autonomous objective. Read status freely. " +
         "Only start or resume when the person asks for autonomous follow-through; it can keep running without a limit. " +
-        "start replaces the goal and needs objective. Optional tokens is a positive total budget for start or resume. " +
+        "start replaces the goal and needs objective. Optional tokens is a positive main-answer budget for start or resume. " +
         "Optional guard on start/resume: warn or pause on repetition; off by default. Resume keeps usage. Call complete after verification, block when stuck, pause to stop or clear to forget.",
       parameters: obj({
         action: oneOf("status", "start", "pause", "resume", "clear", "complete", "block"),
