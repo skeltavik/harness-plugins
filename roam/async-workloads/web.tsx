@@ -1,10 +1,10 @@
 import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useState } from "react";
-import { Jobs, type JobView } from "./contract.ts";
+import { useId, useState } from "react";
+import { Jobs } from "./contract.ts";
 import { asyncWorkloads } from "./plugin.ts";
 import css from "./async-workloads.module.css";
 
@@ -35,8 +35,6 @@ const messages = asyncWorkloads.messages({
   },
 });
 
-const NONE = [] as const;
-
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
   composerPart(self, { slot: "below", part: asyncWorkloads.id("panel"), component: Indicator });
@@ -51,47 +49,11 @@ function Indicator({ where: { session, conversation } }: ComposerButtonProps) {
 function Watch({ session, conversation }: { session: SessionId; conversation: ConversationKey }) {
   const main = useMainConversation(session);
   const { t } = useMessages(messages);
-  const hold = useHeld(Jobs, { session }, NONE);
-  const held = hold.kind === "ready" ? hold.held : undefined;
-  const api = held?.plain;
-  const { overlap } = useAction(held);
-  const [jobs, setJobs] = useState<JobView[]>([]);
+  const hold = useHeld(Jobs, { session }, ["active"]);
+  const active = hold.kind === "ready" ? hold.held.data.active : [];
   const [expanded, setExpanded] = useState(true);
+  const listId = useId();
   const isMain = main.kind === "ready" && main.main === conversation;
-
-  useEffect(() => {
-    if (!api || !isMain) {
-      setJobs([]);
-      return;
-    }
-    let disposed = false;
-    let timer: number | undefined;
-    let pending = false;
-    async function refresh() {
-      if (disposed || pending || document.hidden || !api) return;
-      pending = true;
-      try {
-        const result = await overlap((ctx) => api.list({}, ctx));
-        if (!disposed && result.kind === "done") setJobs(result.value);
-      } finally {
-        pending = false;
-        if (!disposed) timer = window.setTimeout(() => void refresh(), 1000);
-      }
-    }
-    void refresh();
-    const visible = () => {
-      if (document.hidden) window.clearTimeout(timer);
-      else void refresh();
-    };
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [api, isMain, overlap]);
-
-  const active = jobs.filter((job) => job.status === "queued" || job.status === "running");
   if (!isMain || !active.length) return null;
   return (
     <section className={css.panel} data-async-jobs-panel="">
@@ -99,6 +61,7 @@ function Watch({ session, conversation }: { session: SessionId; conversation: Co
         type="button"
         className={css.heading}
         aria-expanded={expanded}
+        aria-controls={expanded ? listId : undefined}
         onClick={() => setExpanded((value) => !value)}
       >
         <span className={css.dot} aria-hidden="true" />
@@ -111,7 +74,7 @@ function Watch({ session, conversation }: { session: SessionId; conversation: Co
         </svg>
       </button>
       {expanded && (
-        <ul className={css.list}>
+        <ul id={listId} className={css.list}>
           {active.map((job) => (
             <li key={job.id} data-status={job.status}>
               <span className={css.kind}>{t(job.kind)}</span>

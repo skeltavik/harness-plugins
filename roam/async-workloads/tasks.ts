@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue } from "@earendil-works/pi-roam/v1";
+import type { JsonObject } from "@earendil-works/pi-roam/v1";
 import {
   type TaskId,
   defineTask,
@@ -12,7 +12,6 @@ import { asyncWorkloads } from "./plugin.ts";
 export type ToolJobResult = {
   readonly isError: boolean;
   readonly text: string;
-  readonly structuredOutput?: JsonValue;
 };
 
 /** A tool workload that runs exactly one active direct tool beside the conversation that scheduled it. */
@@ -25,7 +24,15 @@ type ToolJobState =
   | { readonly phase: "start" }
   | { readonly phase: "wait"; readonly task: TaskId; readonly key: string };
 
-function nestedText(result: NestedToolExecutionResult) {
+export function nestedText(result: NestedToolExecutionResult) {
+  if (!result.structured && typeof result.structuredOutput === "object" && result.structuredOutput !== null) {
+    // Unstructured media can contain megabytes of base64. Only the text belongs in a job tail.
+    const blocks = Array.isArray(result.structuredOutput) ? result.structuredOutput : [result.structuredOutput];
+    return blocks.map(block => {
+      if (block && typeof block === "object" && "text" in block && typeof block.text === "string") return block.text;
+      return "[non-text output omitted]";
+    }).join("\n");
+  }
   if (result.structuredOutput !== undefined) {
     return typeof result.structuredOutput === "string"
       ? result.structuredOutput
@@ -84,8 +91,7 @@ export const ToolJobTask = defineTask<ToolJobInput, ToolJobState, ToolJobResult>
         const nested = stored as unknown as NestedToolExecutionResult;
         result = {
           isError: nested.isError === true,
-          text: nestedText(nested),
-          ...(nested.structuredOutput === undefined ? {} : { structuredOutput: nested.structuredOutput }),
+          text: nestedText(nested).slice(-65536),
         };
       } else {
         const outcome = settled.state.outcome;

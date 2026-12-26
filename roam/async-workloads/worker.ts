@@ -1,14 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BACKGROUND_CONTEXT,
@@ -33,14 +25,14 @@ import {
   type ConversationKey,
   type InputAuthor,
   type Location,
-  type LocationInput,
 } from "@earendil-works/pi-roam/v1/harness";
 import {
   admitBySessionAccess,
   NodeExecutionEnv,
   defineExtension,
   type Agent,
-  type ConversationId,
+  configure,
+  type Conversation,
   WorkerBusy,
   WorkerRuntime,
   type ExecutionEnv,
@@ -53,35 +45,12 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { asyncWorkloads } from "./plugin.ts";
 import { AgentAnchorTask, ToolJobTask, type ToolJobResult } from "./tasks.ts";
-import { Jobs } from "./contract.ts";
-
-type Status = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
-type JobKind = "shell" | "tool" | "agent";
-
-type Job = {
-  id: string;
-  kind: JobKind;
-  label: string;
-  conversation: ConversationKey;
-  wake: boolean;
-  created: number;
-  started?: number;
-  finished?: number;
-  status: Status;
-  command?: string;
-  machine?: string;
-  cwd?: string;
-  tool?: string;
-  args?: Record<string, unknown>;
-  task?: string;
-  model?: { provider: string; modelId: string };
-  thinking?: string;
-  tools?: string[];
-  exitCode?: number;
-  detached?: boolean;
-  runnerPid?: number;
-  notified?: boolean;
-};
+import { Jobs, type JobView } from "./contract.ts";
+import {
+  active, alive, cleanLabel, describe, jobDir, listJobs, plain, readJob, readJson, readOutput,
+  writeJob, writeOutput, type Job, type Status,
+} from "./jobs.ts";
+import { RUNNER_SOURCE } from "./runner.ts";
 
 const OUTPUT_TAIL = 65536;
 const SHOW_TAIL = 24000;
@@ -89,200 +58,71 @@ const MAX_JOBS = 16;
 const MAX_PER_FOLDER = 2;
 const KEEP_FINISHED = 50;
 
-// Detached shell supervisor: no daemon; one Node child per running shell job writes its own status and output, so
-// it keeps running when the Pi Roam app exits. It reads and updates job.json atomically and watches the cancel file.
-export const RUNNER_SOURCE = String.raw`
-const fs = require("node:fs");
-const path = require("node:path");
-const cp = require("node:child_process");
-const dir = process.argv[1];
-const file = (name) => path.join(dir, name);
-const plain = (value) => String(value).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
-let job = JSON.parse(fs.readFileSync(file("job.json"), "utf8"));
-function save(change) {
-  job = { ...job, ...change };
-  const next = file("job.json.next");
-  fs.writeFileSync(next, JSON.stringify(job), { mode: 0o600 });
-  fs.renameSync(next, file("job.json"));
-}
-save({ status: "running", started: Date.now(), runnerPid: process.pid });
-let output = "";
-function append(chunk) {
-  const text = plain(chunk);
-  if (!text) return;
-  output = (output + text).slice(-65536);
-  fs.writeFileSync(file("output"), output, { mode: 0o600 });
-}
-if (fs.existsSync(file("cancel"))) {
-  save({ status: "cancelled", finished: Date.now() });
-  fs.rmSync(file("cancel"), { force: true });
-  process.exit(0);
-}
-const ownGroup = process.platform !== "win32";
-const child = cp.spawn("/bin/sh", ["-c", String(job.command || "")], {
-  cwd: job.cwd || process.cwd(),
-  // The runner owns this new process group; cancellation must reach shell
-  // descendants that still hold the output pipes, not just the shell.
-  detached: ownGroup,
-  stdio: ["ignore", "pipe", "pipe"],
-});
-child.stdout.on("data", append);
-child.stderr.on("data", append);
-let cancelling = false;
-let done = false;
-let killTimer;
-function signalChild(signal) {
-  // Never signal a PID loaded from disk. Only this runner's own child/group.
-  try {
-    if (ownGroup && child.pid !== undefined) process.kill(-child.pid, signal);
-    else child.kill(signal);
-  } catch {}
-}
-function cancel() {
-  if (cancelling || done) return;
-  cancelling = true;
-  signalChild("SIGTERM");
-  killTimer = setTimeout(() => signalChild("SIGKILL"), 5000);
-  killTimer.unref?.();
-}
-const cancelTimer = setInterval(() => {
-  if (fs.existsSync(file("cancel"))) cancel();
-}, 200);
-cancelTimer.unref?.();
-child.on("error", (error) => {
-  if (done) return;
-  done = true;
-  clearInterval(cancelTimer);
-  append("\n" + (error && error.message ? error.message : String(error)));
-  save({ status: "failed", finished: Date.now() });
-  process.exit(0);
-});
-child.on("close", (code) => {
-  if (done) return;
-  done = true;
-  clearInterval(cancelTimer);
-  if (killTimer) clearTimeout(killTimer);
-  fs.rmSync(file("cancel"), { force: true });
-  save({
-    status: cancelling ? "cancelled" : code === 0 ? "done" : "failed",
-    finished: Date.now(),
-    ...(typeof code === "number" ? { exitCode: code } : {}),
-  });
-  process.exit(0);
-});
-`;
+type Terminal = Exclude<Status, "running" | "queued">;
+type Run = {
+  job: Job;
+  cancel: () => void;
+  cancelled?: boolean;
+  detached?: boolean;
+  output?: string;
+  flushAt?: number;
+};
 
-
-function jobRoot(dir: string) {
-  return join(dir, "async-workloads");
-}
-function jobDir(root: string, id: string) {
-  if (!/^[a-f0-9]{10}$/.test(id)) throw new Error("Expected a 10-character job ID.");
-  return join(root, id);
-}
-function active(job: Pick<Job, "status">) {
-  return job.status === "queued" || job.status === "running";
-}
-function plain(value: string) {
-  return value.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
-}
-function cleanLabel(value: string) {
-  return plain(value).replace(/\s+/g, " ").trim().slice(0, 72);
-}
-function readJob(root: string, id: string): Job | undefined {
-  if (!/^[a-f0-9]{10}$/.test(id)) return undefined;
-  try {
-    return JSON.parse(readFileSync(join(jobDir(root, id), "job.json"), "utf8")) as Job;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-function writeJob(root: string, job: Job) {
-  const dir = jobDir(root, job.id);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const next = join(dir, "job.next");
-  writeFileSync(next, JSON.stringify(job), { mode: 0o600 });
-  renameSync(next, join(dir, "job.json"));
-}
-function listJobs(root: string): Job[] {
-  if (!existsSync(root)) return [];
-  const jobs: Job[] = [];
-  for (const id of readdirSync(root)) {
-    if (!/^[a-f0-9]{10}$/.test(id)) continue;
-    try {
-      const job = readJob(root, id);
-      if (job !== undefined) jobs.push(job);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-  return jobs.sort((a, b) => b.created - a.created);
-}
-function outputPath(root: string, id: string) {
-  return join(jobDir(root, id), "output");
-}
-function readOutput(root: string, id: string) {
-  const path = outputPath(root, id);
-  return existsSync(path) ? plain(readFileSync(path, "utf8")) : "";
-}
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-function describe(job: Job) {
-  const start = job.started ?? job.created;
-  const end = job.finished ?? Date.now();
-  const seconds = Math.max(0, Math.floor((end - start) / 1000));
-  return `${job.id}  ${job.status.padEnd(11)} ${job.kind}  ${seconds}s  ${job.label}`;
+// LocalExecutionEnv inherits Node's exec, but DaemonCommandsExecutionEnv also
+// extends it and overrides exec. Never bypass a daemon or a remote environment.
+function localShell(env: ExecutionEnv) {
+  return process.platform !== "win32" && env instanceof NodeExecutionEnv && env.exec === NodeExecutionEnv.prototype.exec;
 }
 
-class Workloads {
+const excluded = new Set([
+  "async_workload", "codemode", "ask_user_question", "handoff", "proton_pass", "goal", "codex_compact",
+]);
+function requireTool(agent: Agent, name: string) {
+  if (excluded.has(name) || !agent.tools.some(tool => tool.name === name && tool.deferred !== true) ||
+      !agent.callable.some(tool => tool.name === name)) {
+    throw invalid("args", "Expected an active, non-interactive direct tool callable by other tools.");
+  }
+}
+
+function folder(job: Job) {
+  return JSON.stringify([job.machine, job.cwd]);
+}
+
+export class Workloads {
   readonly #root: string;
   readonly #open: () => OpenHarness | undefined;
-  readonly #busy: (count: number) => void;
-  readonly #queue: string[] = [];
-  readonly #running = new Map<string, { cancel: () => void; folder: string; detached?: boolean }>();
-  readonly #cancelling = new Set<string>();
+  readonly #publish: (jobs: JobView[], busy: number) => void;
+  readonly #queue: Job[] = [];
+  readonly #running = new Map<string, Run>();
+  readonly #notifying = new Set<string>();
   #closed = false;
 
-  constructor(root: string, open: () => OpenHarness | undefined, busy: (count: number) => void) {
+  constructor(root: string, open: () => OpenHarness | undefined, publish: (jobs: JobView[], busy: number) => void) {
     this.#root = root;
     this.#open = open;
-    this.#busy = busy;
+    this.#publish = publish;
     mkdirSync(root, { recursive: true, mode: 0o700 });
-    for (const job of listJobs(root)) {
+    // History is newest first. Restore in the opposite order, reserving all
+    // existing runners before scheduling anything from the queue.
+    for (const job of listJobs(root).reverse()) {
       if (!active(job)) continue;
       if (job.kind === "shell" && job.detached) {
-        if (job.status === "running" && job.runnerPid !== undefined && alive(job.runnerPid)) {
-          this.#running.set(job.id, {
-            cancel: () => this.#cancelDetached(job.id),
-            folder: job.cwd ?? "",
-            detached: true,
-          });
-          void this.#watchDetached(job.id);
-          continue;
-        }
         if (job.status === "queued") {
-          this.#queue.push(job.id);
-          continue;
+          this.#queue.push(job);
+        } else {
+          this.#watchDetached(job);
         }
+        continue;
       }
-      job.status = "interrupted";
-      job.finished = Date.now();
-      writeJob(root, job);
+      this.#interrupt(job);
     }
     this.#syncBusy();
-    if (this.#queue.length) queueMicrotask(() => this.#schedule());
   }
 
   resume() {
+    if (this.#closed || !this.#open()) return;
     this.#schedule();
-    void this.#notifyFinished();
+    for (const job of listJobs(this.#root)) if (!active(job)) void this.#notify(job);
   }
 
   list(name?: string): string {
@@ -292,32 +132,20 @@ class Workloads {
     return jobs.map((job) => describe(job) + (job.wake && active(job) ? " [following]" : "")).join("\n");
   }
 
-  views() {
-    return listJobs(this.#root).map((job) => ({
-      id: job.id,
-      kind: job.kind,
-      status: job.status,
-      label: job.label,
-      wake: job.wake,
-      created: job.created,
-      ...(job.started === undefined ? {} : { started: job.started }),
-      ...(job.finished === undefined ? {} : { finished: job.finished }),
-      ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
-    }));
-  }
-
   show(input: { id?: string; name?: string; wake?: boolean }): string {
     const job = this.#resolve("show", input);
     if (input.wake !== undefined && active(job)) {
       job.wake = input.wake === true;
+      const live = this.#running.get(job.id)?.job ?? this.#queue.find(item => item.id === job.id);
       writeJob(this.#root, job);
+      if (live) live.wake = job.wake;
     }
-    const text = readOutput(this.#root, job.id);
+    const text = this.#running.get(job.id)?.output ?? readOutput(this.#root, job.id);
     return (
       describe(job) +
-      (job.wake ? " [following]" : "") +
+      (job.wake && active(job) ? " [following]" : "") +
       "\n" +
-      (text.length > SHOW_TAIL ? "[tail]\n" + text.slice(-SHOW_TAIL) : text)
+      (text.length > SHOW_TAIL ? "[tail]\n" + text.slice(-SHOW_TAIL).replace(/^[\udc00-\udfff]/, "") : text)
     );
   }
 
@@ -339,21 +167,21 @@ class Workloads {
   )): Job {
     if (this.#closed) throw new Error("Async workloads are closing.");
     const history = listJobs(this.#root);
-    if (history.filter(active).length >= MAX_JOBS) throw new Error("Queue full (16 jobs).");
-    const inactive = history.filter((job) => !active(job));
+    if (this.#queue.length + this.#running.size >= MAX_JOBS) throw new Error("Queue full (16 jobs).");
+    const inactive = history.filter(job => !active(job) && !this.#notifying.has(job.id) && !this.#running.has(job.id));
     for (const old of inactive.slice(KEEP_FINISHED - 1)) {
       rmSync(jobDir(this.#root, old.id), { recursive: true, force: true });
     }
     const id = randomBytes(5).toString("hex");
-    const fallback =
-      input.kind === "shell" ? input.command : input.kind === "tool" ? input.tool : input.task;
+    const fallback = input.kind === "tool" ? input.tool : input.kind;
     const base = {
       id,
       kind: input.kind,
       label: cleanLabel(input.name?.trim() || fallback) || input.kind,
       conversation: input.conversation,
       wake: input.wake === true,
-      created: Date.now(),
+      created: Math.max(Date.now(), (history[0]?.created ?? 0) + 1),
+      requestId: uuidv7(),
       status: "queued" as const,
       ...(input.kind === "shell" ? { detached: input.detached === true } : {}),
       ...(input.location === undefined
@@ -373,10 +201,9 @@ class Workloads {
               tools: input.tools,
             };
     mkdirSync(jobDir(this.#root, id), { recursive: true, mode: 0o700 });
-    writeFileSync(outputPath(this.#root, id), "", { mode: 0o600 });
+    writeOutput(this.#root, id, "");
     writeJob(this.#root, job);
-    this.#queue.push(id);
-    this.#syncBusy();
+    this.#queue.push(job);
     this.#schedule();
     return job;
   }
@@ -384,18 +211,22 @@ class Workloads {
   cancel(input: { id?: string; name?: string }): string {
     const job = this.#resolve("cancel", input);
     if (job.status === "queued") {
-      const at = this.#queue.indexOf(job.id);
+      const at = this.#queue.findIndex(item => item.id === job.id);
       if (at >= 0) this.#queue.splice(at, 1);
       job.status = "cancelled";
+      job.requestId ??= uuidv7();
       job.finished = Date.now();
       writeJob(this.#root, job);
-      this.#syncBusy();
+      void this.#notify(job);
+      this.#schedule();
       return `Cancelled: ${job.id}`;
     }
     const running = this.#running.get(job.id);
     if (running !== undefined) {
-      this.#cancelling.add(job.id);
-      running.cancel();
+      if (!running.cancelled) {
+        running.cancel();
+        running.cancelled = true;
+      }
       return `Cancellation requested: ${job.id}`;
     }
     return `${job.id} is already ${job.status}.`;
@@ -404,28 +235,33 @@ class Workloads {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    for (const id of this.#queue) {
-      const job = readJob(this.#root, id);
-      if (job === undefined || !active(job)) continue;
-      if (job.kind === "shell" && job.detached) continue;
-      job.status = "interrupted";
-      job.finished = Date.now();
-      writeJob(this.#root, job);
+    for (const job of this.#queue) {
+      if (!job.detached) this.#interrupt(job);
     }
     this.#queue.length = 0;
-    for (const id of this.#running.keys()) {
-      const job = readJob(this.#root, id);
-      const detached = job?.kind === "shell" && job.detached === true;
-      if (!detached && job !== undefined && active(job)) {
-        job.status = "interrupted";
-        job.finished = Date.now();
-        writeJob(this.#root, job);
+    for (const run of this.#running.values()) {
+      if (run.detached) continue;
+      run.cancel();
+      if (run.output !== undefined) writeOutput(this.#root, run.job.id, run.output);
+      if (run.job.detached && !run.cancelled) {
+        // Validation was still awaiting the harness. No supervisor was spawned yet.
+        run.job.status = "queued";
+        delete run.job.started;
+        writeJob(this.#root, run.job);
+      } else {
+        this.#interrupt(run.job);
       }
-      if (!detached) this.#running.get(id)?.cancel();
     }
     this.#running.clear();
-    this.#cancelling.clear();
+    this.#notifying.clear();
     this.#syncBusy();
+  }
+
+  #interrupt(job: Job) {
+    job.status = "interrupted";
+    job.requestId ??= uuidv7();
+    job.finished = Date.now();
+    writeJob(this.#root, job);
   }
 
   #resolve(action: "show" | "cancel", input: { id?: string; name?: string }): Job {
@@ -451,362 +287,276 @@ class Workloads {
   }
 
   #syncBusy() {
-    this.#busy(this.#queue.length + this.#running.size);
-  }
-
-  #runningIn(folder: string) {
-    let count = 0;
-    for (const run of this.#running.values()) if (run.folder === folder) count++;
-    return count;
+    const jobs = [...this.#queue, ...Array.from(this.#running.values(), run => run.job)];
+    this.#publish(jobs.sort((a, b) => a.created - b.created).map(({ id, kind, status, label }) =>
+      ({ id, kind, status, label })), jobs.length + this.#notifying.size);
   }
 
   #schedule() {
+    const open = this.#open();
     if (this.#closed) return;
-    for (let i = 0; i < this.#queue.length; ) {
-      const id = this.#queue[i]!;
-      const job = readJob(this.#root, id);
-      if (job === undefined || job.status !== "queued") {
-        this.#queue.splice(i, 1);
-        continue;
-      }
-      if (this.#runningIn(job.cwd ?? "") >= MAX_PER_FOLDER) {
-        i++;
-        continue;
-      }
-      if ((job.kind !== "shell" || !job.detached) && this.#open() === undefined) {
+    if (!open || open.closing) return this.#syncBusy();
+    for (let i = 0; i < this.#queue.length;) {
+      const job = this.#queue[i]!;
+      const running = [...this.#running.values()].filter(run => folder(run.job) === folder(job));
+      if (running.length >= MAX_PER_FOLDER) {
         i++;
         continue;
       }
       this.#queue.splice(i, 1);
-      void this.#launch(job);
+      job.status = "running";
+      job.started = Date.now();
+      writeJob(this.#root, job);
+      const run = { job, cancel: () => {} };
+      this.#running.set(job.id, run);
+      void this.#launch(run, open);
     }
     this.#syncBusy();
   }
 
-  async #launch(job: Job) {
-    job.status = "running";
-    job.started = Date.now();
-    writeJob(this.#root, job);
-    if (job.kind === "tool") return this.#launchTool(job);
-    if (job.kind === "agent") return this.#launchAgent(job);
-    if (job.detached) return this.#launchDetached(job);
+  async #launch(run: Run, open: OpenHarness) {
+    const { job } = run;
     const control = withCancel(BACKGROUND_CONTEXT);
-    this.#running.set(job.id, { cancel: control.cancel, folder: job.cwd ?? "" });
-    this.#syncBusy();
-    let env: ExecutionEnv | undefined;
-    try {
-      const open = this.#open();
-      env = open === undefined || job.machine === undefined || job.cwd === undefined
-        ? undefined
-        : await open.env({ machine: job.machine, folder: job.cwd } as LocationInput, control.context);
-      if (env === undefined) {
-        this.#appendOutput(job.id, "\nNo execution environment is available at this working folder.");
-        await this.#finish(job, "failed");
-        return;
-      }
-      if (control.context.abortSignal?.aborted) {
-        await this.#finish(job, this.#cancelling.has(job.id) ? "cancelled" : "interrupted");
-        return;
-      }
-      const result = await env.exec(
-        job.command ?? "",
-        {
-          cwd: job.cwd,
-          onOutput: (text) => this.#appendOutput(job.id, text),
-        },
-        control.context,
-      );
-      if (this.#closed) return;
-      const cancelled = this.#cancelling.has(job.id) || control.context.abortSignal?.aborted === true;
-      if (result.ok) {
-        job.exitCode = result.value.exitCode;
-        await this.#finish(
-          job,
-          cancelled ? "cancelled" : result.value.exitCode === 0 ? "done" : "failed",
-        );
-      } else {
-        this.#appendOutput(job.id, "\n" + plain(String(result.error.message ?? result.error)));
-        await this.#finish(job, cancelled ? "cancelled" : "failed");
-      }
-    } catch (error) {
-      if (this.#closed) return;
-      this.#appendOutput(job.id, "\n" + plain(String((error as Error)?.message ?? error)));
-      await this.#finish(job, this.#cancelling.has(job.id) ? "cancelled" : "failed");
-    }
-  }
-
-  #cancelDetached(id: string) {
-    try {
-      writeFileSync(join(jobDir(this.#root, id), "cancel"), "", { mode: 0o600 });
-    } catch {
-      // The runner ended and removed its directory between reads.
-    }
-  }
-
-  async #launchDetached(job: Job) {
-    const folder = job.cwd ?? "";
-    const run = {
-      cancel: () => this.#cancelDetached(job.id),
-      folder,
-      detached: true,
+    run.cancel = control.cancel;
+    const ctx = control.context;
+    const check = () => {
+      if (this.#closed || run.cancelled || open.closing || open !== this.#open()) throw new Error("Work stopped.");
     };
-    this.#running.set(job.id, run);
-    this.#syncBusy();
-    if (this.#cancelling.has(job.id)) run.cancel();
-    const dir = jobDir(this.#root, job.id);
     try {
-      const child = spawn(process.execPath, ["-e", RUNNER_SOURCE, dir], {
-        detached: true,
-        stdio: "ignore",
-      });
-      child.on("error", (error) => {
-        if (this.#closed) return;
-        job.status = "failed";
-        job.finished = Date.now();
-        writeJob(this.#root, job);
-        this.#appendOutput(job.id, "\n" + plain(String(error.message ?? error)));
-        void this.#finish(job, "failed");
-      });
-      child.unref();
-    } catch (error) {
-      if (this.#closed) return;
-      this.#appendOutput(job.id, "\n" + plain(String((error as Error)?.message ?? error)));
-      await this.#finish(job, "failed");
-      return;
-    }
-    void this.#watchDetached(job.id);
-  }
-
-  async #watchDetached(id: string) {
-    while (!this.#closed) {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      if (this.#closed) return;
-      const latest = readJob(this.#root, id);
-      if (latest === undefined) return;
-      if (active(latest)) continue;
-      this.#running.delete(id);
-      await this.#finish(latest, latest.status);
-      return;
-    }
-  }
-
-  async #launchTool(job: Job) {
-    const open = this.#open();
-    const run = { cancel: () => {}, folder: job.cwd ?? "" };
-    this.#running.set(job.id, run);
-    this.#syncBusy();
-    try {
-      if (open === undefined) throw new Error("The session harness is not open.");
-      const conversation = await open.durable.conversation(
-        conversationId(job.conversation),
-        BACKGROUND_CONTEXT,
-      );
-      if (conversation === undefined) throw new Error("The conversation is not available.");
-      const taskId = await conversation.commit(
-        (tx) =>
-          tx.createTask(
-            ToolJobTask,
-            { tool: job.tool ?? "", args: job.args ?? {} },
-            {
-              ownership: { kind: "conversation" },
-              background: true,
-              abandonOnRestart: true,
-            },
-          ),
-        BACKGROUND_CONTEXT,
-      );
-      run.cancel = () => {
-        void open.durable.abortTask(taskId, BACKGROUND_CONTEXT).catch(() => {});
-      };
-      if (this.#cancelling.has(job.id)) run.cancel();
-      const settled = await open.durable.waitForTask(taskId, BACKGROUND_CONTEXT);
-      if (this.#closed) return;
-      const outcome = settled.state.outcome;
-      const cancelling = this.#cancelling.has(job.id);
-      if (outcome.status === "completed" && outcome.result) {
-        const result = outcome.result as ToolJobResult;
-        if (result.text) this.#appendOutput(job.id, result.text + "\n");
-        await this.#finish(job, cancelling ? "cancelled" : result.isError ? "failed" : "done");
-      } else if (outcome.status === "failed") {
-        this.#appendOutput(job.id, "\n" + plain(outcome.error.message));
-        await this.#finish(job, cancelling ? "cancelled" : "failed");
-      } else {
-        await this.#finish(
-          job,
-          cancelling || outcome.status === "aborted" ? "cancelled" : "interrupted",
-        );
+      await open.ready(ctx);
+      check();
+      const main = await open.durable.conversation(conversationId(job.conversation), ctx);
+      if (!main) throw new Error("The conversation is not available.");
+      const location = await open.location(job.conversation, ctx);
+      if (location?.machine !== job.machine || location?.folder !== job.cwd) {
+        throw new Error("The conversation's working location changed while queued.");
       }
+      const env = job.kind === "shell" && location ? await open.env(location, ctx) : undefined;
+      const agent = await main.agent(ctx);
+      check();
+      let status: Terminal;
+      if (job.kind === "tool") {
+        requireTool(agent, job.tool!);
+        status = await this.#launchTool(run, open, main, check);
+      } else if (job.kind === "agent") {
+        status = await this.#launchAgent(run, open, main, agent, check);
+      } else {
+        requireTool(agent, "bash");
+        if (!env || localShell(env) !== (job.detached === true)) {
+          throw new Error("Shell environment is unavailable or changed.");
+        }
+        if (job.detached) {
+          this.#launchDetached(job);
+          return;
+        }
+        const result = await env.exec(job.command!, {
+          cwd: job.cwd,
+          onOutput: text => this.#appendOutput(job.id, text),
+        }, ctx);
+        if (result.ok) job.exitCode = result.value.exitCode;
+        else this.#appendOutput(job.id, "\n" + result.error.message);
+        status = result.ok && job.exitCode === 0 ? "done" : "failed";
+      }
+      this.#finish(job, run.cancelled ? "cancelled" : status);
     } catch (error) {
       if (this.#closed) return;
-      this.#appendOutput(job.id, "\n" + plain(String((error as Error)?.message ?? error)));
-      await this.#finish(job, this.#cancelling.has(job.id) ? "cancelled" : "failed");
+      if (!run.cancelled) this.#appendOutput(job.id, "\n" + String((error as Error)?.message ?? error));
+      this.#finish(job, run.cancelled ? "cancelled" : "failed");
+    } finally {
+      control.cancel();
     }
   }
 
-  async #launchAgent(job: Job) {
-    const open = this.#open();
-    const run = { cancel: () => {}, folder: job.cwd ?? "" };
-    this.#running.set(job.id, run);
-    this.#syncBusy();
-    let child: Awaited<ReturnType<OpenHarness["durable"]["createConversation"]>> | undefined;
-    try {
-      if (open === undefined) throw new Error("The session harness is not open.");
-      const main = await open.durable.conversation(
-        conversationId(job.conversation),
-        BACKGROUND_CONTEXT,
-      );
-      if (main === undefined) throw new Error("The conversation is not available.");
-      const anchorId = await main.commit(
-        (tx) =>
-          tx.createTask(AgentAnchorTask, null, {
-            ownership: { kind: "conversation" },
-            background: true,
-            abandonOnRestart: true,
-          }),
-        BACKGROUND_CONTEXT,
-      );
-      run.cancel = () => {
-        void (async () => {
-          try {
-            await open.durable.abortTask(anchorId, BACKGROUND_CONTEXT);
-          } catch {
-            // Already terminal.
-          }
-          try {
-            if (child !== undefined) await child.abort(BACKGROUND_CONTEXT);
-          } catch {
-            // Already idle.
-          }
-        })();
-      };
-      if (this.#cancelling.has(job.id)) run.cancel();
-      const mainAgent = await main.agent(BACKGROUND_CONTEXT);
-      const wanted = new Set(job.tools ?? []);
-      const tools = mainAgent.tools.filter(
-        (tool) => tool.name !== "async_workload" && wanted.has(tool.name),
-      );
-      child = await open.durable.createConversation(
-        {
-          ownership: { kind: "task", taskId: anchorId },
-          agent: {
-            ...(job.model === undefined ? {} : { model: job.model }),
-            thinkingLevel: (job.thinking ?? "off") as Agent["thinkingLevel"],
-            tools,
-            ...(job.cwd === undefined ? {} : { cwd: job.cwd }),
-          },
-        },
-        BACKGROUND_CONTEXT,
-      );
-      const author: InputAuthor = {
-        kind: "plugin",
-        plugin: asyncWorkloads.name,
-        name: "Async workload",
-      };
-      const submission = await child.submit(
-        {
-          ...inputDraft(author, job.task ?? "", []),
-          whenBusy: "followUp",
-          requestId: uuidv7(),
-        } as Parameters<typeof child.submit>[0],
-        BACKGROUND_CONTEXT,
-      );
-      const settled = await submission.wait(BACKGROUND_CONTEXT);
-      if (this.#closed) return;
-      const cancelling = this.#cancelling.has(job.id);
-      if (cancelling) {
-        await this.#finish(job, "cancelled");
+  #launchDetached(job: Job) {
+    const dir = jobDir(this.#root, job.id);
+    const child = spawn(process.execPath, ["-e", RUNNER_SOURCE, dir], { detached: true, stdio: "ignore" });
+    child.once("error", error => {
+      if (this.#closed || !this.#running.has(job.id)) return;
+      this.#appendOutput(job.id, "\n" + error.message);
+      this.#finish(job, "failed");
+    });
+    child.unref();
+    job.runnerPid = child.pid;
+    job.requestId ??= uuidv7();
+    writeJob(this.#root, job);
+    this.#watchDetached(job);
+  }
+
+  #watchDetached(job: Job) {
+    const { id } = job;
+    const dir = jobDir(this.#root, id);
+    const run: Run = {
+      job,
+      detached: true,
+      cancel: () => writeFileSync(join(dir, "cancel"), "", { mode: 0o600 }),
+    };
+    this.#running.set(id, run);
+    const receipt = join(dir, "runner.json");
+    // Count observed polls, not wall time: a sleeping laptop can suspend both
+    // processes for hours and resume the worker before the runner.
+    let unchanged = 0;
+    let beat: number | undefined;
+    const watch = () => {
+      if (this.#closed || this.#running.get(id) !== run) return;
+      // Probe before reading the receipt: a process that exited between the two
+      // has already published its final result. Allow spawn to publish its PID.
+      const dead = job.runnerPid !== undefined && !alive(job.runnerPid);
+      const latest = readJob(this.#root, id);
+      if (!latest) {
+        this.#running.delete(id);
+        this.#schedule();
         return;
       }
-      if (settled.status === "done") {
-        let text = "";
-        const page = await child.entries(
-          { order: "descending" },
-          30,
-          undefined,
-          BACKGROUND_CONTEXT,
-        );
-        scan: for (const entry of page.items) {
-          for (const message of entry.model ?? []) {
-            if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
-            const parts = message.content
-              .filter((part) => part.type === "text")
-              .map((part) => String((part as { text?: string }).text ?? ""));
-            const joined = parts.join("");
-            if (joined.trim()) {
-              text = joined;
-              break scan;
-            }
-          }
-        }
-        this.#appendOutput(job.id, (text || "The agent ended without a text answer.") + "\n");
-        await this.#finish(job, "done");
-      } else {
-        const reason = (settled as { reason?: string }).reason;
-        this.#appendOutput(
-          job.id,
-          `The agent workload did not finish${reason ? ` (${plain(reason)})` : ""}.\n`,
-        );
-        await this.#finish(job, "failed");
+      // Runners started before the upgrade still write job.json themselves.
+      if (latest.status !== "running" && latest.status !== "queued") {
+        return this.#finish(job, latest.status, latest);
       }
+      const state = readJson(receipt);
+      if (state && Number.isSafeInteger(state.runnerPid) && state.runnerPid > 0 &&
+          (job.runnerPid === undefined || state.runnerPid === job.runnerPid)) {
+        job.runnerPid = state.runnerPid;
+        if (["done", "failed", "cancelled"].includes(state.status) && Number.isSafeInteger(state.finished)) {
+          return this.#finish(job, state.status, state);
+        }
+        if (Number.isSafeInteger(state.beat) && state.beat !== beat) {
+          beat = state.beat;
+          unchanged = 0;
+        }
+      }
+      unchanged++;
+      const stalled = job.requestId && unchanged > 120;
+      if (dead || stalled || (!job.runnerPid && unchanged > 20)) {
+        return this.#finish(job, "interrupted");
+      }
+      setTimeout(watch, 250);
+    };
+    setTimeout(watch, 100);
+  }
+
+  async #launchTool(run: Run, open: OpenHarness, main: Conversation, check: () => void): Promise<Terminal> {
+    const { job } = run;
+    const taskId = await main.commit(tx => {
+      check();
+      return tx.createTask(ToolJobTask, { tool: job.tool!, args: job.args! }, {
+        ownership: { kind: "conversation" }, background: true, abandonOnRestart: true,
+      });
+    }, BACKGROUND_CONTEXT);
+    run.cancel = () => { void open.durable.abortTask(taskId, BACKGROUND_CONTEXT).catch(() => {}); };
+    if (this.#closed || run.cancelled) run.cancel();
+    const settled = await open.durable.waitForTask(taskId, BACKGROUND_CONTEXT);
+    check();
+    const outcome = settled.state.outcome;
+    if (outcome.status === "completed" && outcome.result) {
+      const result = outcome.result as ToolJobResult;
+      if (result.text) this.#appendOutput(job.id, result.text + "\n");
+      return result.isError ? "failed" : "done";
+    }
+    if (outcome.status === "failed") throw new Error(outcome.error.message);
+    return outcome.status === "aborted" ? "cancelled" : "interrupted";
+  }
+
+  async #launchAgent(run: Run, open: OpenHarness, main: Conversation, agent: Agent, check: () => void): Promise<Terminal> {
+    const { job } = run;
+    const wanted = new Set(job.tools);
+    const tools = agentTools(agent).filter(tool => wanted.has(tool.name));
+    const made = await main.commit(async tx => {
+      check();
+      const anchor = await tx.createTask(AgentAnchorTask, null, {
+        ownership: { kind: "conversation" }, background: true, abandonOnRestart: true,
+      });
+      const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
+      await configure(tx, child.id, {
+        model: job.model, thinkingLevel: job.thinking as Agent["thinkingLevel"], tools,
+      });
+      check();
+      return { anchor, id: child.id };
+    }, BACKGROUND_CONTEXT);
+    let child: Conversation | undefined;
+    run.cancel = () => {
+      void open.durable.abortTask(made.anchor, BACKGROUND_CONTEXT).catch(() => {});
+      void child?.abort(BACKGROUND_CONTEXT).catch(() => {});
+    };
+    try {
+      check();
+      child = await open.durable.conversation(made.id, BACKGROUND_CONTEXT);
+      if (!child) throw new Error("Agent conversation unavailable.");
+      check();
+      const author: InputAuthor = { kind: "plugin", plugin: asyncWorkloads.name, name: "Async workload" };
+      const submission = await child.submit({
+        ...inputDraft(author, job.task!, []), whenBusy: "followUp", requestId: uuidv7(),
+      }, BACKGROUND_CONTEXT);
+      check(); // Cancellation may have reached an idle child just before admission.
+      const settled = await submission.wait(BACKGROUND_CONTEXT);
+      check();
+      if (settled.type !== "input") throw new Error("Unexpected agent submission.");
+      if (settled.status !== "done") throw new Error(`Agent did not finish (${settled.reason}).`);
+      const answer = await child.commit(tx => tx.entry(settled.answer), BACKGROUND_CONTEXT);
+      const message = answer?.model?.[0];
+      const text = message?.role === "assistant"
+        ? message.content.filter(part => part.type === "text").map(part => part.text).join("") : "";
+      if (!text.trim()) throw new Error("The agent ended without a text answer.");
+      this.#appendOutput(job.id, text + "\n");
+      return "done";
     } catch (error) {
-      if (this.#closed) return;
-      this.#appendOutput(job.id, "\n" + plain(String((error as Error)?.message ?? error)));
-      await this.#finish(job, this.#cancelling.has(job.id) ? "cancelled" : "failed");
+      run.cancel();
+      throw error;
     }
   }
 
   #appendOutput(id: string, text: string) {
+    if (this.#closed) return;
     const clean = plain(text);
     if (!clean) return;
-    const path = outputPath(this.#root, id);
-    const previous = existsSync(path) ? readFileSync(path, "utf8") : "";
-    const next = previous + clean;
-    writeFileSync(path, next.length > OUTPUT_TAIL ? next.slice(-OUTPUT_TAIL) : next, { mode: 0o600 });
-  }
-
-  async #finish(job: Job, status: Status) {
-    job.status = status;
-    job.finished ??= Date.now();
-    writeJob(this.#root, job);
-    this.#running.delete(job.id);
-    this.#cancelling.delete(job.id);
-    this.#syncBusy();
-    if (!this.#closed) this.#schedule();
-    if (!this.#closed && job.wake && job.notified !== true) await this.#notify(job);
-  }
-
-  async #notifyFinished() {
-    for (const job of listJobs(this.#root)) {
-      if (this.#closed) return;
-      if (active(job) || !job.wake || job.notified === true) continue;
-      await this.#notify(job);
+    const run = this.#running.get(id);
+    if (!run) return;
+    run.output = ((run.output ?? "") + clean).slice(-OUTPUT_TAIL).replace(/^[\udc00-\udfff]/, "");
+    const now = Date.now();
+    if (now >= (run.flushAt ?? 0)) {
+      writeOutput(this.#root, id, run.output);
+      run.flushAt = now + 100;
     }
+  }
+
+  #finish(job: Job, status: Terminal, receipt?: Pick<Job, "exitCode" | "finished">) {
+    const run = this.#running.get(job.id);
+    if (this.#closed || !run) return;
+    if (run.output !== undefined) writeOutput(this.#root, job.id, run.output);
+    this.#running.delete(job.id);
+    job.status = status;
+    job.finished = receipt?.finished ?? Date.now();
+    if (receipt && Number.isSafeInteger(receipt.exitCode)) job.exitCode = receipt.exitCode;
+    job.requestId ??= uuidv7();
+    writeJob(this.#root, job);
+    void this.#notify(job);
+    this.#schedule();
   }
 
   async #notify(job: Job) {
     const open = this.#open();
-    if (open === undefined) return;
-    const author: InputAuthor = {
-      kind: "plugin",
-      plugin: asyncWorkloads.name,
-      name: "Async Workloads",
-    };
-    const text =
-      `Background job ${job.id} finished with status ${job.status}. ` +
+    // Old history predates delivery receipts. Only recover explicit pending
+    // notifications, not every job ever followed in the conversation.
+    if (!open || open.closing || !job.wake || job.notified || !job.requestId || this.#notifying.has(job.id)) return;
+    this.#notifying.add(job.id);
+    this.#syncBusy();
+    const author: InputAuthor = { kind: "plugin", plugin: asyncWorkloads.name, name: "Async Workloads" };
+    const text = `Background job ${job.id} finished with status ${job.status}. ` +
       `Use async_workload with action "show" and id ${job.id} to read its latest output.`;
     try {
-      await open.submit(
-        job.conversation,
-        { text, requestId: uuidv7(), author },
-        BACKGROUND_CONTEXT,
-      );
-      const latest = readJob(this.#root, job.id) ?? job;
-      latest.notified = true;
-      writeJob(this.#root, latest);
+      await open.submit(job.conversation, { text, requestId: job.requestId, author }, BACKGROUND_CONTEXT);
+      if (!this.#closed) writeJob(this.#root, { ...job, notified: true });
     } catch {
-      // The worker or conversation may be gone; the job's files remain readable by list/show.
+      // Retry with the same Durable request ID on resume, including after a lost acknowledgement.
+    } finally {
+      this.#notifying.delete(job.id);
+      if (!this.#closed) this.#syncBusy();
     }
   }
+}
+
+function agentTools(agent: Agent) {
+  // Keep nested tools available to code mode, but never offer main-only tools in a child.
+  const all = new Set([...agent.tools, ...agent.callable]);
+  return [...all].filter(tool => tool.name !== "async_workload" && (tool as { scope?: string }).scope !== "main");
 }
 
 const parameters = obj({
@@ -824,22 +574,24 @@ function text(value: string) {
   return { output: [{ type: "text" as const, text: value }] };
 }
 
+const ActiveJobs = asyncWorkloads.registry<JobView[], JobView[]>("active", { version: 1 });
+
 export default defineFacet((host) => {
-  let shared: Workloads | undefined;
-  host.serve(
-    Jobs,
-    () => ({
-      list: async () => shared?.views() ?? [],
-    }),
-    { admit: admitBySessionAccess(Jobs) },
-  );
+  host.serve(ActiveJobs, { compose: table => table[0]?.value ?? [] });
+  host.serve(Jobs, (_params, _principal, _access, part) => ({
+    active: () => part.derive([part.registry(ActiveJobs)], ([jobs]) => jobs),
+  }), { admit: admitBySessionAccess(Jobs) });
   contribute(host, asyncWorkloads.id("runner"), (self) => {
     const runtime = self.registry(WorkerRuntime);
     const harness = self.registry(SessionHarness);
     const busy = self.writable(0);
     self.contribute(WorkerBusy, busy);
-    const own = new Workloads(jobRoot(runtime.value.dir), () => harness.value, (count) => busy.set(count));
-    shared = own;
+    const jobs = self.writable<JobView[]>([]);
+    self.contribute(ActiveJobs, jobs);
+    const own = new Workloads(join(runtime.value.dir, "async-workloads"), () => harness.value, (views, count) => {
+      jobs.set(views);
+      busy.set(count);
+    });
     self.on(harness, () => own.resume());
     const tool = defineTool({
       name: "async_workload",
@@ -847,15 +599,14 @@ export default defineFacet((host) => {
       scope: "main",
       executionMode: "sequential",
       description:
-        "Manage background workloads in this session's worker: shell commands, one active direct tool with exact " +
+        "Manage background workloads in this session: shell commands (requires bash), one non-interactive direct tool with exact " +
         "arguments, or a separate agent task on the current model and tools. Give each a short descriptive name; " +
-        "wake: true asks the conversation to continue and summarize on completion. list, show (output tail) and " +
-        "cancel take an id or unique name. Tool and agent jobs live in the session's Durable harness; shell jobs keep " +
+        "wake: true asks the conversation to summarize on completion. show with wake changes following. list, show (output tail) and " +
+        "cancel take an id or unique name. Tool and agent jobs live in the session's Durable harness; local Node shell jobs keep " +
         "running in a detached runner if Pi Roam closes. Only start background work when the user asks for it; use " +
         "wake: true when they ask to be told on completion, and do not poll.",
       parameters,
       async execute(args, api, context: Context) {
-        own.resume();
         if (args.action === "list") return text(own.list(args.name));
         if (args.action === "show") return text(own.show(args));
         if (args.action === "cancel") return text(own.cancel(args));
@@ -867,13 +618,16 @@ export default defineFacet((host) => {
           const command = args.command?.trim();
           if (!command) throw invalid("args", "shell needs a command.");
           if (location === undefined) throw invalid("args", "This conversation has no working folder.");
+          if (Buffer.byteLength(command) > 65536) throw invalid("args", "Command exceeds 64 KiB.");
           const env = await open.env(location, context);
+          requireTool(await api.agent(context), "bash");
+          if (!env) throw invalid("args", "No execution environment is available at this location.");
           return text(
             describe(
               own.enqueue({
                 kind: "shell",
                 command,
-                detached: env instanceof NodeExecutionEnv,
+                detached: localShell(env),
                 name: args.name,
                 wake: args.wake,
                 conversation,
@@ -885,7 +639,8 @@ export default defineFacet((host) => {
         if (args.action === "tool") {
           const tool = args.tool?.trim();
           if (!tool) throw invalid("args", "tool needs the name of an active direct tool.");
-          const toolArgs = args.args ?? {};
+          requireTool(await api.agent(context), tool);
+          const toolArgs = args.args === undefined ? {} : args.args;
           if (typeof toolArgs !== "object" || toolArgs === null || Array.isArray(toolArgs)) {
             throw invalid("args", "args must be a JSON object.");
           }
@@ -908,13 +663,12 @@ export default defineFacet((host) => {
         }
         const task = args.task?.trim();
         if (!task) throw invalid("args", "agent needs a task.");
+        if (Buffer.byteLength(task) > 65536) throw invalid("args", "Task exceeds 64 KiB.");
         const agent = await api.agent(context);
         if (agent.model === undefined) {
           throw invalid("args", "agent workloads need a selected model.");
         }
-        const tools = agent.tools
-          .filter((tool) => tool.name !== "async_workload")
-          .map((tool) => tool.name);
+        const tools = agentTools(agent).map(tool => tool.name);
         return text(
           describe(
             own.enqueue({
@@ -942,7 +696,6 @@ export default defineFacet((host) => {
         });
       } finally {
         own.close();
-        if (shared === own) shared = undefined;
       }
     });
     self.contribute(HarnessPlugins, [

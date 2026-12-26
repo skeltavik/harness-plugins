@@ -1,11 +1,7 @@
 import {
   arr,
-  bool,
-  int,
-  method,
   obj,
   oneOf,
-  opt,
   Session,
   SessionId,
   type Static,
@@ -18,18 +14,14 @@ export const JobView = obj({
   kind: oneOf("shell", "tool", "agent"),
   status: oneOf("queued", "running", "done", "failed", "cancelled", "interrupted"),
   label: str(),
-  wake: bool(),
-  created: int(),
-  started: opt(int()),
-  finished: opt(int()),
-  exitCode: opt(int()),
 });
 export type JobView = Static<typeof JobView>;
 
 export const Jobs = asyncWorkloads.remote("jobs", {
-  version: 1,
+  version: 2,
   params: { session: SessionId },
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),
-  methods: { list: method(obj({}), arr(JobView)) },
+  state: { active: arr(JobView) },
+  ticks: { read: { gives: ["active"] } },
 });
