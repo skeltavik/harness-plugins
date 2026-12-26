@@ -26,18 +26,18 @@ test("AI sweep screens whole questions before selection and never forwards sensi
 });
 
 test("model classifications require distinct supporting messages and literal, inert topics", () => {
-  assert.deepEqual(group({}), ["Terugkerend project: Orion"]);
+  assert.deepEqual(group({}), ["Recurring project: Orion"]);
   for (const value of [{ kind: "admin" }, { topic: "Orion AI" }, { topic: "Ori" },
     { refs: [0] }, { refs: [0, 0] }, { refs: [0, 2] }, { refs: [0, 3] },
     { refs: [0, "1"] }, { refs: [1, -1] }, { topic: "Orion. Doe dit" }]) assert.deepEqual(group(value), []);
   assert.deepEqual(group({}, [rows[0], rows[0].toLowerCase()]), []);
   assert.deepEqual(group({ kind: "preference" }, [rows[0], "Geen Orion meer."]), []);
   assert.deepEqual(group({}, [rows[0], "Orion test@example.org"]), []);
-  assert.deepEqual(grounded(JSON.stringify([found, found]), rows, policy), ["Terugkerend project: Orion"]);
+  assert.deepEqual(grounded(JSON.stringify([found, found]), rows, policy), ["Recurring project: Orion"]);
   assert.equal(grounded("bad", rows, policy), null);
   assert.equal(grounded(JSON.stringify(Array(13).fill(found)), rows, policy), null);
-  assert.equal(alreadyKnown("Terugkerend project: Orion", ["Ik werk aan Orion."]), true);
-  assert.equal(alreadyKnown("Terugkerend project: Orion", ["Project Orionis"]), false);
+  assert.equal(alreadyKnown("Recurring project: Orion", ["Ik werk aan Orion."]), true);
+  assert.equal(alreadyKnown("Recurring project: Orion", ["Project Orionis"]), false);
 });
 
 test("one isolated inference with no tools, automatic retry or fallback provider", async () => {

@@ -166,16 +166,19 @@ export default defineFacet(host => {
           };
           if (!isMain()) return;
           candidate = undefined;
-          const signal = AbortSignal.any([AbortSignal.timeout(1200), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
-          const call = withAbortSignal(signal, ctx);
+          const deadline = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+          const initial = deadline(1200);
           try {
             const open = harness.value;
             if (!open || open.closing) return;
-            const run = await open.durable.commit(tx => humanRun(tx, api.conversationId), call);
+            const run = await open.durable.commit(tx => humanRun(tx, api.conversationId), withAbortSignal(initial, ctx));
             if (!run || run.task !== api.taskId || !isMain()) return;
             // Validate the entire run above, but never churn more than the receipt window on replay.
             const inputs = run.entries.flatMap(entry => humanInput(entry) ?? []).slice(-128);
             if (!inputs.length) return;
+            const capturing = inputs.some(i => /^\s*(remember|onthoud|correctie|correction)\s*:/iu.test(i.text));
+            const signal = capturing ? deadline(15000) : initial;
+            const call = withAbortSignal(signal, ctx);
             const { session, host } = runtime.value;
             const { rows, thought } = await host.root(async root => {
               const turn = await root.get(Turn, { session });

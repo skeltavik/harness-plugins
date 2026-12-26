@@ -2,10 +2,9 @@ import { arr, bool, int, obj, oneOf, SessionId, type Static, str } from "@earend
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
 import { facets } from "./context.ts";
-import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
 import { screen } from "./defense.ts";
 import { type DreamAction, DreamNote, type DreamStatus, DreamTurn, type Review, type Snapshot } from "./contract.ts";
-import { change, duplicate, MAX_TEXT, sharedTerms, unsafe } from "./engine.ts";
+import { relation, change, duplicate, MAX_TEXT, sharedTerms, unsafe } from "./engine.ts";
 
 export const IDLE = 5 * 60_000;
 export const DAY = 24 * 60 * 60_000;

@@ -10,6 +10,7 @@ import { barrier, importDrafts, detailCandidates, matchDetails } from "./sweep.t
 import { PersonsRemoved, ServerRuntime, SessionAccess, callerKey } from "@earendil-works/pi-roam/v1/server";
 import { audit, defaults, screen, validPolicy } from "./defense.ts";
 import { ConversationChoice, PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
+import { migrateEnglish, translateNotes, type Translations, validEnglish } from "./english.ts";
 import { command } from "./commands.ts";
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Book, conflicts, consolidate, control, DAY, equivalent, emptyBook, enqueue, IDLE, report, reset, take } from "./dream.ts";
@@ -44,8 +45,12 @@ const Reminders = learn.document("reminders", {
 const Atlases = learn.document("atlas", {
   schema: Atlas, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: emptyAtlas,
 });
+const Languages = learn.document("storage-language", {
+  schema: obj({ english: bool() }), version: 1, keyed: true, persist: true,
+  checkpointWhen: () => true, initial: () => ({ english: false }),
+});
 const Store = learn.local("store", {
-  version: 6, params: {}, members: {
+  version: 7, params: {}, members: {
     sweep: method(obj({ author: PresentPerson, session: SessionId, revision: int(), deep: opt(Deep) }), Result),
     atlases: keyed(Atlas), libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
     completed: method(obj({ session: SessionId, author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
@@ -74,7 +79,13 @@ function screened<T extends Change | Command>(s: Snapshot, d: Defense, input: T,
 
 // Never cache question or answer text. Resolve an already counted hit against
 // the current library on retries and later tool rounds, respecting edits.
-function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library, d: Defense, thoughts: Thoughts, key: string, text: string, at: number): Recall {
+function inLanguage<T extends Change | Command>(input: T, english: boolean, prepared: Translations, d: Defense): T | null {
+  if (!english || !input.text || (input.action !== "add" && input.action !== "edit")) return input;
+  const text = prepared.get(input.text);
+  return text && validEnglish(text, d.policy) ? { ...input, text } : null;
+}
+
+function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library, d: Defense, thoughts: Thoughts, key: string, text: string, at: number, english: boolean, prepared: Translations): Recall {
   if (!store.graph.enabled || at < store.since) return skipped;
   const outdated = new Set(thoughts.items.filter(row => row.verdict === "outdated" && key.startsWith(row.session + "/")).map(row => row.id));
   const allowed = (note: Snapshot["nodes"][number]) => !outdated.has(note.id) && screen(note.text, d.policy).action === "allow";
@@ -94,7 +105,9 @@ function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library,
   if (prefix) audit(d, "capture", decision, Date.now());
   const safe = decision.action === "allow" || (prefix && decision.action === "redact");
   const now = Date.now();
-  const result = safe ? processInput(store.graph, text.slice(0, text.length - body.length) + decision.text, now, allowed,
+  const stored = english && prefix ? prepared.get(decision.text) : decision.text;
+  const result = safe && stored && (!prefix || !english || validEnglish(stored, d.policy))
+    ? processInput(store.graph, text.slice(0, text.length - body.length) + stored, now, allowed,
     () => catalog.get(person, store.graph, a, d.policy, now).index)
     : { snapshot: store.graph, facts: [] };
   const drafted = result.snapshot.nodes.length > store.graph.nodes.length;
@@ -137,6 +150,21 @@ export default defineFacet(host => {
     const books = self.document(Books);
     const protections = self.document(Protections);
     const reminders = self.document(Reminders);
+    const languages = self.document(Languages);
+    // Translate outside Chord transactions. The committing transaction always checks
+    // the current mode, revision where applicable, and both sides of Memory Defense.
+    async function prepare(person: string, texts: string[], ctx: Context, force = false, app = false): Promise<Translations> {
+      if (!texts.length || (!app && !(await libraries.get(person, ctx))?.graph.enabled) ||
+          (!force && !(await languages.get(person, ctx))?.english)) return new Map();
+      const policy = (await protections.get(person, ctx) ?? defaults()).policy;
+      const clean = texts.flatMap(text => {
+        const d = screen(text, policy);
+        return d.action === "block" ? [] : [d.text];
+      });
+      return translateNotes(clean, policy, ctx.abortSignal);
+    }
+    const writes = (input: Change | Command) =>
+      (input.action === "add" || input.action === "edit") && input.text ? [input.text] : [];
     const runtime = self.registry(ServerRuntime);
     let wake = () => {};
     const analyzing = new Map<string, AbortController>();
@@ -184,6 +212,7 @@ export default defineFacet(host => {
       } catch { /* Unavailable session, cancellation or deadline. Do not retry a possibly paid call. */ }
       finally { stop.abort(); running.delete(person); }
       if (ctx.abortSignal?.aborted || !(await books.get(person, ctx))?.on) return;
+      const prepared = await prepare(person, result?.findings.map(f => f.text) ?? [], ctx);
       await self.tx(async tx => {
         const book = await tx.draft(books, person);
         if (!book.on || book.epoch !== epoch) return;
@@ -205,12 +234,18 @@ export default defineFacet(host => {
           atlas.costMicros += result.usage.costMicros;
           atlas.metered++;
         }
+        const { english } = await tx.draft(languages, person);
         const checked = result && { ...result, findings: result.findings.filter(f => {
           if (!turns.some(t => t.id === f.turn) || atlas.archived.some(n => equivalent(n.text, f.text))) return false;
           const decision = screen(f.text, defense.policy);
           // Dreaming needs literal evidence. Never promote or re-send a redacted fragment.
           if (decision.action !== "allow") audit(defense, "dream", { ...decision, action: "block" }, Date.now());
           return decision.action === "allow";
+        }).flatMap(f => {
+          if (!english) return [f];
+          const text = prepared.get(f.text);
+          return text && validEnglish(text, defense.policy) && !atlas.archived.some(n => equivalent(n.text, text))
+            ? [{ ...f, text }] : [];
         }) };
         library.graph = consolidate(library.graph, book, checked, Date.now(), (id, entries) => {
           let fresh = 0;
@@ -336,6 +371,13 @@ export default defineFacet(host => {
             finally { stop.abort(); analyzing.delete(person); }
           }
           const usage = response?.usage;
+          const ready = rows.filter(r => r.readable());
+          const scans = ready.map(r => r.result);
+          const topics = [...current.graph.nodes.map(n => n.text), ...(proposals ?? [])];
+          const details = matchDetails(topics, deep ? deepDetails : scans.flatMap(s => s.details ?? []));
+          const batch: Harvest[] = proposals ? [{ inputs: reviewed, candidates: proposals, omitted: 0 }] : [...scans];
+          batch.push({ inputs: 0, candidates: details, omitted: 0 });
+          const prepared = await prepare(person, batch.flatMap(b => b.candidates), scope);
           return self.tx<Result>(async tx => {
             const store = await tx.draft(libraries, person);
             const atlas = await tx.draft(atlases, person);
@@ -343,8 +385,7 @@ export default defineFacet(host => {
             const book = await tx.draft(books, person);
             if (!valid() || !store.graph.enabled || store.graph.revision !== revision ||
                 barrier(store.graph, book, store.since) !== after) return stale;
-            const scans = rows.filter(r => r.readable()).map(r => r.result);
-            if (deep && !allReadable()) return stale;
+            if ((deep && !allReadable()) || !ready.every(r => r.readable())) return stale;
             if (usage) {
               atlas.inputTokens += usage.input;
               atlas.outputTokens += usage.output;
@@ -352,11 +393,15 @@ export default defineFacet(host => {
               atlas.metered++;
             }
             if (deep && !proposals) return { ok: false, message: "Invalid model response. No drafts. Do not retry." };
-            const topics = [...store.graph.nodes.map(n => n.text), ...(proposals ?? [])];
-            const details = matchDetails(topics, deep ? deepDetails : scans.flatMap(s => s.details ?? []));
-            const batch: Harvest[] = proposals ? [{ inputs: reviewed, candidates: proposals, omitted: 0 }] : [...scans];
-            batch.push({ inputs: 0, candidates: details, omitted: 0 });
-            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, batch, Date.now(), deep ? 12 : 100);
+            const { english } = await tx.draft(languages, person);
+            const stored = !english ? batch : batch.map(b => {
+              const candidates = b.candidates.flatMap(original => {
+                const text = prepared.get(original);
+                return text && validEnglish(original, defense.policy) && validEnglish(text, defense.policy) ? [text] : [];
+              });
+              return { ...b, candidates, omitted: b.omitted + b.candidates.length - candidates.length };
+            });
+            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, stored, Date.now(), deep ? 12 : 100);
             if (added) {
               store.graph = graph;
               if (book.notes.length) conflicts(graph, book);
@@ -385,6 +430,7 @@ export default defineFacet(host => {
         return null;
       },
       remove: async ({ person }, ctx) => {
+        await languages.retire(person, ctx);
         analyzing.get(person)?.abort();
         running.get(person)?.abort();
         catalog.clear(person);
@@ -407,6 +453,21 @@ export default defineFacet(host => {
         return quote;
       }, ctx),
       agent: async ({ person, session, input }, ctx) => {
+        const language = input.action === "english_on" || input.action === "english_off";
+        const migrate = input.action === "english_on";
+        if (language && (!session || input.revision === undefined ||
+            Object.keys(input).some(k => k !== "action" && k !== "revision")))
+          return { ok: false, message: "Confirm the language change in chat." };
+        let texts = writes(input);
+        if (migrate) {
+          const library = await libraries.get(person, ctx);
+          if (!library?.graph.enabled || library.graph.revision !== input.revision)
+            return { ok: false, message: "Memory changed. Nothing translated." };
+          const archive = (await atlases.get(person, ctx))?.archived ?? [];
+          texts = [...library.graph.nodes, ...archive].map(n => n.text);
+          texts.push("English translation is available.");
+        }
+        const prepared = await prepare(person, texts, ctx, migrate);
         const answer = await self.tx<Result>(async tx => {
           const store = await tx.draft(libraries, person);
           const now = Date.now();
@@ -434,8 +495,23 @@ export default defineFacet(host => {
           }
           if (!store.graph.enabled && !["status", "enable", "pause"].includes(input.action))
             return { ok: false, message: "Auto-Learn is off. No agent access to notes." };
-          const safe = screened(store.graph, defense, input, "agent", now);
-          if (!safe) return { ok: false, message: "Memory Defense blocked this write. Do not retry the same content." };
+          const mode = await tx.draft(languages, person);
+          if (language) {
+            if (!store.graph.enabled || store.graph.revision !== input.revision || mode.english === migrate)
+              return { ok: false, message: "Storage setting or memory changed. No changes made." };
+            if (migrate) {
+              if (!prepared.has("English translation is available.") || !migrateEnglish(store.graph, atlas, defense, prepared))
+                return { ok: false, message: "Translation unavailable, unsafe, too long or conflicting. No changes made." };
+              conflicts(store.graph, await tx.draft(books, person));
+            } else store.graph.revision++;
+            mode.english = migrate;
+            return { ok: true, english: migrate, revision: store.graph.revision, total: store.graph.nodes.length,
+              message: migrate ? "Memory notes translated and English storage enabled." : "Automatic translation stopped." };
+          }
+          const screenedInput = screened(store.graph, defense, input, "agent", now);
+          if (!screenedInput) return { ok: false, message: "Memory Defense blocked this write. Do not retry the same content." };
+          const safe = inLanguage(screenedInput, mode.english, prepared, defense);
+          if (!safe) return { ok: false, message: "Could not safely store an English note. No change." };
           const { result, snapshot } = command(store.graph, safe, now);
           if (!result.ok) return result;
           const thoughts = await tx.draft(reminders, person);
@@ -458,7 +534,8 @@ export default defineFacet(host => {
             result.thoughts = { on: thoughts.on, since: thoughts.since,
               items: input.action === "thoughts" ? thoughts.items.filter(i => i.session === session).map(i => ({ ...i })) : [] };
           }
-          if (safe.text !== input.text) result.message += " Sensitive values were redacted.";
+          if (input.action === "status") result.english = mode.english;
+          if (screenedInput.text !== input.text) result.message += " Sensitive values were redacted.";
           if (input.action === "defense" || input.action === "defense_set") {
             if (input.action === "defense_set") {
               if (!input.policy || !validPolicy(input.policy)) return { ok: false, message: "Invalid policy." };
@@ -486,14 +563,18 @@ export default defineFacet(host => {
           // Legacy reads contain note, event and edge proxies, including nested arrays.
           return JSON.parse(JSON.stringify(result)) as Result;
         }, ctx);
+        if (answer.ok && language) catalog.clear(person);
         if (answer.ok) notify(person, input.action);
         return answer;
       },
       change: async ({ person, input }, ctx) => {
+        const prepared = await prepare(person, writes(input), ctx, false, true);
         const ok = await self.tx(async tx => {
           const store = await tx.draft(libraries, person);
           const now = Date.now();
-          const safe = screened(store.graph, await tx.draft(protections, person), input, "app", now);
+          const defense = await tx.draft(protections, person);
+          const screenedInput = screened(store.graph, defense, input, "app", now);
+          const safe = screenedInput && inLanguage(screenedInput, (await tx.draft(languages, person)).english, prepared, defense);
           if (!safe) return false;
           const next = change(store.graph, safe, now);
           if (!next) return false;
@@ -504,16 +585,23 @@ export default defineFacet(host => {
         if (ok) notify(person, input.action);
         return ok;
       },
-      process: ({ person, key, at, text }, ctx) => self.tx(async tx => {
-        const library = await tx.draft(libraries, person);
-        if (library.graph.enabled && !library.receipts.some(row => row.key === key)) {
-          // Even a question that can't become a memory breaks the quiet interval.
-          const book = await tx.draft(books, person);
-          const batch = book.batches.find(x => key.startsWith(x.session + "/"));
-          if (batch && batch.due > Date.now()) batch.due = Date.now() + IDLE;
-        }
-        return processTurn(catalog, person, await tx.draft(atlases, person), library, await tx.draft(protections, person), await tx.draft(reminders, person), key, text, at);
-      }, ctx),
+      process: async ({ person, key, at, text }, ctx) => {
+        const line = text.trimStart(), prefix = marker.exec(line)?.[0];
+        const current = prefix && await libraries.get(person, ctx);
+        const prepared = current && at >= current.since && !current.receipts.some(row => row.key === key)
+          ? await prepare(person, [line.slice(prefix!.length)], ctx) : new Map<string, string>();
+        return self.tx(async tx => {
+          const library = await tx.draft(libraries, person);
+          if (library.graph.enabled && !library.receipts.some(row => row.key === key)) {
+            // Even a question that can't become a memory breaks the quiet interval.
+            const book = await tx.draft(books, person);
+            const batch = book.batches.find(x => key.startsWith(x.session + "/"));
+            if (batch && batch.due > Date.now()) batch.due = Date.now() + IDLE;
+          }
+          return processTurn(catalog, person, await tx.draft(atlases, person), library, await tx.draft(protections, person), await tx.draft(reminders, person), key, text, at,
+            !!prefix && (await tx.draft(languages, person)).english, prepared);
+        }, ctx);
+      },
     };
   });
 

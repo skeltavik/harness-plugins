@@ -2,6 +2,15 @@
 
 One personal knowledge graph across Pi Roam sessions. No project, workspace or folder setup. Install the **whole harness-plugins checkout** as a Pi Roam plugin source and apply the changes. Learning is **off by default for each person**. It does not import, modify or synchronise the Pi TUI extension's project library. The Roam adapter reuses local screening and claim comparison, plus a small standalone NL/EN vocabulary and classifier in the same source tree. No TUI database, project settings or trained signatures are read.
 
+## English memory storage
+
+Ask **“Store my Auto-Learn notes in English”** (`english_on`, no options) and confirm once in the composer. Requires Auto-Learn on, macOS 26 or newer, Swift and the installed Dutch and English translation languages on the Pi server. Other installed source languages can also work. No download, cloud translation, extra model calls or account keys. `status` reports `english` per person. `english_off` with confirmation stops translating future notes; it cannot reverse a migration.
+
+- This is a storage setting, not a display filter. Active **and archived** notes are converted together, retaining IDs, approval/draft status, timestamps, receipts, graph history, references and the privacy cutoff. Lexical connections are recalculated. A failed, unsafe, ambiguous, duplicate or conflicting migration writes nothing. Source documents, user-chosen aliases/view names, conversation history and UI language are not rewritten.
+- New notes and edits from the app, agent, explicit captures, Dreaming and both historical sweeps use the same local translation boundary. Classification precedes translation. Generated headings are English; legacy Dutch headings remain readable. Send English prose directly when possible. As with other machine translations, review names, technical terms and negations. A translation is not new evidence.
+- The server sends screened strings via stdin to a fixed Swift program using Natural Language and Apple Translation with installed languages only. The output must pass the active policy again. Missing language support, a failed translation or text over 240 characters can prevent a save or skip an automatic finding; no source-language fallback. Very short, mixed or technical text can be misclassified. Automatic captures with explicit markers allow up to 15 seconds for local translation; ordinary recall keeps its existing deadline.
+- Run the opt-in end-to-end translation tests on a Mac with those languages installed via `PI_ROAM_LOCAL_TRANSLATION=1 PI_ROAM_BROWSER_TESTS=1 node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=1 test/auto-learn-{host,browser}.test.ts` in the Roam package. Use only disposable test profiles.
+
 ## The simple view
 
 You can keep chatting normally. The app is optional. Open **⌘K → Switch app… → Auto-Learn** or choose the Auto-Learn tile on Home.
@@ -35,7 +44,7 @@ Ask explicitly for an AI comparison of historical chats (`deep_sweep` with no ot
 
 - The same author, access, history cutoff and consent protections apply. Short questions can be evidence for a recurring topic, not a decision. Use only intact single-part text up to 240 characters. Reject sensitive, redacted, control-like or quoted input conservatively. These filters can miss private content; do not consent if that is a concern.
 - Newest 128 eligible messages per chat, interleaved across chats and deduplicated. One extra tool-free inference, at most 240 distinct messages and 32,000 characters of source text plus prompt and JSON framing, 1,600 output tokens, no previous conversation, titles, IDs, notes, attachments or tool results. The attempt is claimed before remote work. May use quota or incur charges independently of Dreaming. No request when fewer than two messages qualify.
-- The model proposes at most 12 groups. Each needs two to six separate supporting messages, a matching keyword in each and a verbatim topic phrase. A phrase and a fixed Dutch category label can become a topic draft. The local context pass can add matching evidence within the same 12-draft budget. No free-form model prose or full transcript is retained by Auto-Learn. Labels are hypotheses, not facts or permissions. Equivalent or already-covered topics are skipped. Review in the app before approval. The caller gets aggregate counts only.
+- The model proposes at most 12 groups. Each needs two to six separate supporting messages, a matching keyword in each and a verbatim topic phrase. A phrase and a fixed English category label can become a topic draft. The local context pass can add matching evidence within the same 12-draft budget. No free-form model prose or full transcript is retained by Auto-Learn. Labels are hypotheses, not facts or permissions. Equivalent or already-covered topics are skipped. Review in the app before approval. The caller gets aggregate counts only.
 
 ## Start in chat
 

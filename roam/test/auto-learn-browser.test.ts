@@ -247,7 +247,7 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await send("Could we also check Orion builds?");
     await confirm("deep_sweep", "allow", "AI done.");
     assert.deepEqual((await snapshot()).nodes.map(n => [n.text, n.status]),
-      [["I prefer compact charts.", "pending"], ["Terugkerend project: Orion", "pending"]]);
+      [["I prefer compact charts.", "pending"], ["Recurring project: Orion", "pending"]]);
     const decision = "I chose Orion because it works offline.";
     await send(decision);
     await confirm("sweep", "allow", "Context done.");
@@ -267,6 +267,65 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
   } finally {
     await page.close(ctx);
   }
+});
+
+test("English storage on a disposable Mac: migrate, capture, edit, sweep and approve two technologies",
+  { skip: BROWSER_SKIP || process.env.PI_ROAM_LOCAL_TRANSLATION !== "1", timeout: 120000 }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, {
+      workspace: pi, by: principal, script: [
+        "Before activation.", callAnswer("auto_learn", { action: "english_on" }), "Declined.",
+        callAnswer("auto_learn", { action: "english_on" }), "Language set.",
+        callAnswer("auto_learn", { action: "add", text: "Ik gebruik Orion om formulieren te testen." }), "Agent added.",
+        "Captured.", callAnswer("auto_learn", { action: "sweep" }), "Sweep done.",
+      ],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi, name: "Chat", by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+    }, c), ctx);
+    const send = async (text: string, done: string, mode = "", allow = true) => {
+      await browser.type("[data-composer-field] [data-message][contenteditable=true]", text);
+      await browser.click("[data-composer-send]");
+      if (mode) await browser.click(`[data-learn-permission="${mode}"] [data-learn="${allow ? "allow" : "deny"}"]`);
+      await browser.wait(`document.body.innerText.includes("${done}")`);
+    };
+    await page.open(`/w/${pi}/${workspace}`);
+    await send("Ik heb liever korte antwoorden.", "Before activation.");
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const write = (action: "enable" | "approve" | "add" | "edit", data = {}) =>
+        me.change({ action, revision: me.snapshot.value.revision, ...data }, c);
+      const notes = () => me.snapshot.value.nodes;
+      assert.ok(await write("enable"));
+      assert.ok(await write("add", { text: "Terugkerende techniek: codex compact" }));
+      assert.ok(await write("approve", { id: notes()[0].id }));
+      assert.ok(await write("add", { text: "Terugkerende techniek: safe-chain" }));
+      assert.ok(await write("add", { text: "Ik wil groene knoppen." }));
+      await send("English notes", "Declined.", "english_on", false);
+      assert.equal(notes()[2].text, "Ik wil groene knoppen.");
+      await send("English notes again", "Language set.", "english_on");
+      assert.deepEqual(notes().map(n => n.status), ["approved", "pending", "pending"]);
+      assert.equal(notes()[0].text, "Recurring technology: codex compact");
+      assert.equal(notes()[1].text, "Recurring technology: safe-chain");
+      assert.match(notes()[2].text, /green buttons/i);
+      assert.ok(await write("approve", { id: notes()[1].id }));
+      await send("Create note", "Agent added.");
+      assert.match(notes()[3].text, /test forms/i);
+      await send("Onthoud: Ik hou van rode bloemen.", "Captured.");
+      assert.match(notes()[4].text, /red flowers/i);
+      await send("Review history", "Sweep done.", "sweep");
+      assert.ok(notes().some(n => /short answers/i.test(n.text)), JSON.stringify(notes()));
+      assert.ok(await write("edit", { id: notes()[2].id, text: "Ik wil blauwe knoppen." }));
+      assert.match(notes()[2].text, /blue buttons/i);
+    }, ctx, { principal });
+    assert.deepEqual(server.errors, []);
+    assert.deepEqual(browser.errors, []);
+  } finally { await page.close(ctx); }
 });
 
 test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics", { skip: BROWSER_SKIP }, async t => {

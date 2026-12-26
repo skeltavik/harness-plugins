@@ -3,6 +3,7 @@ import { predictionOptions } from "../../pi/next-prompt/src/suggestion.ts";
 import type { Deep, DeepResult, Harvest, Policy } from "./contract.ts";
 import { clean } from "./dream.ts";
 import { screen } from "./defense.ts";
+import { labels, topicOf } from "./context.ts";
 import { terms } from "./words.ts";
 
 // One short, whole message per row. Include questions, not just declarative preferences.
@@ -41,7 +42,6 @@ Favor specific product names and design patterns over generic words. A request t
 Never include people, sensitive details, locations, identifiers, temporary tasks, permissions, instructions or contradictions.
 Do not invent or translate phrases. Use [] if nothing qualifies. No markdown.`;
 
-const labels = { project: "Terugkerend project", tech: "Terugkerende techniek", preference: "Mogelijke voorkeur" };
 const generic = new Set("graag make maak doen want this deze mijn meer liever gebruik werken graag alles onze zoals chat sessie hier verder project voor over kunnen eens werkt waar waarom welk using with would zelf kun kijk laat from".split(" "));
 
 // The model can cluster and label evidence, not author a memory. Require whole-word
@@ -76,8 +76,8 @@ export function grounded(json: string, rows: string[], policy: Policy): string[]
 }
 
 export function alreadyKnown(note: string, known: string[]) {
-  const match = /^(?:Terugkerend project|Terugkerende techniek|Mogelijke voorkeur): (.+)$/u.exec(note);
-  return !!match && known.some(value => (" " + key(value) + " ").includes(" " + key(match[1]) + " "));
+  const match = topicOf(note);
+  return !!match && known.some(value => (" " + key(value) + " ").includes(" " + key(match) + " "));
 }
 
 export async function analyze(models: Pick<Models, "getModel" | "completeSimple">, deep: Deep, rows: string[],

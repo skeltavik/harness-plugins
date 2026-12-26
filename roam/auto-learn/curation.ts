@@ -1,8 +1,7 @@
 import type { Atlas, Command, Defense, Feature, Memory, Result, Snapshot } from "./contract.ts";
-import { change, MAX_NODES } from "./engine.ts";
+import { relation, change, MAX_NODES } from "./engine.ts";
 import { audit, screen } from "./defense.ts";
 import { key } from "./semantic.ts";
-import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
 
 export const emptyAtlas = (): Atlas => ({
   archived: [], periods: [], aliases: [], links: [], views: [], documents: [], confirmations: [],

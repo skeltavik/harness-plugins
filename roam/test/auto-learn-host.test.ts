@@ -426,6 +426,78 @@ test("same-author steering keeps status, captures, recall and Dreaming; mixed au
   } finally { await server.close(ctx); }
 });
 
+test("English storage survives restart, isolates people and translates Dreaming findings",
+  { skip: process.env.PI_ROAM_LOCAL_TRANSLATION !== "1", timeout: 90000 }, async t => {
+  const { repo, plugins } = await catalog(t);
+  let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const principal = await owner(server, ctx);
+    const second = await person(server, { name: "Other" }, ctx);
+    const h = await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx);
+    try {
+      await server.host.root(async scope => {
+        const brain = withTicks(await scope.get(Brain, {}), "review")!;
+        assert.ok(await brain.change({ action: "enable", revision: 0 }, scope));
+        const open = await h.harness(ctx);
+        const id = (await open.durable.root(ctx)).id;
+        h.respond([fauxAssistantMessage([fauxToolCall("auto_learn", { action: "english_on" })], { stopReason: "toolUse" }),
+          fauxAssistantMessage("Done")]);
+        const receipt = await open.submit(undefined, {
+          author: { kind: "person", name: principal.name, person: principal.person },
+          text: "Store memories in English.", requestId: crypto.randomUUID(),
+        }, ctx);
+        for (let i = 0; ; i++) {
+          const pending = (await open.durable.snapshot(Prompt, id, ctx))?.pending;
+          if (!pending) {
+            if (i >= 250) throw new Error("Missing language confirmation");
+            await delay(20);
+            continue;
+          }
+          assert.equal(pending.english, true);
+          await assert.rejects(respond(open, id, second.person, pending.task, true, ctx));
+          await respond(open, id, principal.person, pending.task, true, ctx);
+          break;
+        }
+        await (await open.durable.submission(receipt, ctx))!.wait(ctx);
+        assert.match(h.results().at(-1)!.text, /"english":true/);
+      }, ctx, { principal });
+    } finally { await h.close(ctx); }
+
+    server = await server.restart(ctx);
+    const text = "Ik wil groene knoppen.";
+    await server.host.root(async scope => {
+      const me = withTicks(await scope.get(Brain, {}), "review")!;
+      const write = (action: "enable" | "add", data = {}) => me.change({ action, revision: me.snapshot.value.revision, ...data }, scope);
+      assert.ok(await write("enable"));
+      assert.ok(await write("add", { text }));
+      assert.equal(me.snapshot.value.nodes[0].text, text);
+    }, ctx, { principal: second });
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, { workspace: pi, by: principal, script: ["[0]"] }, ctx);
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const revision = () => me.snapshot.value.revision;
+      assert.ok(await me.change({ action: "add", text, revision: revision() }, c));
+      assert.match(me.snapshot.value.nodes[0].text, /green buttons/i);
+      assert.ok(await me.dream({ action: "dream_on", revision: revision() }, c));
+      await server.host.root(async root => {
+        const by = { kind: "person", person: principal.person } as const;
+        const { workspace } = await makeWorkspace(await root.get(Things, {}), SessionWorkspace, {
+          workspace: pi, name: "Dream", by,
+          input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+        }, root);
+        const agent = await root.get(SessionControl, { session: sessionOf(workspace) });
+        await agent.send({ author: { ...by, name: principal.name }, text: "Ik heb liever korte antwoorden.", requestId: "test" }, root);
+      }, ctx);
+      await until(me.dreaming, d => d.queued === 1, within("ready", c));
+      assert.ok(await me.dream({ action: "dream_now", revision: revision() }, c));
+      await until(me.dreaming, d => d.runs === 1, within("review", c));
+      assert.match(me.snapshot.value.nodes[1].text, /short answers/i);
+    }, ctx, { principal });
+    assert.deepEqual(server.errors, []);
+  } finally { await server.close(ctx); }
+});
+
 test("Memory Defense screens every write path, isolates the policy, retains no rejected values and rechecks approvals", async t => {
   const { repo, plugins } = await catalog(t);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);

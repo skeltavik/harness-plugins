@@ -1,8 +1,16 @@
 import type { Memory, RecordView } from "./contract.ts";
 
 // Derived at read time. No second store of forgotten text, no topic IDs in provider requests.
-const heading = /^(?:Terugkerend project|Terugkerende techniek|Mogelijke voorkeur): (.{2,72})$/u;
-export const topicOf = (text: string) => heading.exec(text)?.[1];
+export const labels = { project: "Recurring project", tech: "Recurring technology", preference: "Possible preference" };
+const heading = /^(Terugkerend project|Terugkerende techniek|Mogelijke voorkeur|Recurring project|Recurring technology|Possible preference): (.{2,72})$/iu;
+export const topicOf = (text: string) => heading.exec(text)?.[2];
+export const asked = "Previously requested · ";
+export function englishLabel(text: string) {
+  return text.replace(/^Terugkerend project: /iu, labels.project + ": ")
+    .replace(/^Terugkerende techniek: /iu, labels.tech + ": ")
+    .replace(/^Mogelijke voorkeur: /iu, labels.preference + ": ")
+    .replace(/^Eerder gevraagd · /iu, asked);
+}
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim();
 
 export function mentions(text: string, topic: string) {
@@ -12,7 +20,6 @@ export function mentions(text: string, topic: string) {
   return line.includes(" " + name + " ") || (name.includes(" ") && line.includes(" " + name.replaceAll(" ", "") + " "));
 }
 
-export const asked = "Eerder gevraagd · ";
 const uncertain = /[?？]|\b(?:als|indien|stel dat|misschien|zou|zouden|overweeg|lijkt|mogelijk|tijdelijk|vandaag|straks|zojuist|momenteel|even|nu even|should|would|might|maybe|considering|perhaps|if|unless|hypothetical|today|temporarily|for now)\b/iu;
 const decision = /^(?:(?:ik heb|we hebben|wij hebben) (?:besloten|beslist|gekozen|de keuze gemaakt)|ik (?:besloot|besliste|kies voor|koos voor|ga verder met)|(?:wij|we) (?:kiezen voor|kozen voor|gaan verder met|besloten)|(?:vanaf nu|voortaan) (?:gebruik ik|gebruiken we|werken we met)|(?:i|we) (?:decided|chose|have chosen|have decided|settled on|opted for)|from now on (?:i|we) use)\b/iu;
 const activity = /^(?:(?:ik|wij|we) (?:gebruik|gebruiken|werk|werken|bouw|bouwen|maak|maken|beheer|beheren|onderhoud|onderhouden|ontwikkel|ontwikkelen|test|testen|draai|draaien|ontwerp|ontwerpen|integreer|integreren|schrijf|schrijven|pas|passen|hou|houden|host|hosten)|(?:ik heb|we hebben|wij hebben) .{2,130} (?:gebouwd|gemaakt|ontwikkeld|geïntegreerd|getest|ingesteld|toegevoegd)|(?:i|we) (?:use|work on|work with|build|built|maintain|develop|designed|manage|test|host|integrate|am building|are building|am using|are using))\b/iu;
@@ -25,8 +32,8 @@ const noChoice = /\b(?:niet|geen|nooit|nog niet|not|never|whether|of ik|of we|tu
 export type Facet = "activity" | "motivation" | "decision" | "goal" | "request";
 
 export function facets(text: string): Facet[] {
-  const request = text.startsWith(asked);
-  if (uncertain.test(text.replace(/^Eerder gevraagd · (?:zou je|would you) /iu, "")) || topicOf(text)) return [];
+  const request = englishLabel(text).startsWith(asked);
+  if (uncertain.test(text.replace(/^(?:Eerder gevraagd|Previously requested) · (?:zou je|would you) /iu, "")) || topicOf(text)) return [];
   const assertion = text.split(motivation, 1)[0];
   const chosen = (decision.test(assertion) || invertedDecision.test(assertion)) && !noChoice.test(assertion);
   const kind = request ? "request" : chosen ? "decision" : activity.test(text) || inverted.test(text) ? "activity" :

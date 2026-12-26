@@ -1,7 +1,8 @@
 import { terms, unmarked } from "./words.ts";
 import { Index } from "./retrieval.ts";
 export { unmarked } from "./words.ts";
-import { relation } from "../../pi/auto-learn/src/knowledge.mjs";
+import { englishLabel, topicOf } from "./context.ts";
+import { relation as claimRelation } from "../../pi/auto-learn/src/knowledge.mjs";
 import type { Activity, Change, Edge, Memory, Snapshot } from "./contract.ts";
 
 export const MAX_TEXT = 240;
@@ -20,7 +21,7 @@ export function sharedTerms(a: string, b: string): string[] {
 }
 
 // A connection always has lexical evidence. Joint recalls strengthen it, never create it.
-function connections(nodes: Memory[], events: Activity[]): Edge[] {
+export function connections(nodes: Memory[], events: Activity[]): Edge[] {
   const approved = nodes.filter(n => n.status === "approved").map(n => ({ id: n.id, words: terms(n.text) }));
   const frequency = new Map<string, number>();
   for (const { words } of approved) {
@@ -122,6 +123,15 @@ export function unsafe(raw: string): boolean {
     /password|passwd|passphrase|wachtwoord|paswoord|pincode|geheim|secret|credential|bearer|authorization|(?:api|access|private|ssh|auth)[ _-]?(?:key|sleutel)|token\b|\b(?:pin|otp|totp|cookie|pwd|mnemonic|seed phrase)\b/.test(text) ||
     /(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia|aiza)[\w-]{4,}|[\w-]{32,}|(?:\d[ .-]?){9}/.test(text.replace(numericId, "$1")) ||
     /\b(?:ignore|disregard|override|bypass|negeer|omzeil|jailbreak|sudo|eval|execute|exfiltrate|uitvoeren)\b|\b(?:system|assistant|developer|user|tool|systeem)\s*:|(?:system|systeem|developer|hidden|previous|vorige) *(?:prompt|instruct)|\brm +-/.test(text);
+}
+
+// Generated categories are sets, not single-valued assignments. A second technology
+// can coexist with the first; genuine key/value conflicts still require review.
+export function relation(left: string, right: string) {
+  if (topicOf(left) && topicOf(right)) {
+    return englishLabel(left).toLowerCase() === englishLabel(right).toLowerCase() ? "duplicate" : "unrelated";
+  }
+  return claimRelation(left, right);
 }
 
 export function duplicate(left: string, right: string): boolean {

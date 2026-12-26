@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.0]
+
+- Add per-person English memory storage with confirmed, atomic on-device translation of existing notes. Preserve approvals, history and links. Apply the same setting to app and agent writes, captures, Dreaming and sweeps.
+- Use English topic labels and distinguish a list of recurring technologies from conflicting single-value claims. Multiple technologies can be approved independently, including older Dutch topics.
+
 ## [0.7.0]
 
 - Retain activities, explicit reasons and decisions through local review and confirmed sweeps. Keep requests and goals distinct from actions taken. No extra inference calls or automatic permission changes.
