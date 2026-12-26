@@ -97,7 +97,12 @@
   block-size: var(--semantic-dimension-border-width-default);
   inline-size: calc(var(--mark) / 2 + var(--space) - 0.35em);
 }
-.panel li span, .hint {
+/* Give the count priority over the task hint, but keep the chevron in view even in a narrow pane. */
+.hint {
+  flex: 1 1 0;
+  text-align: start;
+}
+.panel li span, .count, .hint {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

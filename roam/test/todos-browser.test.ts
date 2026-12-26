@@ -59,9 +59,25 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
     await browser.wait(`${node}.querySelector('ul').hidden`);
     assert.equal(await browser.evaluate(aligned), true);
     assert.match(await browser.evaluate<string>(`${node}.innerText`), /Implement the checklist/);
+    // Exercise the narrow pane independently of the desktop-to-phone transition.
+    const fitsNarrowPane = `(() => {
+      const panel = ${node};
+      const button = panel.querySelector("button");
+      panel.style.inlineSize = "126px";
+      try {
+        return panel.clientWidth === 126 && panel.scrollWidth <= panel.clientWidth &&
+          button.scrollWidth <= button.clientWidth;
+      } finally {
+        panel.style.removeProperty("inline-size");
+      }
+    })()`;
+    assert.equal(await browser.evaluate(fitsNarrowPane), true, "collapsed header fits a narrow pane");
     await browser.click(panel + " button");
-    await browser.size(PHONE);
     await browser.wait(`!${node}.querySelector('ul').hidden`);
+    assert.equal(await browser.evaluate(fitsNarrowPane), true, "expanded header fits a narrow pane");
+    await browser.size(PHONE);
+    // The viewport resizes before Roam switches from the desktop sidebar to the phone layout.
+    await browser.wait(`document.querySelector('[data-coding-app="phone"] ${panel} ul:not([hidden])')`);
     assert.equal(await browser.evaluate(`${node}.scrollWidth <= ${node}.clientWidth`), true);
     assert.equal(await browser.evaluate(aligned), true);
     await browser.type(field, "Clear the list.");

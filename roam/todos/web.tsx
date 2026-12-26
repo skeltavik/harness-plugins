@@ -72,7 +72,7 @@ function Panel({ items }: List) {
       <button type="button" className={css.heading} aria-expanded={expanded} aria-controls={listId}
         onClick={() => setExpanded(value => !value)}>
         <span className={css.dot} aria-hidden="true" />
-        <span>{t("title")} ({done}/{items.length})</span>
+        <span className={css.count}>{t("title")} ({done}/{items.length})</span>
         {!expanded && active >= 0 && <span className={css.hint}>{items[active]!.text}</span>}
         <svg aria-hidden="true" viewBox="0 0 16 16" stroke="currentColor" fill="none"
           strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
