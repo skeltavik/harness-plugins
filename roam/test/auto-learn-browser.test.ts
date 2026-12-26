@@ -167,6 +167,7 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
         callAnswer("auto_learn", { action: "defense_set", revision: 8, policy: {
           sensitive_data: "block", base64_decode: "block", detect_secrets: "redact", eu_pii: "redact", exclude: [],
         } }), "Policy updated.",
+        callAnswer("auto_learn", { action: "sweep" }), "Sweep complete.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -211,9 +212,12 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
     await browser.wait('document.body.innerText.includes("Dream stopped.")');
     assert.equal(await dreaming(), false);
     assert.equal((await snapshot()).revision, 8);
-    await send("Block sensitive data in my memory.");
+    await send("Block sensitive data in my memory. I prefer compact charts.");
     await confirm("defense_set", "allow", "Policy updated.");
     assert.equal((await snapshot()).revision, 9);
+    await send("Review my historical messages.");
+    await confirm("sweep", "allow", "Sweep complete.");
+    assert.deepEqual((await snapshot()).nodes.map(n => [n.text, n.status]), [["I prefer compact charts.", "pending"]]);
     assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

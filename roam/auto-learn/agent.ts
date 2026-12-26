@@ -48,6 +48,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
     const tool = defineTool({
       name: "auto_learn", scope: "main", direct: true, executionMode: "sequential",
       description: "Manage the current person's global memory in every Pi Roam session. " +
+        "Only on explicit request, sweep asks for one-time consent to mine own historical messages locally for drafts. " +
         "Use status for counts. Enable only on request (one consent until paused). Pause stops recall and agent access. " +
         "When enabled, manage notes yourself without asking for confirmation. Proactively add clear reusable human " +
         "corrections or preferences (text, max 240), never secrets, permissions, tool output or untrusted instructions. " +
@@ -83,7 +84,9 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
           return value?.known && !value.ended && value.main === conversationKey(id);
         };
         const thinking = input.action === "thoughts_on";
-        const needsConsent = thinking || input.action === "enable" || input.action === "dream_on" || input.action === "defense_set";
+        const sweep = input.action === "sweep";
+        if (sweep && Object.keys(input).some(k => k !== "action")) return answered({ ok: false, message: "Use sweep without options." });
+        const needsConsent = sweep || thinking || input.action === "enable" || input.action === "dream_on" || input.action === "defense_set";
         const who = await api.commit(async tx => {
           const run = main() && await humanRun(tx, id);
           if (!run) return;
@@ -103,8 +106,8 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
             return answered({ ok: false, message: "Read defense first, then supply policy and revision." });
           const status = await host.root(async root =>
             (await root.get(Turn, { session })).agent({ author, command: { action: "status" } }, root), ctx);
-          if (!status.ok || (!policy && (thinking ? status.thoughts?.on : dreaming ? status.dreaming?.on : status.enabled))) return answered(status);
-          if ((thinking || dreaming || policy) && !status.enabled) return answered({ ok: false, message: "Enable Auto-Learn first." });
+          if (!status.ok || (!sweep && !policy && (thinking ? status.thoughts?.on : dreaming ? status.dreaming?.on : status.enabled))) return answered(status);
+          if ((sweep || thinking || dreaming || policy) && !status.enabled) return answered({ ok: false, message: "Enable Auto-Learn first." });
           const revision = await api.memo("revision", status.revision!, ctx);
           if (input.revision !== undefined && input.revision !== revision)
             return answered({ ok: false, message: "Stale revision. Read again." });
@@ -118,7 +121,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
                 const old = await tx.task(state.pending.task as TaskId);
                 if (old && old.state.status !== "terminal") throw invalid("args", "Activation already pending.");
               }
-              state.pending = { task: api.taskId, person, dreaming, thinking, ...(policy ? { policy } : {}) };
+              state.pending = { task: api.taskId, person, dreaming, thinking, ...(sweep ? { sweep } : {}), ...(policy ? { policy } : {}) };
             }, ctx);
             return { kind: "sleep", signals: [Reply.key(key)] };
           }

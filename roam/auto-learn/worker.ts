@@ -8,7 +8,8 @@ import { screen } from "./defense.ts";
 import { workWords, reminder } from "./thoughts.ts";
 import { learn } from "./plugin.ts";
 import { serveAgent } from "./agent.ts";
-import { type Recall, Reflection, type Review, Turn } from "./contract.ts";
+import { candidates } from "./sweep.ts";
+import { type Harvest, Historical, type Recall, Reflection, type Review, Turn } from "./contract.ts";
 import { MAX_TURNS, sentences } from "./dream.ts";
 import { reflect } from "./reflect.ts";
 
@@ -52,6 +53,44 @@ export function notice(text: string, result: Recall) {
 
 export default defineFacet(host => {
   serveAgent(host);
+  host.serve(Historical, (_params, _principal, _admission, part) => {
+    const harness = part.registry(SessionHarness);
+    const settings = part.registry(SessionSettings);
+    return {
+      async scan({ person, after, before, policy }, ctx) {
+        const open = await until(harness, value => !!value, ctx);
+        if (!open || open.closing) return null;
+        await open.ready(ctx);
+        const config = settings.value;
+        if (!config?.known || config.ended) return null;
+        const id = conversationId(config.main);
+        const transcript = await open.durable.conversation(id, ctx);
+        if (!transcript) return null;
+        const batch: Harvest = { inputs: 0, candidates: [], omitted: 0 };
+        // Descending from a fixed high-water mark; skip inherited entries from forks.
+        let maxEntryId: EntryId | undefined;
+        for (;;) {
+          ctx.abortSignal?.throwIfAborted();
+          const current = settings.value;
+          if (open.closing || !current?.known || current.ended || current.main !== config.main) return null;
+          const page = await transcript.entries({ maxEntryId, order: "descending" }, 32, undefined, ctx);
+          for (const entry of page.items) {
+            if (entry.conversationId !== id) continue;
+            const input = humanInput(entry);
+            if (!input || input.author.person !== person || !(input.at > after && input.at <= before)) continue;
+            batch.inputs++;
+            for (const text of candidates(input.text, policy)) {
+              if (batch.candidates.length < 128) batch.candidates.push(text);
+              else batch.omitted++;
+            }
+          }
+          const last = page.items.at(-1)?.id;
+          if (!page.next || !last || last <= 1) return batch;
+          maxEntryId = (last - 1) as EntryId;
+        }
+      },
+    };
+  }, { admit: (_params, principal) => constant(principal.kind === "server" ? allow({}) : deny("server only")) });
   let liveModels: (() => Models) | undefined;
   host.serve(Reflection, (_params, _principal, _admission, part) => {
     const harness = part.registry(SessionHarness);

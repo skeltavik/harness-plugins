@@ -13,6 +13,14 @@ You can keep chatting normally. The app is optional. Open **⌘K → Switch app�
 
 On a phone, the second and third labels shorten to **About me / Over mij** and **Recent**.
 
+## One-time historical sweep
+
+Ask for a historical sweep (`auto_learn` action `sweep`, no other fields). With learning on, the requesting person confirms **each** run in the composer. This is separate from ongoing Dreaming. Pi enumerates the person's live session workspaces and checks read access to each and read/send access to the initiating session. A session worker may wake up. Archived sessions are not restored. Only the main conversation is checked. Fork-inherited entries, other authors, non-person messages, mentions, attachments and mixed or oversized inputs are excluded. No direct profile access or external model calls.
+
+Local Dutch/English rules select explicit memories, stated preferences, recurring work, decisions and fixes. They are conservative, not semantic analysis of every conversation. Memory Defense rejects suspicious or redactable input rather than importing a partial version. Each worker returns at most 128 screened sentences in newest-message-first order. At most 100 unique new **pending** notes are kept per run, excluding equivalent active or archived notes. No automatic approvals. The result contains counts, not transcripts. As with other drafts, agents can read them; review privately in the app before sharing in chat.
+
+The sweep can include pre-activation text. A destructive memory edit, pause or prior review reset conservatively limits history for the entire person to the latest safety boundary. Incomplete activation history can also limit coverage. A concurrent library revision change rejects the import. Inaccessible or timed-out sessions are skipped, not retried. No permanent scan queue or extra transcript is kept.
+
 ## Start in chat
 
 Ask the main agent in an ordinary conversation. For example:

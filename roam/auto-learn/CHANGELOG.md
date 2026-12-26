@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.0]
+
+- Add a separately confirmed, local historical sweep of the requesting person's main chats. Filter and deduplicate candidates before adding drafts, with access rechecks and a privacy cutoff after edits and deletions.
+- Return detached note, edge and event data from the legacy read actions so they remain usable after the store transaction ends.
+
 ## [0.4.1]
 
 - Put the interactive memory graph first. Give new users a chat example instead of a wall of controls.

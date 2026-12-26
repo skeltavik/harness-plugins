@@ -2,6 +2,10 @@ import {
   allow, arr, bool, constant, contribute, defineFacet, deny, int, keyed, method,
   obj, nul, union, opt, type Context, PersonId, SessionId, type Static, str, sleep, until, withAbortSignal, withCancel,
 } from "@earendil-works/pi-roam/v1";
+import { PI_WORKSPACE, RolePlaces, sessionOf } from "@earendil-works/pi-roam/v1";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { type Harvest, Historical } from "./contract.ts";
+import { barrier, importDrafts } from "./sweep.ts";
 import { PersonsRemoved, ServerRuntime, SessionAccess, callerKey } from "@earendil-works/pi-roam/v1/server";
 import { audit, defaults, screen, validPolicy } from "./defense.ts";
 import { ConversationChoice, PresentPerson } from "@earendil-works/pi-roam/v1/sessions";
@@ -40,7 +44,8 @@ const Atlases = learn.document("atlas", {
   schema: Atlas, version: 1, keyed: true, persist: true, checkpointWhen: () => true, initial: emptyAtlas,
 });
 const Store = learn.local("store", {
-  version: 4, params: {}, members: {
+  version: 5, params: {}, members: {
+    sweep: method(obj({ author: PresentPerson, session: SessionId, revision: int() }), Result),
     atlases: keyed(Atlas), libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
     completed: method(obj({ session: SessionId, author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
     remove: method(obj({ person: PersonId })),
@@ -258,6 +263,67 @@ export default defineFacet(host => {
     }
     return {
       atlases, libraries, books, protections, reminders,
+      sweep: async ({ author, session: origin, revision }, ctx) => {
+        const { person } = author;
+        const principal = { kind: "person", ...author } as const;
+        const stale = { ok: false, message: "Memory or access changed. No historical drafts saved." };
+        const before = Date.now();
+        const current = await libraries.get(person, ctx);
+        if (!current?.graph.enabled || current.graph.revision !== revision) return stale;
+        const after = barrier(current.graph, await books.get(person, ctx) ?? emptyBook(), current.since);
+        const policy = (await protections.get(person, ctx) ?? defaults()).policy;
+        const { host } = runtime.value;
+        return host.root(async scope => {
+          const places = await scope.get(RolePlaces, {
+            under: PI_WORKSPACE, kind: SessionWorkspace.name, containers: false, makes: "", activity: false,
+          });
+          const followed = await places.list.watch(scope);
+          const sessions = followed.value.rows.map(row => sessionOf(row.workspace));
+          await followed.stop();
+          const access = (session: SessionId) => scope.get(SessionAccess, { session, callerKey: callerKey(principal) });
+          const caller = await access(origin);
+          const valid = () => caller.state.value.kind === "live" && caller.answer.value?.ticks.includes("read") &&
+            caller.answer.value.ticks.includes("send");
+          const rows: { result: Harvest; readable: () => boolean }[] = [];
+          // Hold access (not workers) through commit. Release each worker before opening the next one.
+          for (const session of sessions) {
+            scope.abortSignal?.throwIfAborted();
+            if (!valid() || (await libraries.get(person, scope))?.graph.revision !== revision) return stale;
+            try {
+              const ref = await access(session);
+              const readable = () => ref.state.value.kind === "live" && !!ref.answer.value?.ticks.includes("read");
+              if (!readable()) continue;
+              const call = withAbortSignal(AbortSignal.any([AbortSignal.timeout(45_000),
+                ...(scope.abortSignal ? [scope.abortSignal] : [])]), scope);
+              const result = await host.root(async root => {
+                const worker = await root.get(Historical, { session });
+                return readable() && valid() ? worker.scan({ person, after, before, policy }, root) : null;
+              }, call);
+              if (result && readable()) rows.push({ result, readable });
+            } catch { scope.abortSignal?.throwIfAborted(); } // Missing workers count as skipped; no transcript logs.
+          }
+          return self.tx<Result>(async tx => {
+            const store = await tx.draft(libraries, person);
+            const atlas = await tx.draft(atlases, person);
+            const defense = await tx.draft(protections, person);
+            const book = await tx.draft(books, person);
+            if (!valid() || !store.graph.enabled || store.graph.revision !== revision ||
+                barrier(store.graph, book, store.since) !== after) return stale;
+            const scans = rows.filter(r => r.readable()).map(r => r.result);
+            const { graph, added, duplicates, omitted } = importDrafts(store.graph, atlas, defense.policy, scans, Date.now());
+            if (added) {
+              store.graph = graph;
+              if (book.notes.length) conflicts(graph, book);
+              catalog.clear(person);
+            }
+            const inputs = scans.reduce((n, scan) => n + scan.inputs, 0);
+            return { ok: scans.length > 0, revision: graph.revision, total: graph.nodes.length,
+              pending: graph.nodes.filter(n => n.status === "pending").length,
+              message: `Main chats scanned: ${scans.length}/${sessions.length} live sessions. Eligible own text inputs: ${inputs}. New drafts: ${added}. Duplicates: ${duplicates}. Other candidates omitted: ${omitted}.` +
+                (after ? " A privacy cutoff excluded older messages." : "") };
+          }, scope);
+        }, ctx, { principal });
+      },
       completed: async (input, ctx) => {
         const person = input.author.person;
         if (!(await books.get(person, ctx))?.on) return null;
@@ -368,7 +434,8 @@ export default defineFacet(host => {
             const state = report(book, now);
             result.dreaming = { ...state, notes: state.notes.filter(n => result.notes?.some(x => x.id === n.id)) };
           }
-          return result;
+          // Legacy reads contain note, event and edge proxies, including nested arrays.
+          return JSON.parse(JSON.stringify(result)) as Result;
         }, ctx);
         if (answer.ok) notify(person, input.action);
         return answer;
@@ -449,7 +516,9 @@ export default defineFacet(host => {
         root => store.suggest({ person: author.person, session, cue }, root)),
       agent: ({ author, command: input }, ctx) =>
         asAuthor<Result>(author, ctx, { ok: false, message: "No access to this session." },
-          root => store.agent({ person: author.person, session, input }, root)),
+          root => input.action === "sweep" && input.revision !== undefined
+            ? store.sweep({ author, session, revision: input.revision }, root)
+            : store.agent({ person: author.person, session, input }, root)),
       completed: (input, ctx) => asAuthor(input.author, ctx, null, root => store.completed({ session, ...input }, root)),
       eligible: async ({ person, at }, ctx) => {
         const value = await store.libraries.get(person, ctx);

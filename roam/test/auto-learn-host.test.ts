@@ -13,7 +13,7 @@ import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { Jobs } from "../async-workloads/contract.ts";
-import { Brain, Reflection, Turn } from "../auto-learn/contract.ts";
+import { Brain, Historical, Reflection, Turn } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
 
 async function ask(h: TestHarness, text: string, tools = false) {
@@ -143,6 +143,98 @@ test("agent access belongs to the requester; refusing, stopping and non-human in
       }, ctx, { principal: me });
     } finally { await h.close(ctx); }
   } finally { await server.close(ctx); }
+});
+
+test("Historical sweep has one-shot consent, isolates authors across sessions, deduplicates and respects erasure", { timeout: 120000 }, async t => {
+  const { repo, plugins: paths } = await catalog(t);
+  const path = join(repo, "roam/auto-learn/worker.ts");
+  await writeFile(path, (await readFile(path, "utf8")).replace('order: "descending" }, 32', 'order: "descending" }, 3'));
+  const plugins = [...paths, builtInPlugin("mentions")];
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const sessions: TestHarness[] = [];
+  try {
+    const me = await owner(server, ctx);
+    const other = await person(server, { name: me.name }, ctx);
+    const h = await testHarness(server, { plugins }, ctx);
+    sessions.push(h);
+    // testHarness is a standalone worker. Put historical messages in a separate,
+    // server-routed worker, as in production. Shrink the page in this disposable host.
+    const text = "Ik heb liever korte antwoorden.";
+    const remote = "I prefer tests with JuniperFmt.";
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, {
+      workspace: pi, by: me, script: ["I prefer lime green buttons.", "OK"],
+    }, ctx);
+    const second = await server.host.root(async c => {
+      const by = { kind: "person", person: me.person } as const;
+      const { workspace } = await makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+        workspace: pi, name: "Old chat", by,
+        input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+      }, c);
+      const session = sessionOf(workspace);
+      const agent = await c.get(SessionControl, { session });
+      let count = 0;
+      for (const line of [remote, text, text, "I prefer temporary access for Orion.", "I prefer red buttons.", "Hi"]) {
+        const author = line.includes("red buttons") ? other : me;
+        await agent.send({ author: { ...by, person: author.person, name: author.name }, text: line, requestId: "test" + ++count }, c);
+        for (let i = 0; ; i++) {
+          const result = await agent.answer({ entries: 96 }, c);
+          if (result.answers.length >= count && result.state === "idle") break;
+          if (i >= 200) throw new Error("Missing test answer " + count);
+          await delay(20);
+        }
+      }
+      return session;
+    }, ctx);
+    const open = await h.harness(ctx);
+    const id = (await open.durable.root(ctx)).id;
+    const call = (action: string, value = {}) => fauxAssistantMessage([
+      fauxToolCall("auto_learn", { action, ...value }),
+    ], { stopReason: "toolUse" });
+    async function perform(allow: boolean) {
+      h.respond([call("sweep"), fauxAssistantMessage("Done")]);
+      const receipt = await open.submit(undefined, {
+        author: { kind: "person", person: me.person, name: me.name },
+        text: "Review historical messages.", requestId: crypto.randomUUID(),
+      }, ctx);
+      for (let i = 0; i < 200; i++) {
+        const pending = (await open.durable.snapshot(Prompt, id, ctx))?.pending;
+        if (!pending) { await delay(20); continue; }
+        assert.equal(pending.sweep, true);
+        await assert.rejects(respond(open, id, other.person, pending.task, true, ctx));
+        await respond(open, id, me.person, pending.task, allow, ctx);
+        await (await open.durable.submission(receipt, ctx))!.wait(ctx);
+        return h.results().at(-1)!.text;
+      }
+      throw new Error("Missing sweep prompt " + JSON.stringify(h.results().slice(-1)));
+    }
+    await server.host.root(async scope => {
+      const brain = withTicks(await scope.get(Brain, {}), "review")!;
+      await assert.rejects(scope.get(Historical, { session: second }));
+      assert.ok(await brain.change({ action: "enable", revision: 0 }, scope));
+      assert.match(await perform(false), /cancelled/);
+      assert.equal(brain.snapshot.value.nodes.length, 0);
+      const result = await perform(true);
+      assert.match(result, /2\/2 live sessions/);
+      assert.doesNotMatch(result, /JuniperFmt/);
+      assert.match(result, /Duplicates: 1/);
+      const notes = brain.snapshot.value.nodes;
+      assert.deepEqual(notes.map(n => n.text).sort(), [text, remote].sort());
+      assert.ok(notes.every(n => n.status === "pending"));
+      assert.match(await perform(true), /New drafts: 0/);
+      for (const action of ["list", "inspect", "history"]) {
+        h.respond([call(action, action === "inspect" ? { id: notes[0].id } : {}), fauxAssistantMessage("ok")]);
+        await h.ask("Review notes.", ctx);
+        assert.match(h.results().at(-1)!.text, action === "history" ? /proposed/ : /korte antwoorden|JuniperFmt/);
+      }
+      assert.ok(await brain.change({ action: "forget", id: notes[0].id, revision: brain.snapshot.value.revision }, scope));
+      assert.match(await perform(true), /New drafts: 0.*privacy cutoff/);
+      assert.equal(brain.snapshot.value.nodes.length, 1);
+    }, ctx, { principal: me });
+  } finally {
+    for (const h of sessions) await h.close(ctx);
+    await server.close(ctx);
+  }
 });
 
 test("Dreaming reviews only eligible completed turns without another chat request", async t => {
