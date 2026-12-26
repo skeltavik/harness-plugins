@@ -91,7 +91,7 @@ const KEEP_FINISHED = 50;
 
 // Detached shell supervisor: no daemon; one Node child per running shell job writes its own status and output, so
 // it keeps running when the Pi Roam app exits. It reads and updates job.json atomically and watches the cancel file.
-const RUNNER_SOURCE = String.raw`
+export const RUNNER_SOURCE = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const cp = require("node:child_process");
@@ -118,8 +118,12 @@ if (fs.existsSync(file("cancel"))) {
   fs.rmSync(file("cancel"), { force: true });
   process.exit(0);
 }
+const ownGroup = process.platform !== "win32";
 const child = cp.spawn("/bin/sh", ["-c", String(job.command || "")], {
   cwd: job.cwd || process.cwd(),
+  // The runner owns this new process group; cancellation must reach shell
+  // descendants that still hold the output pipes, not just the shell.
+  detached: ownGroup,
   stdio: ["ignore", "pipe", "pipe"],
 });
 child.stdout.on("data", append);
@@ -127,11 +131,18 @@ child.stderr.on("data", append);
 let cancelling = false;
 let done = false;
 let killTimer;
+function signalChild(signal) {
+  // Never signal a PID loaded from disk. Only this runner's own child/group.
+  try {
+    if (ownGroup && child.pid !== undefined) process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {}
+}
 function cancel() {
   if (cancelling || done) return;
   cancelling = true;
-  try { child.kill("SIGTERM"); } catch {}
-  killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 5000);
+  signalChild("SIGTERM");
+  killTimer = setTimeout(() => signalChild("SIGKILL"), 5000);
   killTimer.unref?.();
 }
 const cancelTimer = setInterval(() => {

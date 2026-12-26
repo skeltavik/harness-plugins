@@ -59,8 +59,12 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       const cancel = await call({ action: "cancel", name: "sleeper" });
       assert.equal(cancel.isError, false, cancel.text);
       assert.match(cancel.text, /Cancellation requested|Cancelled/);
-      await sleep(250);
-      const afterCancel = await call({ action: "list", name: "sleeper" });
+      const cancelDeadline = Date.now() + 3000;
+      let afterCancel = await call({ action: "list", name: "sleeper" });
+      while (/queued|running/.test(afterCancel.text) && Date.now() < cancelDeadline) {
+        await sleep(100);
+        afterCancel = await call({ action: "list", name: "sleeper" });
+      }
       assert.match(afterCancel.text, /cancelled/);
 
       // A tool workload runs an active direct tool with exact arguments through Durable's ToolTask.
