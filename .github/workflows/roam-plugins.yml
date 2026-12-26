@@ -2,10 +2,10 @@ name: Roam plugins
 
 on:
   pull_request:
-    paths: ['.aikido', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
+    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
   push:
     branches: [main]
-    paths: ['.aikido', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
+    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
 
 permissions:
   contents: read
@@ -24,6 +24,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.5.0'
-      - run: npm run deps -- roam
+      - uses: ./.github/actions/setup-safe-chain
+      - run: bun install --cwd roam --registry https://registry.npmjs.org --frozen-lockfile --ignore-scripts
       - run: roam/node_modules/.bin/pi-roam plugin check .
       - run: npm run check -- roam

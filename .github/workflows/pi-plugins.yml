@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.aikido'
+      - '.github/actions/setup-safe-chain/**'
       - 'package.json'
       - 'pi/**'
       - '.github/workflows/pi-plugins.yml'
@@ -11,6 +12,7 @@ on:
     branches: [main]
     paths:
       - '.aikido'
+      - '.github/actions/setup-safe-chain/**'
       - 'package.json'
       - 'pi/**'
       - '.github/workflows/pi-plugins.yml'
@@ -39,22 +41,28 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.5.0'
+      - uses: ./.github/actions/setup-safe-chain
       - name: Verify the committed Pi lockfiles before preparing the latest SDK
         if: github.event_name != 'schedule'
-        run: npm run deps -- pi
+        shell: bash
+        run: |
+          dirs="$(node pi/compat/plugin-dirs.mjs)"
+          for dir in $dirs; do
+            bun install --cwd "$dir" --registry https://registry.npmjs.org --frozen-lockfile --ignore-scripts
+          done
       - name: Resolve and install newest eligible stable Pi in the CI checkout
         shell: bash
         run: |
           metadata="$(mktemp)"
           trap 'rm -f "$metadata"' EXIT
-          node pi/compat/safe-chain.mjs npm view @earendil-works/pi-coding-agent@latest name version dependencies \
+          npm view @earendil-works/pi-coding-agent@latest name version dependencies \
             --registry=https://registry.npmjs.org --prefer-online --json --safe-chain-logging=silent > "$metadata"
           version="$(node pi/compat/prepare-latest.mjs "$metadata")"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'Testing upstream Pi %s\n' "$version"
           dirs="$(node pi/compat/plugin-dirs.mjs)"
           for dir in $dirs; do
-            node pi/compat/safe-chain.mjs bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
+            bun install --cwd "$dir" --registry https://registry.npmjs.org --ignore-scripts
           done
       - name: Typecheck and test all Pi plugins (offline)
         shell: bash
@@ -91,8 +99,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.5.0'
+      - uses: ./.github/actions/setup-safe-chain
       - name: Install locked Nerd Footer dependencies
-        run: npm run deps -- pi/nerd-footer
+        run: bun install --cwd pi/nerd-footer --registry https://registry.npmjs.org --frozen-lockfile --ignore-scripts
       - name: Typecheck and test Nerd Footer
         run: npm run check -- pi/nerd-footer
 
@@ -112,17 +121,18 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.5.0'
+      - uses: ./.github/actions/setup-safe-chain
       - name: Install latest stable Pi
         run: |
           metadata="$(mktemp)"
           trap 'rm -f "$metadata"' EXIT
-          node pi/compat/safe-chain.mjs npm view @earendil-works/pi-coding-agent@latest name version dependencies \
+          npm view @earendil-works/pi-coding-agent@latest name version dependencies \
             --registry=https://registry.npmjs.org --prefer-online --json --safe-chain-logging=silent > "$metadata"
           version="$(node pi/compat/prepare-latest.mjs "$metadata" pi/codex-compact)"
           printf 'PI_COMPAT_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          node pi/compat/safe-chain.mjs bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
+          bun install --cwd pi/codex-compact --registry https://registry.npmjs.org --ignore-scripts
       - name: Install Proton Pass locked dependencies
-        run: npm run deps -- pi/proton-pass
+        run: bun install --cwd pi/proton-pass --registry https://registry.npmjs.org --frozen-lockfile --ignore-scripts
       - name: Test Proton Pass platform adapters with isolated fixtures
         run: node --test pi/proton-pass/tests/*.test.mjs
       - name: Check catalog in a disposable Pi profile

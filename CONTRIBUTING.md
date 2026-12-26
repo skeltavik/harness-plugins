@@ -6,7 +6,9 @@ Run `npm run plugins` to discover packages and checks, `npm run check:inventory`
 
 Run `npm run deps -- pi/next-prompt` (substitute the package path), then `npm run check -- pi/next-prompt`. Omit the filter to install all packages. The [Pi workflow](.github/workflows/pi-plugins.yml) also runs host smoke tests.
 
-`deps` invokes [Aikido Safe Chain](pi/compat/safe-chain.mjs) explicitly, with a frozen Bun lockfile and install scripts disabled. The launcher checks the pinned release’s SHA-256 on download and every reuse in `~/.cache/harness-plugins`. It does not change your shell. Raw `bun install` does not use this launcher.
+Locally, `deps` invokes [Aikido Safe Chain](pi/compat/safe-chain.mjs) explicitly, with a frozen Bun lockfile and install scripts disabled. The launcher checks the pinned release’s SHA-256 on download and every reuse in `~/.cache/harness-plugins`. It does not change your shell. Raw `bun install` does not use this launcher.
+
+In GitHub Actions, add `uses: ./.github/actions/setup-safe-chain` after Node.js and Bun setup, before installing dependencies. The [composite action](.github/actions/setup-safe-chain/action.yml) verifies the official installers and uses CI mode to put npm and Bun shims on `PATH`. Use plain `bun install --cwd <path> --frozen-lockfile --ignore-scripts` in subsequent steps, not the local launcher. When updating Safe Chain, update both installer hashes and the local binary pins together.
 
 Pin direct dependencies to exact stable versions; keep host peer ranges compatible. To add one, run `node pi/compat/safe-chain.mjs bun add --cwd pi/next-prompt --exact --ignore-scripts <package>@<version>` and commit the manifest and lockfile together. [Safe Chain](.aikido) and [Renovate](renovate.json) use a 12-hour minimum release age. Only the latest-Pi compatibility jobs resolve the newest eligible SDK and update lockfiles in their temporary checkouts.
 
