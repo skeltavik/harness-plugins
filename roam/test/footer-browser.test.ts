@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { BROWSER_SKIP, DESKTOP, openPage, owner } from "@earendil-works/pi-roam/v1/testing";
+import type { ModelId } from "@earendil-works/pi-roam/v1/providers";
+import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+  BROWSER_SKIP, callAnswer, DESKTOP, openPage, owner, testModelProvider, TEST_MODEL_PROVIDER,
+} from "@earendil-works/pi-roam/v1/testing";
 import { FooterOptions, PreviousDisplay } from "../nerd-footer/options.ts";
 import { catalog } from "./catalog.ts";
 
@@ -40,6 +45,116 @@ test("Nerd Footer keeps existing choices across its ID change", { skip: BROWSER_
     await browser.reload();
     await browser.wait(`${switches}.length === 8`);
     assert.deepEqual(await browser.evaluate(switches), [false, false, true, true, true, true, true, true]);
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await page.close(ctx);
+  }
+});
+
+test("Nerd Footer keeps its figures on the model's line and truncates a long picker", { skip: BROWSER_SKIP }, async testCase => {
+  const { repo } = await catalog(testCase);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, {
+      workspace: pi,
+      by: principal,
+      name: "OpenCode Go · DeepSeek V4.1 Flash 1214 · a deliberately long provider label that must give way before the figures wrap",
+      script: [
+        callAnswer("goal", { action: "start", objective: "test the entire application" }),
+        callAnswer("goal", { action: "complete" }),
+        "Verified.",
+      ],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi,
+      name: "Test",
+      by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: "faux-thinking" as ModelId, thinking: "max" }, location: null },
+    }, c), ctx);
+    await page.open(`/w/${pi}/${workspace}`);
+    const field = "[data-composer-field] [data-message][contenteditable=true]";
+    await browser.wait(`document.querySelector('${field}')`);
+    await browser.type(field, "Test the entire application as a goal.");
+    await browser.enter();
+    await browser.wait(`document.querySelector("[data-composer-footer] [data-goal-status]")`);
+    const layout = await browser.evaluate<{
+      pickerTop: number; detailsTop: number; detailsRight: number; footerRight: number;
+    }>(`(() => {
+      const footer = document.querySelector("[data-composer-footer]");
+      const pickers = footer.querySelector('[class*="_composer_footer_pickers"]');
+      const details = footer.querySelector('[class*="_composer_footer_details"]');
+      return {
+        pickerTop: pickers.getBoundingClientRect().top,
+        detailsTop: details.getBoundingClientRect().top,
+        detailsRight: details.getBoundingClientRect().right,
+        footerRight: footer.getBoundingClientRect().right,
+      };
+    })()`);
+    assert.ok(Math.abs(layout.detailsTop - layout.pickerTop) < 3, JSON.stringify(layout));
+    assert.ok(layout.detailsRight <= layout.footerRight + 1, JSON.stringify(layout));
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await page.close(ctx);
+  }
+});
+
+test("Nerd Footer widens the chatbox and status line when the footer needs room", { skip: BROWSER_SKIP }, async testCase => {
+  const { repo } = await catalog(testCase);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, {
+      workspace: pi,
+      by: principal,
+      name: "OpenCode Go · DeepSeek V4.1 Flash 1214 test label",
+      script: [
+        callAnswer("goal", { action: "start", objective: "test the entire application" }),
+        callAnswer("goal", { action: "complete" }),
+        "Verified.",
+      ],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi,
+      name: "Test",
+      by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: "faux-thinking" as ModelId, thinking: "max" }, location: null },
+    }, c), ctx);
+    await page.open(`/w/${pi}/${workspace}`);
+    const field = "[data-composer-field] [data-message][contenteditable=true]";
+    await browser.wait(`document.querySelector('${field}')`);
+    await browser.type(field, "Test the entire application as a goal.");
+    await browser.enter();
+    await browser.wait(`document.querySelector("[data-composer-footer] [data-goal-status]")`);
+    await browser.wait(`document.querySelector("[data-composer]").getBoundingClientRect().width > 850`);
+    const layout = await browser.evaluate<{
+      panelWidth: number; inputWidth: number; footerWidth: number;
+      providerScroll: number; providerClient: number; detailsRight: number; footerRight: number;
+    }>(`(() => {
+      const footer = document.querySelector("[data-composer-footer]");
+      const panel = footer.closest("[data-composer]");
+      const input = panel.querySelector("[data-composer-field]");
+      const provider = footer.querySelector('[class*="_model_picker_modelProvider"]');
+      const details = footer.querySelector('[class*="_composer_footer_details"]');
+      return {
+        panelWidth: panel.getBoundingClientRect().width,
+        inputWidth: input.getBoundingClientRect().width,
+        footerWidth: footer.getBoundingClientRect().width,
+        providerScroll: provider.scrollWidth,
+        providerClient: provider.clientWidth,
+        detailsRight: details.getBoundingClientRect().right,
+        footerRight: footer.getBoundingClientRect().right,
+      };
+    })()`);
+    assert.ok(layout.panelWidth > 850, JSON.stringify(layout));
+    assert.ok(layout.inputWidth > 800, JSON.stringify(layout));
+    assert.ok(layout.footerWidth > 840, JSON.stringify(layout));
+    assert.ok(layout.providerScroll <= layout.providerClient + 1, JSON.stringify(layout));
+    assert.ok(layout.detailsRight <= layout.footerRight + 1, JSON.stringify(layout));
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

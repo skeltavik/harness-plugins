@@ -169,6 +169,32 @@
   display: none;
 }
 
+/* Keep the footer on one line. The pickers give way before the goal or the
+   figures: Elanor's model trigger cuts its provider, then its name, short. */
+[data-composer-footer]:has(.pickers):has(.figures) {
+  flex-wrap: nowrap;
+}
+[data-composer-footer]:has(.pickers) > :has(> .pickers) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+[data-composer-footer] [data-goal-status],
+[data-composer-footer] > :has(> .figures) {
+  flex: none;
+}
+/* The footer measured that it needs more room: let the whole composer (input
+   and status line) follow it, centred in the conversation's available width. */
+@container (inline-size > 50rem) {
+  [data-composer]:has([data-composer-footer]):has([data-footer-wide]) {
+    align-self: center;
+    margin-inline: 0;
+    inline-size: var(--nerd-composer-width);
+    max-inline-size: calc(
+      100cqi - 2 * var(--semantic-dimension-space-padding-x-large)
+    );
+  }
+}
+
 /* Keep both native pickers in their original flex line. */
 .pickers {
   display: contents;
@@ -430,13 +456,6 @@
 @container (inline-size <= 33rem) {
   .branch {
     max-width: 9ch;
-  }
-  [data-composer-footer]:has(.figures:not([data-compact])) {
-    row-gap: 0;
-  }
-  [data-composer-footer] > :has(> .figures:not([data-compact])) {
-    flex-basis: 100%;
-    align-items: baseline;
   }
   .figures:not([data-compact]) .quota {
     gap: var(--semantic-dimension-space-control-gap-medium);

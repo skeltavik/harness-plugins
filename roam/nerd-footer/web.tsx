@@ -86,10 +86,85 @@ function useDisplay() {
   return { opts: opts && { ...defaults, ...opts }, write };
 }
 
+// A composer wider than Roam's fixed text column when the footer needs the room.
+// The host's composer is a size container, so CSS max-content cannot size it from
+// its children. Measure the footer's natural width here and let the panel follow
+// it up to the available conversation width; the footer still falls back to
+// Elanor's model-name ellipsis when even that is not enough.
+function useWideComposer(ref: React.RefObject<HTMLDivElement | null>, active: boolean) {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const anchor = ref.current;
+    if (!anchor) return;
+    const footer = anchor.closest<HTMLElement>("[data-composer-footer]");
+    const panel = footer?.closest<HTMLElement>("[data-composer]");
+    if (!footer || !panel) return;
+    const foot = footer;
+    const pane = panel;
+    const trigger = anchor;
+    let host: HTMLElement | null = null;
+    for (let node = pane.parentElement; node; node = node.parentElement) {
+      const type = getComputedStyle(node).containerType;
+      if (type === "inline-size" || type === "size") { host = node; break; }
+    }
+    const previousWidth = pane.style.getPropertyValue("--nerd-composer-width");
+    let queued = false;
+    let disposed = false;
+    function measure() {
+      if (disposed || !foot.isConnected) return;
+      trigger.removeAttribute("data-footer-wide");
+      pane.style.removeProperty("--nerd-composer-width");
+      const baseFooter = foot.getBoundingClientRect().width;
+      const basePanel = pane.getBoundingClientRect().width;
+      const style = foot.style.cssText;
+      foot.style.inlineSize = "max-content";
+      foot.style.maxInlineSize = "none";
+      foot.style.flex = "none";
+      foot.style.alignSelf = "flex-start";
+      const natural = foot.getBoundingClientRect().width;
+      foot.style.cssText = style;
+      if (!(natural > baseFooter + 0.5)) return;
+      const needed = Math.ceil(natural + Math.max(0, basePanel - baseFooter));
+      pane.style.setProperty("--nerd-composer-width", `${needed}px`);
+      trigger.setAttribute("data-footer-wide", "");
+    }
+    function schedule() {
+      if (queued || disposed) return;
+      queued = true;
+      queueMicrotask(() => { queued = false; measure(); });
+    }
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(foot);
+    if (host) observer.observe(host);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(foot, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "data-compact", "data-hide-goal", "data-pressure"],
+    });
+    window.addEventListener("resize", schedule);
+    void document.fonts?.ready.then(schedule);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      mutations.disconnect();
+      window.removeEventListener("resize", schedule);
+      trigger.removeAttribute("data-footer-wide");
+      if (previousWidth) pane.style.setProperty("--nerd-composer-width", previousWidth);
+      else pane.style.removeProperty("--nerd-composer-width");
+    };
+  }, [ref, active]);
+}
+
 function Footer(props: ComposerFooterViewProps) {
   const { BuiltIn, figures, pickers } = props;
   const me = useMe();
   const { opts } = useDisplay();
+  const pickersRef = useRef<HTMLDivElement>(null);
+  useWideComposer(pickersRef, opts !== undefined);
   if (!opts) return <BuiltIn {...props} />;
   const place = isValidElement<{ conversation?: ConversationKey }>(
     props.location,
@@ -125,6 +200,7 @@ function Footer(props: ComposerFooterViewProps) {
       {...props}
       pickers={
         <div
+          ref={pickersRef}
           className={css.pickers}
           data-hide-goal={!opts.goalStatus || undefined}
           data-compact={opts.compact || undefined}
