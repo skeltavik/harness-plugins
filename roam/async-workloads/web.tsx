@@ -8,6 +8,8 @@ import { Jobs, type JobView } from "./contract.ts";
 import { asyncWorkloads } from "./plugin.ts";
 import css from "./async-workloads.module.css";
 
+const RESULT_VISIBLE_MS = 10_000;
+
 const messages = asyncWorkloads.messages({
   en: {
     title: "Jobs", active: "Active jobs", close: "Collapse jobs", recent: "Recent jobs", output: "Output", back: "Back to jobs",
@@ -82,7 +84,21 @@ function Panel({ session }: { session: SessionId }) {
     const timer = window.setInterval(() => tick(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [ticking]);
-  if (!items.length) return null;
+  // Use the last finish time, not the mount time: reloading or opening the
+  // list must not restart the grace period. Keep the feed mounted for new jobs.
+  const finished = first ? undefined : recent[0]?.end;
+  const hideAt = finished === undefined ? 0 : finished + RESULT_VISIBLE_MS;
+  useEffect(() => {
+    if (!hideAt) return;
+    const remaining = Math.min(RESULT_VISIBLE_MS, hideAt - Date.now());
+    if (remaining <= 0) {
+      tick(Date.now());
+      return;
+    }
+    const timer = window.setTimeout(() => tick(hideAt), remaining);
+    return () => window.clearTimeout(timer);
+  }, [hideAt]);
+  if (!items.length || (!first && !expanded && now >= hideAt)) return null;
   const canRead = !!held?.can.send;
   const summary = first ?? recent[0]!;
   const title = first ? `${t("active")} (${active.length})` : `${t("recent")} (${recent.length})`;

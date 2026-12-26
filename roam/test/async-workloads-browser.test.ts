@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { catalog } from "./catalog.ts";
 
-test("Jobs shows a compact timer, selected output and recent results across reloads", { skip: BROWSER_SKIP }, async t => {
+test("Jobs hides after 10 seconds and restores recent output with the next job", { skip: BROWSER_SKIP }, async t => {
   const { repo } = await catalog(t);
   const folder = await realpath(await mkdtemp(join(tmpdir(), "async-browser-")));
   t.after(() => rm(folder, { recursive: true, force: true }));
@@ -95,6 +95,7 @@ test("Jobs shows a compact timer, selected output and recent results across relo
     await browser.click(toggle);
     await browser.wait(`${node}?.querySelector('pre')?.textContent.includes('Initial line')`);
     assert.equal(await browser.evaluate(`${node}.querySelector('[aria-label="Refresh output"]').disabled`), false);
+    const released = Date.now();
     await writeFile(join(folder, "release"), "");
     await browser.wait(`${node}?.querySelector('pre')?.textContent.includes('Final <b>text</b>')`);
     assert.equal(await browser.evaluate(`${node}.querySelector('pre b')`), null);
@@ -103,6 +104,10 @@ test("Jobs shows a compact timer, selected output and recent results across relo
     assert.equal(await browser.evaluate(`${node}.querySelector('[data-job-id]')`), null);
     assert.match(await browser.evaluate<string>(`${node}.innerText`), /Recent jobs/);
     assert.equal(await browser.evaluate(visible), true, "Todos and Recent jobs share the same columns");
+    await browser.wait(`!${node}`);
+    assert.ok(Date.now() - released >= 9900, "The final status should stay visible for ten seconds");
+    // The hidden panel still follows the session. A new job brings back the
+    // previous result without requiring a page reload or another agent call.
     await browser.type(field, "Start a second job.");
     await browser.click("[data-composer-send]");
     await browser.wait(`${node}?.querySelector('[data-status=failed]')?.innerText.includes('Second job')`);
