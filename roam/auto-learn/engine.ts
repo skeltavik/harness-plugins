@@ -130,13 +130,15 @@ export function duplicate(left: string, right: string): boolean {
   return kind === "duplicate" || (kind === "unrelated" && relation(left.toLowerCase(), right.toLowerCase()) === "duplicate");
 }
 
+export const nextNoteId = (revision: number) => `m${revision + 1}`;
+
 function draft(s: Snapshot, raw: string | undefined, source: Memory["source"], now: number, old?: Memory): Snapshot | null {
   if (!old && s.nodes.length >= MAX_NODES) return null;
   if (typeof raw !== "string" || raw.length > MAX_TEXT || unsafe(raw)) return null;
   const text = raw.trim().replace(/\s+/gu, " ");
   if (text === old?.text || marker.test(text) || /[?？]/u.test(text) || !terms(text).size) return null;
   if (s.nodes.some(n => n.id !== old?.id && duplicate(n.text, text))) return null;
-  const id = old?.id ?? `m${s.revision + 1}`;
+  const id = old?.id ?? nextNoteId(s.revision);
   const node: Memory = { id, text, source, status: "pending", created: now, updated: now, hits: 0, lastHit: 0 };
   if (old) return record(scrub(s, id), now, "edited", [id], s.nodes.map(n => n.id === id ? node : n));
   return record(s, now, "proposed", [id], [...s.nodes, node]);

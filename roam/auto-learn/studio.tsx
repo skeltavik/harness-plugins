@@ -1,17 +1,18 @@
 import {
-  Button, Card, Chip, Dropdown, EmptyState, Field, Heading, IconButton, KeyValue, Notice,
+  Button, Card, Chip, Dropdown, Field, Heading, IconButton, KeyValue, Notice,
   Search, SegmentedControl, Stack, Text, TextArea,
 } from "@earendil-works/elanor-react";
 import {
-  AddIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, ErrorLine, type Held, useAction, useMessages, usePopup,
+  AddIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, ErrorLine, NeurologyIcon, SettingsIcon, type Held, useAction, useMessages, usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMemo, useState } from "react";
 import css from "./brain.module.css";
 import type { Activity, Brain, Change, DreamAction, DreamStatus, Memory, Snapshot } from "./contract.ts";
-import { MAX_NODES, MAX_TEXT, sharedTerms, snapshotAt } from "./engine.ts";
+import { MAX_NODES, MAX_TEXT, nextNoteId, sharedTerms, snapshotAt } from "./engine.ts";
 import { messages } from "./messages.ts";
 import { DefensePanel } from "./defense-panel.tsx";
-import { AtlasPanel, Navigation, type Tab } from "./atlas-panel.tsx";
+import { About, Navigation, Recent, type Section } from "./overview.tsx";
+import { AtlasPanel, Tools, type Tab } from "./atlas-panel.tsx";
 import { Scene } from "./scene.tsx";
 
 type Filter = "all" | Memory["status"];
@@ -20,7 +21,9 @@ const filters = ["all", "pending", "approved"] as const;
 
 export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]> }) {
   const { t, locale } = useMessages(messages);
-  const [tab, pickTab] = useState<Tab>("brain");
+  const [section, setSection] = useState<Section>("myBrain");
+  const [tab, pickTab] = useState<Tab>();
+  const [advanced, expand] = useState(false);
   const [offset, page] = useState(0);
   const live = held.data.snapshot;
   const dream = held.data.dreaming;
@@ -65,10 +68,10 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
     return { visible, size: matches.length, start, edges: data.edges.filter(e => ids.has(e.a) && ids.has(e.b)) };
   }, [data, query, filter, offset, selected]);
   const note = visible.find(n => n.id === selected);
-  const pending = visible.filter(n => n.status === "pending").length;
   const active = data.events.at(-1)?.ids ?? [];
   const reset = () => { setFilter("all"); search(""); page(0); };
   const go = (next: number) => {
+    setSection("myBrain");
     reset();
     jump({ revision: live.revision, index: next });
     select(live.events[next]?.ids[0] ?? null);
@@ -81,141 +84,194 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
     const result = await action.run(ctx => review.change({ ...change, revision: live.revision }, ctx));
     if (result.kind !== "done") return false;
     setRefused(!result.value);
-    if (result.value && (change.action === "add" || change.action === "edit")) reset();
+    if (result.value && (change.action === "add" || change.action === "edit")) {
+      reset();
+      // A checked add creates exactly one note; open that draft for review, even on a later page.
+      if (change.action === "add") select(nextNoteId(live.revision));
+    }
     return result.value;
   };
   const error = refused ? t("refused") : action.error;
   const locked = adding || action.pending;
   const firstVisit = !enabled && data.events.length === 0;
   const pick = (id: string) => { select(id === note?.id ? null : id); setRefused(false); };
+  const navigate = (next: Section) => {
+    reset();
+    setSection(next);
+    pickTab(undefined);
+    expand(false);
+    select(null);
+    setRefused(false);
+    confirm(false);
+    showThoughts(false);
+  };
+  const open = (id: string) => { navigate("myBrain"); select(id); };
+  const enable = <Stack align="stretch" gap="small">
+    {!firstVisit && <Text>{t("pausedHelp")}</Text>}
+    <Text className={css.meta}>{t("consent")}</Text>
+    <Stack direction="row">
+      <Button disabled={locked} data-learn="enable" onClick={() => write({ action: "enable" })}>{t("enable")}</Button>
+    </Stack>
+  </Stack>;
+  const addButton = <Button hierarchy="secondary" disabled={locked || nodes.length >= MAX_NODES}
+    data-learn="add" iconStart={<AddIcon />} onClick={() => { select(null); add(true); setRefused(false); }}>{t("manualAdd")}</Button>;
   return (
     <Stack align="stretch" gap="medium" className={css.studio}>
       <Stack direction="row" gap="auto" align="center" wrap="wrap">
-        <Stack align="stretch" gap="xxSmall">
-          <Stack direction="row" gap="small" align="center" wrap="wrap">
-            <Heading level={1} size={3}>{t("title")}</Heading>
-            <Chip.Root variant="soft" semantic={enabled ? "positive" : "neutral"}>
-              <Chip.Label>{t(enabled ? "enabled" : firstVisit ? "off" : "paused")}</Chip.Label>
-            </Chip.Root>
-          </Stack>
-          <Text className={css.meta}>{t("personal")}</Text>
+        <Stack direction="row" gap="small" align="center" wrap="wrap">
+          <Heading level={1} size={3}>{t("title")}</Heading>
+          <Chip.Root variant="soft" semantic={live.enabled ? "positive" : "neutral"}>
+            <Chip.Label>{t(live.enabled ? "enabled" : firstVisit ? "off" : "paused")}</Chip.Label>
+          </Chip.Root>
         </Stack>
-        {history ? <Button data-learn="live" onClick={() => go(live.events.length)}>{t("backLive")}</Button> : (
-          <Stack direction="row" align="center" gap="small" wrap="wrap">
-            <Button hierarchy={enabled ? "secondary" : "primary"} disabled={locked} data-learn={enabled ? "pause" : "enable"}
-              onClick={() => write({ action: enabled ? "pause" : "enable" })}>{t(enabled ? "pause" : "enable")}</Button>
-            <Button hierarchy={enabled ? "primary" : "secondary"} disabled={locked || nodes.length >= MAX_NODES}
-              data-learn="add" iconStart={<AddIcon />} onClick={() => { pickTab("brain"); select(null); add(true); setRefused(false); }}>{t("add")}</Button>
-          </Stack>
-        )}
+        {history ? <Button data-learn="live" onClick={() => go(live.events.length)}>{t("backLive")}</Button> :
+          <Button data-view="settings" hierarchy={section === "settings" ? "secondary" : "tertiary"}
+            aria-pressed={section === "settings"} aria-label={t("settings")} disabled={locked}
+            onClick={() => navigate(section === "settings" ? "myBrain" : "settings")}>
+            <SettingsIcon /><span className={css.wide}>{t("settings")}</span>
+          </Button>}
       </Stack>
-      {!history && <Navigation tab={tab} pick={key => { pickTab(key); setRefused(false); }} disabled={locked} />}
-      {tab !== "brain" && !history ?
-        <AtlasPanel key={tab} tab={tab} held={held} open={id => { reset(); select(id); pickTab("brain"); }} /> : <>
-      {history ? <Text className={css.meta}>{t("replay")}</Text> : enabled ? (
-        <Notice.Root live={false}>
-          <Notice.Icon /><Notice.Trigger>{t("how")}</Notice.Trigger>
-          <Notice.Detail>{t("consent")}</Notice.Detail>
-        </Notice.Root>
-      ) : (
-        <Stack align="stretch" gap="xSmall">
-          <Text>{t("consent")}</Text>
-          {!firstVisit && <Text className={css.meta}>{t("pausedHelp")}</Text>}
+      {!history && <Navigation section={section} pick={navigate} disabled={locked} />}
+      {section === "settings" ? tab ? <>
+        <Stack direction="row">
+          <Button hierarchy="tertiary" iconStart={<ChevronLeftIcon />} data-learn="back-settings"
+            onClick={() => pickTab(undefined)}>{t("backSettings")}</Button>
         </Stack>
-      )}
-      {!history && enabled && (
-        <Stack align="stretch" gap="xSmall">
-          <Stack direction="row" gap="auto" align="center" wrap="wrap">
-            <Stack direction="row" gap="small" align="center" wrap="wrap">
-              <Text>{t("dream")}</Text>
-              <Chip.Root variant="soft" semantic={dream.on ? "positive" : "neutral"}>
-                <Chip.Label>{dream.on ? dream.running ? t("dreamBusy") : t("dreamQueue") + ": " + dream.queued : t("dreamDisabled")}</Chip.Label>
-              </Chip.Root>
-              {dream.on && !!dream.next && <Text className={css.meta}>{t("dreamTime")} · {new Date(dream.next).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}</Text>}
-            </Stack>
-            <Stack direction="row" gap="small" wrap="wrap">
-              {dream.on && <Button data-learn="dream-now" hierarchy="secondary" disabled={locked || dream.running || !dream.queued}
-                onClick={() => schedule("dream_now")}>{t("dreamNow")}</Button>}
-              {(dream.on || !confirmDream) && <Button hierarchy="tertiary" data-learn="dream-switch" disabled={locked}
-                onClick={() => dream.on ? schedule("dream_off") : confirm(true)}>{t(dream.on ? "dreamOff" : "dreamOn")}</Button>}
-            </Stack>
+        <AtlasPanel key={tab} tab={tab} held={held} open={open} />
+      </> : <Stack align="stretch" gap="large" data-learn="settings">
+        <Heading level={2} size={4}>{t("settings")}</Heading>
+        <ErrorLine text={error} />
+        {enabled ? <Stack align="stretch" gap="small">
+          <Stack direction="row" gap="auto" wrap="wrap" align="center">
+            <Heading level={3} size={5}>{t("personal")}</Heading>
+            <Button hierarchy="secondary" disabled={locked} data-learn="pause"
+              onClick={() => write({ action: "pause" })}>{t("pause")}</Button>
           </Stack>
-          {!dream.on && confirmDream && <Card>
-            <Stack align="stretch" gap="small">
-              <Text>{t("dreamScope")}</Text>
+          <Text className={css.meta}>{t("pauseHint")}</Text>
+          <Notice.Root live={false}>
+            <Notice.Icon /><Notice.Trigger>{t("how")}</Notice.Trigger>
+            <Notice.Detail>{t("consent")}</Notice.Detail>
+          </Notice.Root>
+        </Stack> : enable}
+        {enabled && (
+          <Stack align="stretch" gap="xSmall">
+            <Stack direction="row" gap="auto" align="center" wrap="wrap">
+              <Stack direction="row" gap="small" align="center" wrap="wrap">
+                <Heading level={3} size={5}>{t("dream")}</Heading>
+                <Chip.Root variant="soft" semantic={dream.on ? "positive" : "neutral"}>
+                  <Chip.Label>{dream.on ? dream.running ? t("dreamBusy") : t("dreamQueue") + ": " + dream.queued : t("dreamDisabled")}</Chip.Label>
+                </Chip.Root>
+                {dream.on && !!dream.next && <Text className={css.meta}>{t("dreamTime")} · {new Date(dream.next).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}</Text>}
+              </Stack>
               <Stack direction="row" gap="small" wrap="wrap">
-                <Button data-learn="dream-confirm" disabled={locked} onClick={() => schedule("dream_on")}>{t("dreamOn")}</Button>
-                <Button hierarchy="tertiary" onClick={() => confirm(false)}>{t("cancel")}</Button>
+                {dream.on && <Button data-learn="dream-now" hierarchy="secondary" disabled={locked || dream.running || !dream.queued}
+                  onClick={() => schedule("dream_now")}>{t("dreamNow")}</Button>}
+                {(dream.on || !confirmDream) && <Button hierarchy="tertiary" data-learn="dream-switch" disabled={locked}
+                  onClick={() => dream.on ? schedule("dream_off") : confirm(true)}>{t(dream.on ? "dreamOff" : "dreamOn")}</Button>}
               </Stack>
             </Stack>
-          </Card>}
-          {dream.on && <Notice.Root live={false}>
-            <Notice.Icon /><Notice.Trigger>{t("dreamMore")}</Notice.Trigger>
-            <Notice.Detail>{t("dreamScope")}</Notice.Detail>
-          </Notice.Root>}
-          {!!dream.last && <Text className={css.meta} data-learn="dream-result">
-            {t("dreamLast")} · {new Date(dream.last).toLocaleString(locale)} · {t(dream.outcome === "model" ? "dreamModel" : dream.outcome === "local" ? "dreamLocal" : "dreamSkip")}
-            {" · "}{t("dreamAdded")}: {dream.added} · {t("dreamMerged")}: {dream.merged} · {t("approved")}: {dream.approved}
-            {!!dream.conflicts && " · " + t("dreamConflict") + ": " + dream.conflicts}
-          </Text>}
-        </Stack>
-      )}
-      {!history && enabled && <Stack align="stretch" gap="small">
-        <Stack direction="row" gap="auto" align="center" wrap="wrap">
-          <Stack direction="row" gap="small" align="center">
-            <Text>{t("thoughtTitle")}</Text>
-            <Chip.Root variant="soft" semantic={thoughts.on ? "positive" : "neutral"}>
-              <Chip.Label>{thoughts.on ? thoughts.items.length : t("dreamDisabled")}</Chip.Label>
-            </Chip.Root>
+            <Text className={css.meta}>{t("dreamHint")}</Text>
+            {!dream.on && confirmDream && <Card>
+              <Stack align="stretch" gap="small">
+                <Text>{t("dreamScope")}</Text>
+                <Stack direction="row" gap="small" wrap="wrap">
+                  <Button data-learn="dream-confirm" disabled={locked} onClick={() => schedule("dream_on")}>{t("dreamOn")}</Button>
+                  <Button hierarchy="tertiary" onClick={() => confirm(false)}>{t("cancel")}</Button>
+                </Stack>
+              </Stack>
+            </Card>}
+            {dream.on && <Notice.Root live={false}>
+              <Notice.Icon /><Notice.Trigger>{t("dreamMore")}</Notice.Trigger>
+              <Notice.Detail>{t("dreamScope")}</Notice.Detail>
+            </Notice.Root>}
+            {!!dream.last && <Text className={css.meta} data-learn="dream-result">
+              {t("dreamLast")} · {new Date(dream.last).toLocaleString(locale)} · {t(dream.outcome === "model" ? "dreamModel" : dream.outcome === "local" ? "dreamLocal" : "dreamSkip")}
+              {" · "}{t("dreamAdded")}: {dream.added} · {t("dreamMerged")}: {dream.merged} · {t("approved")}: {dream.approved}
+              {!!dream.conflicts && " · " + t("dreamConflict") + ": " + dream.conflicts}
+            </Text>}
           </Stack>
-          {(thoughts.on || !confirmThoughts) && <Button hierarchy="tertiary" data-learn="thought-switch" disabled={locked}
-            onClick={() => thoughts.on ? think(false) : showThoughts(true)}>{t(thoughts.on ? "thoughtOff" : "thoughtOn")}</Button>}
-        </Stack>
-        {!thoughts.on && confirmThoughts && <Card><Stack align="stretch" gap="small">
-          <Text>{t("thoughtScope")}</Text>
-          <Stack direction="row" wrap="wrap" gap="small">
-            <Button data-learn="thought-confirm" disabled={locked} onClick={() => think(true)}>{t("thoughtOn")}</Button>
-            <Button hierarchy="tertiary" onClick={() => showThoughts(false)}>{t("cancel")}</Button>
+        )}
+        {enabled && <Stack align="stretch" gap="small">
+          <Stack direction="row" gap="auto" align="center" wrap="wrap">
+            <Stack direction="row" gap="small" align="center">
+              <Heading level={3} size={5}>{t("thoughtTitle")}</Heading>
+              <Chip.Root variant="soft" semantic={thoughts.on ? "positive" : "neutral"}>
+                <Chip.Label>{t(thoughts.on ? "onState" : "dreamDisabled")}</Chip.Label>
+              </Chip.Root>
+            </Stack>
+            {(thoughts.on || !confirmThoughts) && <Button hierarchy="tertiary" data-learn="thought-switch" disabled={locked}
+              onClick={() => thoughts.on ? think(false) : showThoughts(true)}>{t(thoughts.on ? "thoughtOff" : "thoughtOn")}</Button>}
           </Stack>
-        </Stack></Card>}
-        {thoughts.on && <Notice.Root live={false}>
-          <Notice.Icon /><Notice.Trigger>{t("thoughtTitle")} · {t("auditTitle")}</Notice.Trigger>
-          <Notice.Detail><Stack gap="small" align="stretch">
+          <Text className={css.meta}>{t("thoughtHint")}</Text>
+          {!thoughts.on && confirmThoughts && <Card><Stack align="stretch" gap="small">
             <Text>{t("thoughtScope")}</Text>
-            {thoughts.items.slice(-8).reverse().map(({ id, at, verdict }, i) => <Button key={i} hierarchy="tertiary"
-              disabled={locked} onClick={() => { reset(); select(id); }}>{id} · {new Date(at).toLocaleDateString(locale)} · {
-                t(verdict === "used" ? "usedNote" : verdict ?? "unanswered")}</Button>)}
-          </Stack></Notice.Detail>
-        </Notice.Root>}
+            <Stack direction="row" wrap="wrap" gap="small">
+              <Button data-learn="thought-confirm" disabled={locked} onClick={() => think(true)}>{t("thoughtOn")}</Button>
+              <Button hierarchy="tertiary" onClick={() => showThoughts(false)}>{t("cancel")}</Button>
+            </Stack>
+          </Stack></Card>}
+          {thoughts.on && <Notice.Root live={false}>
+            <Notice.Icon /><Notice.Trigger>{t("thoughtTitle")} · {t("auditTitle")}</Notice.Trigger>
+            <Notice.Detail><Stack gap="small" align="stretch">
+              <Text>{t("thoughtScope")}</Text>
+              {thoughts.items.slice(-8).reverse().map(({ id, at, verdict }, i) => <Button key={i} className={css.row} hierarchy="tertiary"
+                disabled={locked} onClick={() => open(id)}>{nodes.find(n => n.id === id)?.text} · {new Date(at).toLocaleDateString(locale)} · {
+                  t(verdict === "used" ? "usedNote" : verdict ?? "unanswered")}</Button>)}
+            </Stack></Notice.Detail>
+          </Notice.Root>}
+        </Stack>}
+        {enabled && <DefensePanel value={held.data.protection} busy={locked} save={async policy => {
+          const review = held.can.review;
+          if (!review) return false;
+          const result = await action.run(ctx => review.configure({ policy, revision: live.revision }, ctx));
+          if (result.kind !== "done") return false;
+          setRefused(!result.value);
+          return result.value;
+        }} />}
+        <Button data-learn="advanced" hierarchy="secondary" aria-expanded={advanced}
+          onClick={() => expand(!advanced)}>{t("advanced")}</Button>
+        {advanced && <Stack align="stretch" gap="medium">
+          <Text className={css.meta}>{t("moreHelp")}</Text>
+          <Tools pick={pickTab} />
+          {!!live.events.length && <Timeline key={live.revision} events={live.events} index={index} go={go} disabled={locked} />}
+        </Stack>}
+      </Stack> : section === "aboutMe" ? <About held={held} open={open} /> :
+        section === "learned" ? <Recent data={live} open={open} /> : <>
+      {history ? <>
+        <Text className={css.meta}>{t("replay")}</Text>
+        <Timeline events={live.events} index={index} go={go} disabled={locked} />
+      </> : !enabled ? enable : null}
+      {!history && !!nodes.length && !adding && !note && <Stack direction="row" gap="auto" align="center" wrap="wrap">
+        <Text className={css.meta}>{t(enabled ? "learnHint" : "emptyMap")}</Text>
+        {addButton}
       </Stack>}
-      {!history && enabled && <DefensePanel value={held.data.protection} busy={locked} save={async policy => {
-        const review = held.can.review;
-        if (!review) return false;
-        const result = await action.run(ctx => review.configure({ policy, revision: live.revision }, ctx));
-        if (result.kind !== "done") return false;
-        setRefused(!result.value);
-        return result.value;
-      }} />}
       {adding && <Card><Editor write={write} busy={action.pending} close={() => { add(false); setRefused(false); }} /></Card>}
       {(!note || adding) && <ErrorLine text={error} />}
-      {live.events.length > 0 && <Timeline key={live.revision} events={live.events} index={index} go={go} disabled={locked} />}
       {nodes.length === 0 ? (
-        <EmptyState.Root>
-          <EmptyState.Body><EmptyState.Copy>
-            <EmptyState.Title level={2}>{t(history ? "noHistory" : "empty")}</EmptyState.Title>
-            {!history && <EmptyState.Description>{t(enabled ? "firstOn" : "first")}</EmptyState.Description>}
-          </EmptyState.Copy></EmptyState.Body>
-        </EmptyState.Root>
+        !adding && <Card className={css.start} data-learn="start">
+          <Stack align="center" gap="medium">
+            <span className={css.emblem} aria-hidden="true"><NeurologyIcon /></span>
+            <Heading level={2} size={4}>{t(history ? "noHistory" : enabled ? "emptyTitle" : "empty")}</Heading>
+            {!history && <>
+              {enabled && <>
+                <Text>{t("emptyGuide")}</Text>
+                <Text className={css.example}>{t("exampleChat")}</Text>
+              </>}
+              <Text className={css.meta}>{t("emptyMap")}</Text>
+              {addButton}
+            </>}
+          </Stack>
+        </Card>
       ) : (
         <>
-          <Stack direction="row" align="center" gap="small" wrap="wrap">
+          {(nodes.length > 6 || query || filter !== "all") && <Stack direction="row" align="center" gap="small" wrap="wrap">
             <Search aria-label={t("search")} placeholder={t("search")} data-learn="search" value={query} rootClassName={css.search}
               onValueChange={value => { page(0); search(value); select(null); }} />
             <SegmentedControl.Root<Filter> density="compact" aria-label={t("filter")} value={[filter]}
               onValueChange={([next]) => { if (next) { page(0); setFilter(next); select(null); } }}>
               {filters.map(value => <SegmentedControl.Item value={value} key={value}>{t(value)}</SegmentedControl.Item>)}
             </SegmentedControl.Root>
-          </Stack>
+          </Stack>}
           {size > 120 && <Stack direction="row" gap="small" align="center" wrap="wrap">
             <Button hierarchy="secondary" disabled={!start} onClick={() => { select(null); page(start - 120); }}>{t("previous")}</Button>
             <Text className={css.meta}>{start + 1}–{start + visible.length} / {size}</Text>
@@ -226,24 +282,18 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
               <Text>{t("noResults")}</Text><Button hierarchy="secondary" onClick={reset}>{t("clear")}</Button>
             </Stack>
           ) : (
-            <div className={css.grid}>
+            <div className={note ? css.grid : css.solo}>
               <Stack align="stretch" gap="small">
                 <Card className={css.scene} padded={false}>
                   <Scene nodes={visible} edges={edges} active={active} selected={note?.id ?? null} onSelect={pick} locale={locale ?? "en"} />
                 </Card>
-                <Stack direction="row" align="center" gap="medium" wrap="wrap" className={css.legend}>
-                  <Text className={css.approved}>{visible.length - pending} · {t("approved")}</Text>
-                  <Text className={css.pending}>{pending} · {t("pending")}</Text>
-                  <Text>{edges.length} · {t("connections")}</Text>
-                </Stack>
-                <Text className={css.meta}>{t("linksHelp")}</Text>
               </Stack>
               {note ? (
                 <Inspector key={`${note.id}:${history}`} note={note} data={data} evidence={history ? undefined : dream.notes.find(n => n.id === note.id)} busy={locked} write={history ? undefined : write}
                   error={adding ? undefined : error} pick={id => { if (id !== note.id) reset(); pick(id); }} />
               ) : (
-                <Stack align="stretch" gap="small" className={css.side}>
-                  <Heading level={2} size={5}>{t("notes")} · {size} / {MAX_NODES}</Heading>
+                <details className={css.disclosure}>
+                  <summary data-learn="list">{t("everything")} · {size}</summary>
                   <Stack align="stretch" className={css.list} gap="xxSmall">
                     {visible.toSorted((a, b) => b.updated - a.updated).map(n => (
                       <Button key={n.id} data-memory={n.id} hierarchy="tertiary" className={css.row}
@@ -253,7 +303,7 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
                       </Button>
                     ))}
                   </Stack>
-                </Stack>
+                </details>
               )}
             </div>
           )}
@@ -299,7 +349,7 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
   return (
     <Stack align="stretch" gap="medium" className={css.side} data-learn="inspector">
       <Stack direction="row" gap="auto" align="center">
-        <Heading level={2} size={5}>{t("detail")} · {note.id}</Heading>
+        <Heading level={2} size={5}>{t("detail")}</Heading>
         <IconButton aria-label={t("notes")} onClick={() => pick(id)}><CloseIcon /></IconButton>
       </Stack>
       <Chip.Root variant="soft" semantic={note.status === "pending" ? "warning" : "positive"} className={css.badge}>
@@ -326,28 +376,32 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
         </>
       )}
       <ErrorLine text={error} />
-      <KeyValue.Grid>
+      {note.status === "pending" && <Text className={css.meta}>{t("reviewPending")}</Text>}
+      <details className={css.disclosure}>
+        <summary>{t("extraInfo")}</summary>
+        <KeyValue.Grid>
+          <KeyValue.Key>ID</KeyValue.Key><KeyValue.Value>{id}</KeyValue.Value>
         <KeyValue.Key>{t("source")}</KeyValue.Key><KeyValue.Value>{evidence ? t("dream") + " · " + t(evidence.origin === "model" ? "dreamModel" : "dreamLocal") : t(note.source)}</KeyValue.Value>
         {evidence && <><KeyValue.Key>{t("dreamSupport")}</KeyValue.Key><KeyValue.Value>{evidence.support}{evidence.conflict && " · " + t("dreamConflict")}</KeyValue.Value></>}
         <KeyValue.Key>{t("created")}</KeyValue.Key><KeyValue.Value>{date.format(note.created)}</KeyValue.Value>
         <KeyValue.Key>{t("hits")}</KeyValue.Key><KeyValue.Value>{note.hits}</KeyValue.Value>
         <KeyValue.Key>{t("lastHit")}</KeyValue.Key><KeyValue.Value>{note.lastHit ? date.format(note.lastHit) : t("never")}</KeyValue.Value>
-      </KeyValue.Grid>
+        </KeyValue.Grid>
+      </details>
       {links.length > 0 && (
         <Stack align="stretch" gap="small">
           <Heading level={3} size={6}>{t("connections")} · {links.length}</Heading>
-          {links.map(({ a, b, weight }) => {
+          {links.map(({ a, b }) => {
             const other = data.nodes.find(n => n.id === (a === id ? b : a))!;
             return (
               <Stack align="stretch" gap="xxSmall" key={other.id}>
                 <Button data-neighbor={other.id} hierarchy="secondary" className={css.row} onClick={() => pick(other.id)}>
                   <span className={css.excerpt}>{other.text}</span>
                 </Button>
-                <Text className={css.meta}>{sharedTerms(note.text, other.text).join(", ")} · {t("strength")} {weight}/10</Text>
+                <Text className={css.meta}>{sharedTerms(note.text, other.text).join(", ")}</Text>
               </Stack>
             );
           })}
-          <Text className={css.meta}>{t("weightHelp")}</Text>
         </Stack>
       )}
     </Stack>
@@ -364,7 +418,7 @@ function Timeline({ events, index, go, disabled }: { events: Activity[]; index: 
   }, [events, locale, t]);
   return (
     <Stack direction="row" align="center" gap="xSmall" wrap="wrap">
-      <Heading level={2} size={6}>{t("timeline")}</Heading>
+      <Heading level={2} size={6}>{t("reviewActivity")}</Heading>
       <Stack direction="row" align="center" gap="xSmall" className={css.timeline}>
         <IconButton disabled={disabled || index === 0} aria-label={t("earlier")} onClick={() => go(index - 1)}><ChevronLeftIcon /></IconButton>
         <Dropdown.Root<number> value={index} items={items} open={popup.open} onOpenChange={popup.onOpenChange}

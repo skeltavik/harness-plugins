@@ -13,11 +13,18 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
   const { server, as: principal, browser } = page;
   const click = (id: string) => browser.click(`[data-learn="${id}"]`);
   const count = (selector: string, n: number) => browser.wait(`document.querySelectorAll('${selector}').length === ${n}`);
+  const view = (name: string) => browser.click(`[data-view="${name}"]`);
   const nodes = "svg[role=listbox] g[role=option]";
   const links = "svg[role=listbox] line";
   try {
     await page.open("/?app=skeltavik.auto-learn.app");
     await click("enable");
+    await browser.wait('document.body.innerText.includes("Your first memory starts in chat")');
+    await count("[data-view]", 4);
+    await count("[data-atlas]", 0);
+    await count("[data-learn=defense]", 0);
+    await count("[data-learn=dream-switch]", 0);
+    await view("settings");
     await count("[data-learn=pause]", 1);
     await count(nodes, 0);
     await click("thought-switch");
@@ -40,11 +47,18 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await count('[data-learn="dream-now"]', 1);
     await click("dream-switch");
     await count('[data-learn="dream-now"]', 0);
+    await view("myBrain");
     await click("add");
     await browser.type("[data-learn=text]", "Orion uses JuniperFmt.");
     await click("save");
     await count(nodes, 1);
-    await browser.click("[data-memory]");
+    await count("[data-learn=approve]", 1);
+    await view("aboutMe");
+    await browser.wait('document.querySelector("[data-learn=about]")?.innerText.includes("No approved memories")');
+    await count("[data-known]", 0);
+    await view("learned");
+    await browser.click("[data-recent]");
+    await browser.wait('document.querySelector("[data-learn=inspector]")?.innerText.includes("draft")');
     await click("approve");
     await count("[data-learn=approve]", 0);
 
@@ -63,25 +77,68 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await browser.click('[aria-label="Rotate in 3D"]');
     await browser.click('[aria-label="Zoom in"]');
     await browser.click('[aria-label="Reset view"]');
+    await view("aboutMe");
+    await browser.wait('document.querySelector("[data-learn=about]")?.innerText.includes("JuniperFmt")');
+    await count("[data-known]", 2);
+    await browser.click("[data-known]");
+    await count("[data-learn=inspector]", 1);
+    await view("learned");
+    await count("[data-related]", 2);
+    await view("settings");
+    await click("advanced");
     await click("timeline");
     await browser.click('[data-event="0"]');
     await count(nodes, 0);
     await click("live");
     await count(nodes, 2);
     await browser.size(PHONE);
+    await view("settings");
     await click("defense");
     await count("[data-learn=defense-save]", 1);
     await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
     await click("defense");
     await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    await view("myBrain");
+    await click("list");
     await browser.click('[data-memory]');
     await click("forget");
     await click("confirm-forget");
     await count(nodes, 1);
     await count(links, 0);
+    await view("aboutMe");
+    await count("[data-known]", 1);
+    await view("learned");
+    await count("[data-recent]", 1);
+    await count("[data-related]", 0);
+    await view("settings");
     await click("pause");
     await count("[data-learn=enable]", 1);
     assert.deepEqual(browser.errors, []);
+    // The host chrome doesn't translate all keys into Dutch. Capture the structured
+    // reports as well as the browser's opaque console strings; no plugin fallbacks allowed.
+    await browser.evaluate(`(() => {
+      const original = console.error;
+      window.chromeFallbacks = 0;
+      console.error = (...args) => {
+        const report = args[1]?.report;
+        if (args[0] === "chord page:" && args[1]?.kind === "messages" && report?.kind === "fallback"
+          && report.namespace === "pi.chrome" && report.locale === "nl"
+          && ["details", "stopped", "home", "more", "account"].includes(report.key)) window.chromeFallbacks++;
+        original(...args);
+      };
+      Object.defineProperty(navigator, "languages", { value: ["nl-NL", "nl"] });
+      window.dispatchEvent(new Event("languagechange"));
+    })()`);
+    await browser.wait('document.body.innerText.includes("Instellingen")');
+    await view("myBrain");
+    await browser.wait('document.body.innerText.includes("Mijn brein") && document.body.innerText.includes("Over mij")');
+    await view("aboutMe");
+    await browser.wait('document.body.innerText.includes("Wat Pi over mij weet")');
+    await view("learned");
+    await browser.wait('document.body.innerText.includes("Wat Pi geleerd heeft")');
+    await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    const fallbackCount = await browser.evaluate<number>("window.chromeFallbacks");
+    assert.deepEqual(browser.errors, Array(fallbackCount).fill("chord page: Object { kind: messages, report: Object }"));
     assert.deepEqual(server.errors, []);
   } finally {
     await page.close(ctx);
@@ -170,6 +227,10 @@ test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, 
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);
   const { server, as: principal, browser } = page;
   const click = (id: string) => browser.click('[data-atlas="' + id + '"]');
+  const tool = async (id: string) => {
+    await browser.click("[data-learn=back-settings]");
+    await click(id);
+  };
   const field = (name: string, value: string) => browser.type('[data-field="' + name + '"]', value);
   const wait = (text: string) => browser.wait('document.querySelector("[data-panel]")?.innerText.includes(' + JSON.stringify(text) + ')');
   try {
@@ -184,22 +245,24 @@ test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, 
       }
     }, ctx, { principal });
     await page.open("/?app=skeltavik.auto-learn.app");
+    await browser.click("[data-view=settings]");
+    await browser.click("[data-learn=advanced]");
     await click("observations");
     await wait("JuniperFmt");
-    await click("relations");
+    await tool("relations");
     await wait("JuniperFmt");
     await browser.wait('document.querySelectorAll("svg [data-predicate]").length >= 1');
-    await click("entities");
+    await tool("entities");
     await wait("Orion");
-    await click("pages");
+    await tool("pages");
     await click("create");
     await field("title", "Project atlas");
     await field("query", "Orion");
     await click("save");
     await wait("# Project atlas");
-    await click("models");
+    await tool("models");
     await wait("JuniperFmt");
-    await click("documents");
+    await tool("documents");
     await click("create");
     await field("title", "Guidelines");
     await field("bank", "Manuals");
@@ -208,15 +271,15 @@ test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, 
     await wait("Guidelines");
     await click("open-document");
     await wait("Special reference");
-    await click("timeline");
+    await tool("timeline");
     await click("retire");
     await click("restore");
     await browser.wait('document.querySelectorAll("[data-atlas=retire]").length >= 2');
     await browser.size(PHONE);
-    await click("analytics");
+    await tool("analytics");
     await wait("Recall requests");
     await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
-    await click("brain");
+    await browser.click("[data-view=myBrain]");
     await browser.wait('document.querySelectorAll("[data-memory]").length === 2');
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);

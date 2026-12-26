@@ -2,6 +2,17 @@
 
 One personal knowledge graph across Pi Roam sessions. No project, workspace or folder setup. Install the **whole harness-plugins checkout** as a Pi Roam plugin source and apply the changes. Learning is **off by default for each person**. It does not import, modify or synchronise the Pi TUI extension's project library. The Roam adapter reuses local screening and claim comparison, plus a small standalone NL/EN vocabulary and classifier in the same source tree. No TUI database, project settings or trained signatures are read.
 
+## The simple view
+
+You can keep chatting normally. The app is optional. Open **⌘K → Switch app… → Auto-Learn** or choose the Auto-Learn tile on Home.
+
+- **My brain / Mijn brein**: select a dot to read, correct, approve or forget a memory. If it’s empty, try the example in chat or add one yourself. The list is collapsible. Search and filters appear after six notes.
+- **What Pi knows about me / Wat Pi over mij weet**: up to three recent approved notes per topic, with duplicates omitted. These are excerpts, not a new inference about you.
+- **What Pi has learned / Wat Pi geleerd heeft**: recent notes, including clearly marked drafts and links to related memories. Select a note to open it.
+- **Settings / Instellingen**: the gear at the top. Pause learning, control Dreaming and Thoughts or manage protection here. **More tools / Meer opties** opens the advanced graph, documents, history, analytics and other atlas tools.
+
+On a phone, the second and third labels shorten to **About me / Over mij** and **Recent**.
+
 ## Start in chat
 
 Ask the main agent in an ordinary conversation. For example:
@@ -80,7 +91,7 @@ Run `npm run check -- roam` from the repository root. The offline benchmark in `
 
 Inspired by [Hindsight Memory Defense](https://hindsight.ai/blog/memory-defense). A **local write filter** is active by default, including for manual notes. Before a note enters the graph, the app, main-agent tool and explicit chat captures apply the person's policy. A block drops the entire note. A redaction stores only the remainder with markers such as `[REDACTED:github_token]`. Markers do not create links. Approval and automatic recall check the current policy again. Dreaming requires unchanged, screened evidence both before inference and at consolidation; a redaction candidate is skipped rather than paraphrased.
 
-Ask “Toon mijn Memory Defense-beleid” or open **Auto-Learn → Memory Defense**. The four settings below accept `block` or `redact`. For example, to keep numeric ad account IDs, start with the live policy from `defense` and add a skip:
+Ask “Toon mijn Memory Defense-beleid” or open **Auto-Learn → Settings → Protect my memories**. The four settings below accept `block` or `redact`. For example, to keep numeric ad account IDs, start with the live policy from `defense` and add a skip:
 
 ```json
 {
@@ -100,7 +111,7 @@ Ask “Toon mijn Memory Defense-beleid” or open **Auto-Learn → Memory Defens
 
 ## Thoughts (optional, no extra inference request)
 
-Ask “Schakel Thoughts in” or open **Auto-Learn → Enable Thoughts**. Inspired by [Hindsight Thoughts](https://hindsight.ai/oss/blog/2026/12/22/thoughts), this is a deliberately narrower local implementation, not a second reasoning agent. By default it is off. Ordinary recall still runs on eligible human messages.
+Ask “Schakel Thoughts in” or open **Auto-Learn → Settings → Enable Thoughts**. Inspired by [Hindsight Thoughts](https://hindsight.ai/oss/blog/2026/12/22/thoughts), this is a deliberately narrower local implementation, not a second reasoning agent. By default it is off. Ordinary recall still runs on eligible human messages.
 
 While working, the main agent may open a file like `orion-billing.ts` even though the initial question did not mention billing. On the next model step after a matching `read`, `edit` or `write` result, the worker extracts at most 12 topic words from filenames, not directories. It can also combine screened task terms with completed tool groups, edit/plan categories, tool failure flags or fixed test/build categories recognized from a short command prefix. It does not read stdout, error text, file contents or assistant prose as evidence. No paths or topics are saved in Auto-Learn. They never serve as evidence to learn or approve a note.
 
@@ -110,7 +121,7 @@ The agent is asked to verify against current sources and record whether it used 
 
 ## Dreaming (optional, extra model usage)
 
-Ask **“Schakel Dreaming in”** / **“Enable Dreaming”** (`dream_on`) after enabling Auto-Learn, or enable it in the Elanor app. This is a separate one-time opt-in per person because it can consume quota or cost money. Upgrading an existing library does **not** turn it on. The catalog's Async Workloads plugin is required.
+Ask **“Schakel Dreaming in”** / **“Enable Dreaming”** (`dream_on`) after enabling Auto-Learn, or enable it in **Auto-Learn → Settings**. This is a separate one-time opt-in per person because it can consume quota or cost money. Upgrading an existing library does **not** turn it on. The catalog's Async Workloads plugin is required.
 
 - “Hoe staat het met Dreaming?” (`status`) reports the queue, next due time, runs, last result, quotas reserved over 24 hours and open conflicts, without note text. A reservation is an upper bound, not an invoice. Live reads such as `inspect` include evidence counts and origin in `dreaming.notes` for the notes returned. The app shows these in the inspector.
 - “Verwerk de wachtrij nu” (`dream_now`) moves existing deadlines to now; it does not wait for results, bypass limits, reread old chats or enable learning. The agent's own conversation must finish before it can be reviewed.
@@ -128,7 +139,7 @@ Design references: [Letta memory & dreaming](https://docs.letta.com/configuratio
 
 ## Explore the graph
 
-Open **Auto-Learn** from Home or Switch app. Search or filter by status. Click a node to inspect its text, origin, dates, recall count, linked notes, shared terms and strength. Drag to pan, pinch or scroll to zoom, or switch to **3D** and drag to rotate. With keyboard focus in the graph, use arrows to browse, Enter or Space to select, +/− to zoom, 0 to reset.
+Open **Auto-Learn** from Home or Switch app. Select a node to inspect its text and related memories. Expand **Details** for its origin, dates, ID and recall count. Drag to pan, pinch or scroll to zoom, or switch to **3D** and drag to rotate. With keyboard focus in the graph, use arrows to browse, Enter or Space to select, +/− to zoom, 0 to reset.
 
 - Each node is a real note. Open circles are drafts. Larger nodes have more links or more recalls. A pulse shows recent activity. Old, unused notes fade slightly; they do not expire.
 - Links require shared topic words between approved notes. Strength counts distinct shared terms (up to five) and joint recalls in the retained events (up to five). At most four links per note; stronger and more specific links have priority. Layout and depth help separate clusters, not confidence or neural activity.

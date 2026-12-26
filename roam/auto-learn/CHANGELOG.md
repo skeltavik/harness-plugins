@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+- Put the interactive memory graph first. Give new users a chat example instead of a wall of controls.
+- Add a short topic overview of approved memories and a recent view with related notes. A new manual draft opens immediately for review.
+- Move optional features and advanced tools into Settings. English and Dutch layouts adapt to smaller screens. Learning, consent, storage and model use are unchanged.
+
 ## [0.4.0]
 
 - Extend the existing per-person library to 2,048 notes. Add an offline Dutch/English concept index, BM25, graph and time signals, reranking and bounded evidence for Recall and Reflect.

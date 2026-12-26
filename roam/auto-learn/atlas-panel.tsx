@@ -7,14 +7,13 @@ import { messages } from "./messages.ts";
 import css from "./brain.module.css";
 
 export type Personal = Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]>;
-const tabs = ["brain", "entities", "relations", "observations", "models", "pages", "timeline", "reflect", "documents", "analytics"] as const;
+const tabs = ["entities", "relations", "observations", "models", "pages", "timeline", "reflect", "documents", "analytics"] as const;
 export type Tab = typeof tabs[number];
-export function Navigation({ tab, pick, disabled }: { tab: Tab; pick: (tab: Tab) => void; disabled: boolean }) {
+export function Tools({ pick }: { pick: (tab: Tab) => void }) {
   const { t } = useMessages(messages);
-  return <Stack direction="row" gap="xxSmall" wrap="wrap" align="center">
-    {tabs.map(key => <Button key={key} hierarchy={key === tab ? "secondary" : "tertiary"}
-      data-atlas={key} aria-pressed={key === tab} onClick={() => pick(key)} disabled={disabled}>{t(key)}</Button>)}
-  </Stack>;
+  return <div className={css.metrics}>
+    {tabs.map(key => <Button key={key} hierarchy="secondary" data-atlas={key} onClick={() => pick(key)}>{t(key)}</Button>)}
+  </div>;
 }
 const kinds: Predicate[] = ["depends_on", "uses", "created_by", "caused_by", "resolved_by", "contradicts", "replaces", "supports", "prefers", "contains"];
 const translated = [...kinds, "derived", "entity", "page", "model", "conflict", "pattern", "automatic", "custom", "extracted", "explicit", "retired", "active", "document", "related", "semantic", "temporal", "graph",
@@ -64,7 +63,7 @@ function download(body: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 2000);
 }
 
-export function AtlasPanel({ held, tab, open }: { held: Personal; tab: Exclude<Tab, "brain">; open: (id: string) => void }) {
+export function AtlasPanel({ held, tab, open }: { held: Personal; tab: Tab; open: (id: string) => void }) {
   const { t, locale } = useMessages(messages);
   const local = (s: string) => {
     const key = translated.find(k => k === s);

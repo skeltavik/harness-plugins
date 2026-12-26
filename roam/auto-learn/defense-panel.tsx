@@ -37,7 +37,7 @@ export function DefensePanel({ value, busy, save }: {
   const stale = draft && draft.base !== base;
   return <Stack align="stretch" gap="small">
     <Button data-learn="defense" hierarchy="tertiary" aria-expanded={!!draft} disabled={busy}
-      onClick={() => set(draft ? undefined : { base, next: value.policy })}>{t("defense")} · {value.audit.length}</Button>
+      onClick={() => set(draft ? undefined : { base, next: value.policy })}>{t("protectionLabel")}</Button>
     {draft && <Card><Stack align="stretch" gap="medium">
       <Text className={css.meta}>{t("defenseHelp")}</Text>
       <PolicyEditor value={draft.next} change={next => set({ ...draft, next })} />
