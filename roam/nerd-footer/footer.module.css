@@ -496,18 +496,3 @@
     justify-content: end;
   }
 }
-
-.diagnostics {
-  width: min(22rem, 80vw);
-  max-height: 60dvh;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  padding: .8rem;
-  font: var(--semantic-typography-ui-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-.diagnostics details { margin: .6rem 0; }
-.diagnostics summary { cursor: pointer; }
-.diagnostics details > div { margin-block: .4rem; }
-.diagnostics a { color: inherit; text-decoration: underline; }

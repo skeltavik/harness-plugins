@@ -1,7 +1,7 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.nerdfooter",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "title": "Nerd Footer for Pi Roam",
   "description": "Per-user composer footer with thinking colors, context, cache, account limits, saved Codex resets and optional Git and MCP status.",
   "requires": [
