@@ -73,11 +73,11 @@ function Panel({ items }: List) {
         onClick={() => setExpanded(value => !value)}>
         <span className={css.dot} aria-hidden="true" />
         <span>{t("title")} ({done}/{items.length})</span>
+        {!expanded && active >= 0 && <span className={css.hint}>{items[active]!.text}</span>}
         <svg aria-hidden="true" viewBox="0 0 16 16" stroke="currentColor" fill="none"
           strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m5 3 5 5-5 5" />
+          <path d="m3 6 5 5 5-5" />
         </svg>
-        {!expanded && active >= 0 && <span className={css.hint}>{items[active]!.text}</span>}
       </button>
       <ul id={listId} ref={list} hidden={!expanded}>
         {items.map(({ text, status }, index) => (

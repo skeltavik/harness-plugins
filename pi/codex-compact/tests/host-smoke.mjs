@@ -19,7 +19,9 @@ if (process.argv[2] !== '--isolated') {
     execFileSync('git', ['archive', '--output', archive, 'HEAD', 'package.json', 'pi'], { cwd: repo });
     execFileSync('tar', ['-xf', archive, '-C', join(root, 'package')]);
     execFileSync(process.execPath, [here, '--isolated', ...process.argv.slice(2)], {
-      cwd: join(root, 'workspace'), timeout: 20000, stdio: 'inherit',
+      // The cold SDK import, local install and catalog checks share this watchdog.
+      // Hosted Intel macOS can approach 20s even when every assertion passes.
+      cwd: join(root, 'workspace'), timeout: 60000, stdio: 'inherit',
       env: {
         PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
         HOME: root, TMPDIR: root, PI_CODING_AGENT_DIR: join(root, 'profile'),

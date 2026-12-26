@@ -7,6 +7,9 @@
   order: 1;
 }
 .panel {
+  /* Match the Jobs row's inset and icon column, including the tree below the dot. */
+  --space: var(--semantic-dimension-space-gap-small);
+  --mark: 1.1em;
   min-inline-size: 0;
   /* Follow the chat field's outer edges, including in narrow panes. */
   margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
@@ -18,9 +21,10 @@
 .heading {
   display: flex;
   align-items: center;
-  gap: var(--semantic-dimension-space-gap-small);
-  max-inline-size: 100%;
-  padding: var(--semantic-dimension-space-gap-xx-small) 0;
+  gap: var(--space);
+  inline-size: 100%;
+  min-block-size: 2rem;
+  padding: 0 var(--space);
   border: none;
   border-radius: var(--semantic-dimension-radius-small);
   background: transparent;
@@ -29,13 +33,19 @@
   color: var(--semantic-color-text-information);
   white-space: nowrap;
 }
+@media (pointer: coarse) {
+  .heading { min-block-size: 2.5rem; }
+}
 .heading:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
-.heading:focus-visible { outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring); }
+.heading:focus-visible {
+  outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring);
+  outline-offset: -2px;
+}
 .dot {
   flex: none;
   inline-size: 0.62em;
   block-size: 0.62em;
-  margin-inline-end: 0.4em;
+  margin-inline: calc((var(--mark) - 0.62em) / 2);
   border-radius: 50%;
   background: currentColor;
 }
@@ -50,26 +60,31 @@
   block-size: 1em;
   flex: none;
 }
-.heading[aria-expanded="true"] svg { transform: rotate(90deg); }
+.heading svg {
+  margin-inline-start: auto;
+  inline-size: var(--mark);
+  block-size: var(--mark);
+}
+.heading[aria-expanded="true"] svg { transform: rotate(180deg); }
 .panel ul {
   max-block-size: min(23vh, 15em);
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;
-  padding: 0;
+  padding: 0 var(--space);
 }
 .panel li {
   display: flex;
   align-items: center;
   position: relative;
-  gap: var(--semantic-dimension-space-gap-small);
+  gap: var(--space);
   padding-block: var(--semantic-dimension-space-gap-xx-small);
-  padding-inline-start: 1.65em;
+  padding-inline-start: calc(var(--mark) + var(--space));
 }
 .panel li::before, .panel li::after {
   content: "";
   position: absolute;
-  inset-inline-start: calc(0.31em - var(--semantic-dimension-border-width-default) / 2);
+  inset-inline-start: calc((var(--mark) - var(--semantic-dimension-border-width-default)) / 2);
   background: var(--semantic-color-border-secondary);
 }
 .panel li::before {
@@ -80,7 +95,7 @@
 .panel li::after {
   inset-block-start: 50%;
   block-size: var(--semantic-dimension-border-width-default);
-  inline-size: 0.97em;
+  inline-size: calc(var(--mark) / 2 + var(--space) - 0.35em);
 }
 .panel li span, .hint {
   white-space: nowrap;
