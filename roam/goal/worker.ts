@@ -1,3 +1,4 @@
+import { collector, sampleKey, span, type Sink } from "../shared/metrics.ts";
 import { type Context, contribute, defineFacet, int, invalid, nul, obj, oneOf, opt, str, union, until } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey, INPUT_ENTRY, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import {
@@ -12,9 +13,12 @@ import { goal } from "./plugin.ts";
 
 // A projection, not a second store. On worker restart read back to the last start/clear/reset.
 // Keep only compact events while paging; never retain transcript entries, images or tool results.
-export function history(boundary?: Boundary) {
+export function history(boundary?: Boundary, sink?: Sink) {
   let cache: { id: ConversationId; last: EntryId; log: Log } | undefined;
   return async (id: ConversationId, source: Pick<HookApi, "entries">, ctx: Context): Promise<Log> => {
+    const finish = span(sink, "goal.history");
+    let pages = 0;
+    try {
     const through = await boundary?.(id, ctx);
     const old = cache?.id === id ? cache : undefined;
     let last: EntryId | undefined;
@@ -23,6 +27,7 @@ export function history(boundary?: Boundary) {
     const events: NonNullable<ReturnType<typeof event>>[] = [];
     // A long-running goal may outlive any fixed history window.
     scan: while (true) {
+      pages++;
       const page = await source.entries(
         { order: "descending", ...(old ? { minEntryId: old.last } : {}) }, 32, cursor, ctx,
       );
@@ -41,7 +46,12 @@ export function history(boundary?: Boundary) {
     }
     const log = events.reverse().reduce(reduce, base);
     if (last !== undefined && (!cache || cache.id !== id || last >= cache.last)) cache = { id, last, log };
+    finish("ok", pages);
     return log;
+    } catch (error) {
+      finish(ctx.abortSignal?.aborted ? "cancelled" : "failed", pages);
+      throw error;
+    }
   };
 }
 
@@ -74,10 +84,11 @@ export function handlers(read: ReturnType<typeof history>, main: (id: Conversati
 }
 
 export default defineFacet(host => {
+  const samples = collector();
   contribute(host, goal.id("logic"), self => {
     const settings = self.registry(SessionSettings);
     const harness = self.registry(SessionHarness);
-    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value));
+    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value), samples.sink);
     const main = (id: ConversationId) => {
       const now = settings.value;
       return !!now?.known && !now.ended && now.main === conversationKey(id);
@@ -127,14 +138,14 @@ export default defineFacet(host => {
       },
     });
     self.contribute(HarnessPlugins, [defineExtension({
-      name: goal.id("loop"), tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
+      ...{ [sampleKey]: samples.read }, name: goal.id("loop"), tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
     })]);
   });
 
   host.serve(GoalStatus, ({ conversation }, _principal, _admitted, self) => {
     const harness = self.registry(SessionHarness);
     const settings = self.registry(SessionSettings);
-    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value));
+    const read = history(legacyBoundary(goal.id("legacy"), () => harness.value), samples.sink);
     return {
       async inspect(_args, ctx) {
         const open = await until(harness, value => !!value, ctx);

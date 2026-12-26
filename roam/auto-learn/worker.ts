@@ -1,3 +1,4 @@
+import { collector, sampleKey, span } from "../shared/metrics.ts";
 import { allow, constant, contribute, deny, until, defineFacet, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey, type ModelChoice, INPUT_ENTRY, inputAuthor, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { defineExtension, type EntryId, type EntryRecord, type Models, GenerationTask, hook, LiveDoc, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
@@ -152,12 +153,13 @@ export default defineFacet(host => {
     };
   }, { admit: (_params, principal) => constant(principal.kind === "server" ? allow({}) : deny("server only")) });
   contribute(host, learn.id("turns"), self => {
+    const samples = collector();
     const settings = self.registry(SessionSettings);
     const runtime = self.registry(WorkerRuntime);
     const harness = self.registry(SessionHarness);
     let candidate: { first: number; model: ModelChoice; turns: EntryId[] } | undefined;
     self.contribute(HarnessPlugins, [defineExtension({
-      name: learn.id("recall"),
+      ...{ [sampleKey]: samples.read }, name: learn.id("recall"),
       hooks: [hook(GenerationTask, {
         async beforeRequest({ messages }, api, ctx) {
           const isMain = () => {
@@ -167,7 +169,9 @@ export default defineFacet(host => {
           if (!isMain()) return;
           candidate = undefined;
           const deadline = (ms: number) => AbortSignal.any([AbortSignal.timeout(ms), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+          const finish = span(samples.sink, "memory.recall");
           const initial = deadline(1200);
+          let active = initial;
           try {
             const open = harness.value;
             if (!open || open.closing) return;
@@ -177,7 +181,7 @@ export default defineFacet(host => {
             const inputs = run.entries.flatMap(entry => humanInput(entry) ?? []).slice(-128);
             if (!inputs.length) return;
             const capturing = inputs.some(i => /^\s*(remember|onthoud|correctie|correction)\s*:/iu.test(i.text));
-            const signal = capturing ? deadline(15000) : initial;
+            const signal = active = capturing ? deadline(15000) : initial;
             const call = withAbortSignal(signal, ctx);
             const { session, host } = runtime.value;
             const { rows, thought } = await host.root(async root => {
@@ -207,10 +211,13 @@ export default defineFacet(host => {
             const facts = [...new Set(rows.slice().reverse().flatMap(r => r.result.facts))].slice(0, thought ? 2 : 3);
             const hints = new Set(rows.map(r => notice(r.input.text, { ...r.result, facts: [] })).filter(Boolean));
             const note = [facts.length ? evidence(facts) : "", thought, ...hints].filter(Boolean).join("\n");
+            finish(note ? "ok" : "empty", facts.length);
             if (note) return { messages: [...messages, { role: "user", timestamp: api.now(), content: note }] };
           } catch {
-            // An unavailable or withdrawn memory must not block a normal request.
+            if (!active.aborted) finish("failed",0);
             return;
+          } finally {
+            finish(ctx.abortSignal?.aborted ? "cancelled" : active.aborted ? "timeout" : "empty",0);
           }
         },
         beforeProviderRequest({ model }, api) {
