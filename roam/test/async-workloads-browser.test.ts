@@ -64,11 +64,29 @@ test("Jobs shows a compact timer, selected output and recent results across relo
       const gap = field.getBoundingClientRect().top - rect.bottom;
       const button = panel.querySelector('button');
       const { x, y, width, height } = button.getBoundingClientRect();
-      return todos.getBoundingClientRect().bottom <= rect.top && gap >= 0 && gap < 32 &&
+      const todoButton = todos.querySelector('button');
+      const todo = todoButton.getBoundingClientRect();
+      const dot = todoButton.firstElementChild.getBoundingClientRect();
+      const mark = button.firstElementChild.getBoundingClientRect();
+      const labelX = el => el.children[1].getBoundingClientRect().left;
+      const arrowX = el => el.lastElementChild.getBoundingClientRect().right;
+      return Math.abs(x - todo.x) < 1 && Math.abs(width - todo.width) < 1 && Math.abs(height - todo.height) < 1 &&
+        Math.abs(dot.x + dot.width / 2 - mark.x - mark.width / 2) < 1 &&
+        Math.abs(labelX(todoButton) - labelX(button)) < 1 && Math.abs(arrowX(todoButton) - arrowX(button)) < 1 &&
+        todos.getBoundingClientRect().bottom <= rect.top && gap >= 0 && gap < 32 &&
         rect.top >= 0 && rect.bottom <= innerHeight && rect.width > 0 &&
         button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
     })()`;
     assert.equal(await browser.evaluate(visible), true, "Jobs should sit between Todos and the input");
+    const hover = async (selector: string) => {
+      const { x, y, width, height } = await browser.box(selector);
+      await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + width - 36, y: y + height / 2 });
+      await browser.wait(`document.querySelector('${selector}').matches(':hover')`);
+      return browser.evaluate<string>(`getComputedStyle(document.querySelector('${selector}')).backgroundColor`);
+    };
+    const jobsHover = await hover(panel + " > button");
+    assert.notEqual(jobsHover, "rgba(0, 0, 0, 0)");
+    assert.equal(await hover("[data-todos-panel] > button"), jobsHover);
     await browser.size(PHONE);
     await browser.wait(visible);
     await browser.reload();
@@ -84,6 +102,7 @@ test("Jobs shows a compact timer, selected output and recent results across relo
     await browser.wait(`${node}?.querySelector('button').getAttribute('aria-expanded') === 'false'`);
     assert.equal(await browser.evaluate(`${node}.querySelector('[data-job-id]')`), null);
     assert.match(await browser.evaluate<string>(`${node}.innerText`), /Recent jobs/);
+    assert.equal(await browser.evaluate(visible), true, "Todos and Recent jobs share the same columns");
     await browser.type(field, "Start a second job.");
     await browser.click("[data-composer-send]");
     await browser.wait(`${node}?.querySelector('[data-status=failed]')?.innerText.includes('Second job')`);

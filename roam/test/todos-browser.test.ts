@@ -36,8 +36,14 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
     const aligned = `(() => {
       const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
       const panel = ${node}.getBoundingClientRect();
-      const dot = ${node}.querySelector("button > span").getBoundingClientRect();
-      return panel.bottom <= field.top && Math.abs(dot.left - field.left) < 1 && Math.abs(panel.right - field.right) < 1;
+      const button = ${node}.querySelector('button').getBoundingClientRect();
+      const dot = ${node}.querySelector('button > span').getBoundingClientRect();
+      const row = ${node}.querySelector('li');
+      const line = getComputedStyle(row, '::before');
+      const center = row.getBoundingClientRect().left + parseFloat(line.left) + parseFloat(line.width) / 2;
+      return panel.bottom <= field.top && Math.abs(button.left - field.left) < 1 &&
+        Math.abs(button.right - field.right) < 1 && dot.left > button.left &&
+        (!row.offsetHeight || Math.abs(center - dot.left - dot.width / 2) < 1);
     })()`;
     assert.equal(await browser.evaluate(node), null);
     await browser.type(field, "Track the work.");
