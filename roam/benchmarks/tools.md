@@ -20,7 +20,11 @@ No changes to callers, replay, tool grant checks or foreground transactions. The
 
 Compatible is the default. In compact mode, keep using auto_learn for status, enable/pause, note changes and inspection, search, language, sweeps, Dreaming and Thoughts switches, and defense_set. For other actions, look up api('skeltavik__memory') and use skeltavik__memory__ACTION with the same applicable fields, omitting action. Example: auto_learn({action:"list",limit:5}) becomes tools.skeltavik__memory__list({limit:5}). Consent remains on the direct tool. Background callers may not schedule either route. Disabling Code Mode restores the full direct schema. Remove HARNESS_TOOL_PROFILE to revert on next worker launch.
 
-## Release evidence
+## Optimization results
+
+[Before/after measurements and reproduction](optimization.md) compare the following Foundation release to the optimized code. The byte counts below are historical.
+
+## Foundation release evidence
 
 Disposable hosts, Node 26.15.1, Bun 1.4.4, SDK 1.12.0. No paid provider evaluation. Run from roam with
 `node --import @earendil-works/pi-roam/v1/testing/register benchmarks/measure.mjs --full`
