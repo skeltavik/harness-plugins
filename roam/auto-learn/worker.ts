@@ -32,14 +32,14 @@ export function notice(text: string, result: Recall) {
   const sender = '<sender kind="plugin" name="Auto-Learn"/>\n';
   if (/^\s*(remember|onthoud|correctie|correction) *:/i.test(text)) {
     return sender + (result.drafted
-      ? "Auto-Learn recorded a pending draft this turn. Not yet approved. Do not duplicate it."
+      ? "Auto-Learn recorded a draft this turn. Use auto_learn to review and approve clear durable facts. Do not duplicate it."
       : "Auto-Learn did not add a new draft. It may be duplicate, unsafe, too long or full. Do not retry automatically.");
   }
   const cue = /^(?:no[, ]|nee[, ]|actually\b|i prefer\b|please remember\b|remember that\b|from now on\b|ik wil voortaan\b|ik heb liever\b|voortaan\b|onthoud dat\b|mijn voorkeur\b)/i.test(text.trimStart());
   const facts = result.facts.length ? evidence(result.facts) : "";
   if (!cue) return facts;
   return (facts || sender) + "\nAuto-Learn is on. For a clear durable correction or preference in this person's " +
-    "own message, consider auto_learn add as an unverified draft. Skip temporary tasks, private details and permissions.";
+    "own message, use auto_learn add, then approve if well supported. Skip temporary tasks, private details and permissions.";
 }
 
 export default defineFacet(host => {

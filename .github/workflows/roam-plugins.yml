@@ -2,10 +2,10 @@ name: Roam plugins
 
 on:
   pull_request:
-    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
+    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/auto-learn/src/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
   push:
     branches: [main]
-    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
+    paths: ['.aikido', '.github/actions/setup-safe-chain/**', 'package.json', 'roam/**', 'pi/compat/**', 'pi/auto-learn/src/**', 'pi/dynamic-context/**', 'pi/next-prompt/**', 'pi/codex-web-search/**', 'pi/codex-compact/src/protocol.ts', 'pi/proton-pass/**', '.github/workflows/roam-plugins.yml']
 
 permissions:
   contents: read

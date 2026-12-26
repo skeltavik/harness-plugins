@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { learn } from "../auto-learn/plugin.ts";
 import { Prompt, respond } from "../auto-learn/agent.ts";
 import { BACKGROUND_CONTEXT as ctx, withTicks, until } from "@earendil-works/pi-roam/v1";
-import { owner, person, testHarness, TEST_MODEL_PROVIDER, testServer, type TestHarness, within } from "@earendil-works/pi-roam/v1/testing";
+import { builtInPlugin, owner, person, testHarness, TEST_MODEL_PROVIDER, testServer, type TestHarness, within } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { Brain, Turn } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
@@ -22,7 +22,8 @@ async function ask(h: TestHarness, text: string, tools = false) {
 }
 
 test("personal recall spans workers, never other people; held changes, retries, pause and restart", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins: paths } = await catalog(t);
+  const plugins = [...paths, builtInPlugin("mentions")];
   let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const sessions: TestHarness[] = [];
   try {
@@ -43,8 +44,8 @@ test("personal recall spans workers, never other people; held changes, retries, 
       assert.equal(snapshot().revision, 0);
       assert.equal(await me.change({ action: "enable", revision: 0 }, scope), true);
       assert.equal(await me.change({ action: "pause", revision: 0 }, scope), false);
-      assert.match((await ask(one, remember))[0], /recorded a pending draft/);
-      assert.match((await ask(one, "Ik heb liever korte antwoorden."))[0], /consider auto_learn add/);
+      assert.match((await ask(one, remember))[0], /recorded a draft/);
+      assert.match((await ask(one, "Ik heb liever korte antwoorden."))[0], /use auto_learn add/);
       await until(me.snapshot, s => s.nodes.length === 1, within("captured personal draft", scope));
       const [draft] = snapshot().nodes;
       assert.equal(draft.status, "pending");
@@ -89,7 +90,8 @@ test("personal recall spans workers, never other people; held changes, retries, 
 });
 
 test("agent access belongs to the requester; refusing, stopping and non-human inputs grant nothing", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins: paths } = await catalog(t);
+  const plugins = [...paths, builtInPlugin("mentions")];
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
     const h = await testHarness(server, { plugins }, ctx);

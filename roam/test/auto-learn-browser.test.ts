@@ -64,7 +64,7 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
   }
 });
 
-test("Auto-Learn: the agent enables, adds and reads in chat, then asks again on the next request", { skip: BROWSER_SKIP }, async t => {
+test("Auto-Learn: agent manages notes across requests after one activation", { skip: BROWSER_SKIP }, async t => {
   const { repo } = await catalog(t);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
@@ -75,8 +75,11 @@ test("Auto-Learn: the agent enables, adds and reads in chat, then asks again on 
         callAnswer("auto_learn", { action: "enable" }),
         callAnswer("auto_learn", { action: "add", text: "Tangent builds with Bun." }),
         callAnswer("auto_learn", { action: "list" }), "Draft ready.",
-        callAnswer("auto_learn", { action: "approve", id: "m2", revision: 2 }), "Not approved.",
         callAnswer("auto_learn", { action: "approve", id: "m2", revision: 2 }), "Approval saved.",
+        callAnswer("auto_learn", { action: "list" }),
+        callAnswer("auto_learn", { action: "edit", id: "m2", revision: 3, text: "Tangent builds with Node." }),
+        callAnswer("auto_learn", { action: "approve", id: "m2", revision: 4 }), "Changes saved.",
+        callAnswer("auto_learn", { action: "forget", id: "m2", revision: 5 }), "Forgotten.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -100,12 +103,16 @@ test("Auto-Learn: the agent enables, adds and reads in chat, then asks again on 
     assert.equal(s.enabled, true);
     assert.equal(s.nodes[0].source, "agent");
     assert.equal(s.nodes[0].status, "pending");
-    await send("Approve the Tangent draft.");
-    await confirm("manage", "deny", "Not approved.");
-    assert.equal((await snapshot()).nodes[0].status, "pending");
-    await send("Approve Tangent builds with Bun.");
-    await confirm("manage", "allow", "Approval saved.");
+    await send("Approve the draft.");
+    await browser.wait('document.body.innerText.includes("Approval saved.")');
     assert.equal((await snapshot()).nodes[0].status, "approved");
+    await send("Change the build note to use Node instead, and approve.");
+    await browser.wait('document.body.innerText.includes("Changes saved.")');
+    assert.equal((await snapshot()).nodes[0].text, "Tangent builds with Node.");
+    await send("Forget the build note.");
+    await browser.wait('document.body.innerText.includes("Forgotten.")');
+    assert.equal((await snapshot()).nodes.length, 0);
+    assert.equal(await browser.evaluate('document.querySelector("[data-learn-permission]")'), null);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

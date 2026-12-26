@@ -9,10 +9,10 @@ Ask the main agent in an ordinary conversation. For example:
 - “Enable Auto-Learn and remember that Orion builds with Bun.” Confirm in the Elanor panel under the composer.
 - “Which drafts do I have? Show me the exact wording.” Then “Approve the Orion builds with Bun note.”
 - “Which memories about Orion are connected, and why?” “Show the graph before the last change.”
-- “Correct the build note to say Orion builds with Node.” Edits require approval again.
+- “Correct the build note to say Orion builds with Node.” The agent can reapprove a corrected note itself.
 - “Forget the build note.” “Pause Auto-Learn.”
 
-Dutch works too: “Schakel Auto-Learn in”, “Welke notities wachten op mijn goedkeuring?” and “Vergeet de notitie over Orion”. No app visit is required. The model decides whether to call the tool for natural language, and can miss a correction. For predictable automatic capture, start a short, single-line message with **Remember:**, **Onthoud:**, **Correction:** or **Correctie:**. Each accepted note starts as a **draft**. A draft cannot be used for automatic recall.
+Dutch works too: “Schakel Auto-Learn in”, “Welke notities staan nog open?” and “Vergeet de notitie over Orion”. No app visit is required. The model decides whether to call the tool for natural language, and can miss a correction. For predictable automatic capture, start a short, single-line message with **Remember:**, **Onthoud:**, **Correction:** or **Correctie:**. Each accepted note starts as a **draft**. A draft cannot be used for automatic recall.
 
 The direct main-agent tool is `auto_learn`. Its target is taken from the human who started the current request, not a supplied username. It does not accept a session or account selector. It refuses non-human starts and runs with multiple inputs.
 
@@ -27,7 +27,7 @@ The direct main-agent tool is `auto_learn`. Its target is taken from the human w
 
 Pages use zero-based `offset` and `limit` (default 10, maximum 20). Pass a zero-based `event` from history to list, search, graph or inspect for an earlier view. The optional app and the agent share one versioned store.
 
-**Permission:** Enabling requires the requesting person's confirmation. Reading note contents through the tool and managing existing notes require an in-chat grant for this request, not every step. Enabling also grants that access for this request. A management grant does not let the agent turn learning on. Cancelling is not consent. Status, pause and proposing a draft while enabled do not require a separate grant. Ask for the exact text before approving; the management permission covers **all** review operations for the rest of the request, not just one note.
+**One opt-in, not one approval per task:** Only activation or resuming after pause requires the initiating person's confirmation. While enabled the main agent can autonomously read the full library, create proposals, approve, change and forget notes on later requests without asking again. "Approved" means eligible for recall, not necessarily reviewed by a human. Pause stops automatic processing and all agent access to note contents; status still returns counts. The person can still manage notes privately in the app.
 
 ## Explore the graph
 

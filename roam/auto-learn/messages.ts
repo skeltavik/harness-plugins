@@ -1,19 +1,18 @@
 import { learn } from "./plugin.ts";
 
-const learningEn = "Learning stays on in all sessions until paused. Pi can automatically suggest drafts, check status, pause learning and send matching approved notes to the model across projects without asking again. Others may see those notes in shared replies. Don’t include secrets.";
-const learningNl = "Leren blijft in alle sessies aan tot je het pauzeert. Zonder opnieuw te vragen kan Pi notities voorstellen, de status bekijken, leren pauzeren en in elk project relevante goedgekeurde notities naar het model sturen. Anderen kunnen die in gedeelde antwoorden zien. Deel geen geheimen.";
+const learningEn = "Until paused, the main agent can read, add, approve, change and forget your notes in all sessions without further confirmation. Notes can reach the model across projects. Tool calls and replies stay visible to session readers. Don’t include secrets.";
+const learningNl = "Tot je het leren pauzeert, mag de hoofdagent in alle sessies je notities lezen, toevoegen, goedkeuren, wijzigen en vergeten zonder opnieuw toestemming te vragen. Het model kan notities uit andere projecten ontvangen. Toolaanroepen en antwoorden blijven zichtbaar voor lezers van het gesprek. Deel geen geheimen.";
 
 export const messages = learn.messages({
   en: {
     title: "Auto-Learn", off: "Learning off",
     personal: "Personal memory · All sessions", denied: "Sign in with a personal account to manage your memory.", loading: "Loading…",
     learningScope: learningEn,
-    consent: learningEn + " Write “Remember:” or “Correction:” to suggest a note. Pi asks for permission to read and manage your notes for one request. Notes shown by the tool remain in the transcript.",
-    enablePrompt: "Enable Auto-Learn in all sessions?", managePrompt: "Let Pi manage your personal Auto-Learn notes?",
-    manageAccess: "For this request only, Pi may pause learning and read, add, edit, approve or forget personal notes. Notes the tool shows stay in the transcript, visible to the model and other readers.",
-    allowEnable: "Enable and allow", allowOnce: "Allow for this request", used: "Used Auto-Learn", using: "Using Auto-Learn",
+    consent: learningEn + " Write “Remember:” or “Correction:” to suggest a note.",
+    enablePrompt: "Enable Auto-Learn in all sessions?",
+    allowEnable: "Enable and allow", used: "Used Auto-Learn", using: "Using Auto-Learn",
     how: "How personal memory works", enable: "Enable learning", pause: "Pause learning", paused: "Paused", enabled: "Learning on",
-    pausedHelp: "No automatic drafts or recall while paused. You can still add and review notes.",
+    pausedHelp: "The agent cannot access notes while paused. You can still add and review notes.",
     refused: "Not saved. Check for invalid or duplicate text, possible secrets or a full memory. Edit or forget conflicting notes before approving. If your memory changed, review and try again.",
     changed: "This note changed. Close the editor and review the current version.",
     add: "Add note", edit: "Edit", save: "Save draft", cancel: "Cancel", editTitle: "Edit note", note: "Note",
@@ -35,12 +34,11 @@ export const messages = learn.messages({
     title: "Auto-Learn", off: "Leren uit",
     personal: "Persoonlijk geheugen · Alle sessies", denied: "Meld je aan met een persoonlijk account om je geheugen te beheren.", loading: "Laden…",
     learningScope: learningNl,
-    consent: learningNl + " Schrijf ‘Onthoud:’ of ‘Correctie:’ om een notitie voor te stellen. Pi vraagt per verzoek toestemming om je notities te lezen en te beheren. Notities die de tool toont, blijven in het gesprek staan.",
-    enablePrompt: "Auto-Learn in alle sessies inschakelen?", managePrompt: "Mag Pi je persoonlijke Auto-Learn-notities beheren?",
-    manageAccess: "Alleen voor dit verzoek mag Pi het leren pauzeren en persoonlijke notities lezen, toevoegen, bewerken, goedkeuren of vergeten. Notities die de tool toont, blijven in het gesprek staan en zijn zichtbaar voor het model en andere lezers.",
-    allowEnable: "Inschakelen en toestaan", allowOnce: "Toestaan voor dit verzoek", used: "Auto-Learn gebruikt", using: "Auto-Learn gebruiken",
+    consent: learningNl + " Schrijf ‘Onthoud:’ of ‘Correctie:’ om een notitie voor te stellen.",
+    enablePrompt: "Auto-Learn in alle sessies inschakelen?",
+    allowEnable: "Inschakelen en toestaan", used: "Auto-Learn gebruikt", using: "Auto-Learn gebruiken",
     how: "Hoe persoonlijk geheugen werkt", enable: "Leren inschakelen", pause: "Leren pauzeren", paused: "Gepauzeerd", enabled: "Leren aan",
-    pausedHelp: "Tijdens de pauze maakt Pi geen voorstellen en haalt Pi geen notities op. Je kunt nog wel notities toevoegen en beoordelen.",
+    pausedHelp: "Tijdens de pauze heeft de agent geen toegang tot je notities. Je kunt nog wel notities toevoegen en beoordelen.",
     refused: "Niet opgeslagen. Controleer op ongeldige of dubbele tekst, mogelijke geheimen of een vol geheugen. Bewerk of vergeet tegenstrijdige notities vóór goedkeuring. Is het geheugen gewijzigd? Controleer het en probeer opnieuw.",
     changed: "Deze notitie is gewijzigd. Sluit de editor en controleer de huidige versie.",
     add: "Notitie toevoegen", edit: "Bewerken", save: "Voorstel opslaan", cancel: "Annuleren", editTitle: "Notitie bewerken", note: "Notitie",

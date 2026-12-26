@@ -46,7 +46,7 @@ export const Result = obj({
 });
 export type Result = Static<typeof Result>;
 
-export const Pending = obj({ task: int(), person: PersonId, mode: oneOf("enable", "manage") });
+export const Pending = obj({ task: int(), person: PersonId });
 export const PermissionState = obj({ pending: union([Pending, nul()]) });
 export type PermissionState = Static<typeof PermissionState>;
 export const Permission = learn.remote("permission", {

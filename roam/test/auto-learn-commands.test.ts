@@ -122,7 +122,14 @@ test("read actions paginate matching notes without causing recalls or exposing u
 test("history uses absolute zero-based offsets; historical reads do not expose future notes, links or hits", () => {
   const base = library("Orion renderer tests", "Orion renderer colors");
   const recalled = processInput(base, "Orion renderer?", 6).snapshot;
-  const s = run(recalled, { action: "pause" }).snapshot;
+  const paused = run(recalled, { action: "pause" }).snapshot;
+  const { id } = paused.nodes[0], revision = paused.revision;
+  for (const c of [
+    { action: "list" }, { action: "graph" }, { action: "history" }, { action: "search", query: "Orion" },
+    { action: "inspect", id }, { action: "approve", id, revision }, { action: "edit", id, revision, text: "Orion tests" },
+    { action: "forget", id, revision }, { action: "add", text: "New preference" },
+  ] as Command[]) assert.match(denied(paused, c).message, /No agent access/);
+  const s = run(paused, { action: "enable" }).snapshot;
   const [a, b] = s.nodes;
   const first = read(s, { action: "history", limit: 3 });
   assert.deepEqual(first.events, s.events.slice(0, 3));

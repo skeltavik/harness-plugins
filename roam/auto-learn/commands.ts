@@ -28,8 +28,8 @@ export function command(s: Snapshot, c: Command, now: number): { snapshot: Snaps
     return { snapshot: s, result: { ok: true, message: s.enabled ? success.enable : success.pause,
       enabled: s.enabled, revision: s.revision, total: s.nodes.length, pending: s.nodes.filter(n => n.status === "pending").length } };
   }
+  if (!s.enabled && action !== "enable" && action !== "pause") return fail("Auto-Learn is off. No agent access to notes.");
   if (action === "enable" || action === "pause" || action === "add" || action === "edit" || action === "approve" || action === "forget") {
-    if (action === "add" && !s.enabled) return fail("Enable Auto-Learn before proposing a draft.");
     if ((action === "edit" || action === "approve" || action === "forget") && (!c.id || c.revision === undefined)) {
       return fail("Provide the note id and current revision.");
     }
