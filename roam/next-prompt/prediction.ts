@@ -1,10 +1,12 @@
+import { optionalText } from "../shared/optional-model.ts";
+import type { Sink } from "../shared/metrics.ts";
 import { AssistantEntry, type Context, type PersonId } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationKey, INPUT_ENTRY, inputAuthor, type ModelChoice, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { type EntryId, type EntryRecord, LiveDoc, type Models, type RunEndApi } from "@earendil-works/pi-roam/v1/worker";
 import type { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { Authorized } from "./contract.ts";
 import {
-  conversationExcerpt, INSTRUCTIONS, parseSuggestion, predictionOptions, predictionShape,
+  conversationExcerpt, INSTRUCTIONS, parseSuggestion,
 } from "../../pi/next-prompt/src/suggestion.ts";
 
 // Only the newest person's own words in this run and the final reply. Durable's user
@@ -34,17 +36,9 @@ export async function predict(
   models: Pick<Models, "getModel" | "completeSimple">,
   target: ModelChoice,
   excerpt: string,
-  cancelled: AbortSignal,
+  cancelled: AbortSignal, sink?: Sink, current?: () => boolean,
 ): Promise<string | null> {
-  const model = models.getModel(target.provider, target.model);
-  if (!model || model.provider !== target.provider || model.id !== target.model || cancelled.aborted) return null;
-  const signal = AbortSignal.any([cancelled, AbortSignal.timeout(predictionShape(model).timeoutMs)]);
-  const reply = await models.completeSimple(model, {
-    systemPrompt: INSTRUCTIONS,
-    messages: [{ role: "user", content: excerpt, timestamp: Date.now() }],
-  }, predictionOptions(model, signal));
-  if (signal.aborted || reply.stopReason !== "stop") return null;
-  return parseSuggestion(reply.content.map(part => part.type === "text" ? part.text : "").join("")) ?? null;
+  return optionalText(models,target,cancelled,"model.next",INSTRUCTIONS,excerpt,parseSuggestion,sink,current);
 }
 
 // A fresh run end, never a request by itself. At most one claim across all the
@@ -65,7 +59,7 @@ export async function claim(
   settings: () => SessionSettings | null | undefined,
   conversation: ConversationKey,
   { answer, person, model }: Authorized,
-  ctx: Context,
+  ctx: Context, sink?: Sink,
 ): Promise<string | null> {
   if (turn.claimed || turn.answer !== answer || Date.now() > turn.expires ||
       conversationKey(turn.api.conversationId) !== conversation || !sameTarget(turn.model, model)) return null;
@@ -75,7 +69,7 @@ export async function claim(
   ]);
   const current = () => {
     const now = settings();
-    return !signal.aborted && now?.known && !now.ended && now.main === conversation && sameTarget(now.model, model);
+    return !signal.aborted && !!now?.known && !now.ended && now.main === conversation && sameTarget(now.model, model);
   };
   if (!current()) return null;
   try {
@@ -87,7 +81,7 @@ export async function claim(
     if (!live || live.run || live.runFailure) return null;
     if (turn.claimed || Date.now() > turn.expires || !current()) return null;
     turn.claimed = true;
-    const result = await predict(api.models, model, excerpt, signal);
+    const result = await predict(api.models, model, excerpt, signal, sink, current);
     return current() ? result : null;
   } catch {
     return null;

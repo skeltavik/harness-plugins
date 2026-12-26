@@ -1,3 +1,4 @@
+import { collector, sampleKey } from "../shared/metrics.ts";
 import { allow, constant, contribute, defineFacet, deny } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationKey, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { defineExtension, GenerationTask, hook } from "@earendil-works/pi-roam/v1/worker";
@@ -7,12 +8,13 @@ import { next } from "./plugin.ts";
 import { claim, type Offer, sameTarget } from "./prediction.ts";
 
 export default defineFacet((host) => {
+  const samples = collector();
   let offer: Offer | undefined;
   contribute(host, next.id("turns"), self => {
     const settings = self.registry(SessionSettings);
     let requested: { main: ConversationKey; model: ModelChoice } | undefined;
     self.contribute(HarnessPlugins, [defineExtension({
-      name: next.id("replies"),
+      ...{ [sampleKey]: samples.read }, name: next.id("replies"),
       hooks: [hook(GenerationTask, {
         beforeRequest: (_request, api) => {
           const now = settings.value;
@@ -52,7 +54,7 @@ export default defineFacet((host) => {
     const settings = self.registry(SessionSettings);
     return {
       predict: async (request, ctx) =>
-        offer ? claim(offer, () => settings.value, conversation, request, ctx) : null,
+        offer ? claim(offer, () => settings.value, conversation, request, ctx, samples.sink) : null,
     };
   }, {
     admit: (_params, principal) => constant(principal.kind === "server" ? allow({}) : deny("server only")),

@@ -1,3 +1,4 @@
+import { collector, sampleKey } from "../shared/metrics.ts";
 import {
   allow, AssistantEntry, constant, contribute, defineFacet, deny, withAbortSignal, Workspace,
 } from "@earendil-works/pi-roam/v1";
@@ -64,6 +65,7 @@ export function firstPermission() {
 }
 
 export default defineFacet((host) => {
+  const samples = collector();
   const names = nameHistory();
   // Watch separately: the harness must not depend on a workspace hold.
   contribute(host, titles.id("names"), self => {
@@ -88,7 +90,7 @@ export default defineFacet((host) => {
     let eligible = false;
     const permission = firstPermission();
     self.contribute(HarnessPlugins, [defineExtension({
-      name: titles.id("opening"),
+      ...{ [sampleKey]: samples.read }, name: titles.id("opening"),
       hooks: [hook(GenerationTask, {
         beforeRequest: async (_request, api, ctx) => {
           const now = settings.value;
@@ -147,7 +149,7 @@ export default defineFacet((host) => {
                 sameModel(state.model, model) && names.matches(expected) && !signal.aborted;
             };
             claim = offerTitle({ conversation, answer: end.answer, person: input.author.person, model }, current,
-              closed => generateTitle(api.models, model, input.text, closed ? AbortSignal.any([signal, closed]) : signal));
+              closed => generateTitle(api.models, model, input.text, closed ? AbortSignal.any([signal, closed]) : signal, samples.sink, current));
             await host.root(async root => {
               const naming = await root.get(Naming, { session });
               await naming.request({ conversation, answer: end.answer, author: input.author, model, expected }, root);
