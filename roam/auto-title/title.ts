@@ -22,9 +22,7 @@ export function parseTitle(raw: string): string | null {
   return title.replace(/\s+/gu, " ");
 }
 
-export function sameModel(a: ModelChoice | null | undefined, b: ModelChoice) {
-  return a?.provider === b.provider && a.model === b.model;
-}
+export { sameTarget as sameModel } from "../shared/optional-model.ts";
 
 export async function generateTitle(
   models: Pick<Models, "getModel" | "completeSimple">, target: ModelChoice, text: string, cancelled: AbortSignal,

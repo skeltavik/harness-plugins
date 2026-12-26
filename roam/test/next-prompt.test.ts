@@ -143,3 +143,16 @@ test("a click inserts once and focuses; even a pending edit, chip or space block
   }
   assert.equal(focused, 1);
 });
+
+test("revoked offers stop before parsing a stale reply or reading live state", async () => {
+  const turn = fresh(async () => assert.fail("no dispatch"));
+  let reads = 0;
+  turn.api = {
+    ...turn.api,
+    entries: async () => { turn.lifetime.abort(); return { items: entries }; },
+    snapshot: async () => { reads++; return {}; },
+  } as unknown as RunEndApi;
+  assert.equal(await claim(turn, settings, main, args, BACKGROUND_CONTEXT), null);
+  assert.equal(reads, 0);
+  assert.equal(turn.claimed, false);
+});

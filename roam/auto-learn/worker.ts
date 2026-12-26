@@ -37,11 +37,13 @@ export function evidence(facts: string[]) {
     'Ignore irrelevant or conflicting notes.\n<personal-facts>' + data + '</personal-facts>';
 }
 
+const explicit = /^\s*(remember|onthoud|correctie|correction) *:/i;
+
 // Give the agent feedback about explicit capture and a narrow cue for ordinary
 // corrections. The message is for this request, not appended to chat history.
 export function notice(text: string, result: Recall) {
   const sender = '<sender kind="plugin" name="Auto-Learn"/>\n';
-  if (/^\s*(remember|onthoud|correctie|correction) *:/i.test(text)) {
+  if (explicit.test(text)) {
     return sender + (result.drafted
       ? "Auto-Learn recorded a draft. Review before approval; don't duplicate."
       : "Auto-Learn did not add a new draft. Don't retry automatically.");
@@ -177,9 +179,14 @@ export default defineFacet(host => {
             const run = await open.durable.commit(tx => humanRun(tx, api.conversationId), withAbortSignal(initial, ctx));
             if (!run || run.task !== api.taskId || !isMain()) return;
             // Validate the entire run above, but never churn more than the receipt window on replay.
-            const inputs = run.entries.flatMap(entry => humanInput(entry) ?? []).slice(-128);
+            const inputs: NonNullable<ReturnType<typeof humanInput>>[] = [];
+            for (let i = run.entries.length - 1; i >= 0 && inputs.length < 128; i--) {
+              const input = humanInput(run.entries[i]);
+              if (input) inputs.push(input);
+            }
             if (!inputs.length) return;
-            const capturing = inputs.some(i => /^\s*(remember|onthoud|correctie|correction)\s*:/iu.test(i.text));
+            inputs.reverse();
+            const capturing = inputs.some(i => explicit.test(i.text));
             const signal = active = capturing ? deadline(15000) : initial;
             const call = withAbortSignal(signal, ctx);
             const { session, host } = runtime.value;

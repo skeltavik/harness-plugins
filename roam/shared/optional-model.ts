@@ -3,11 +3,16 @@ import type { Models } from "@earendil-works/pi-roam/v1/worker";
 import { predictionOptions, predictionShape } from "../../pi/next-prompt/src/suggestion.ts";
 import { span, type Sink } from "./metrics.ts";
 
+export function sameTarget(a: ModelChoice | null | undefined, b: ModelChoice) {
+  return a?.provider === b.provider && a.model === b.model;
+}
+
 // One claim, one target, no retries. Authorisation and excerpt selection stay in the caller.
 export async function optionalText(models: Pick<Models,"getModel"|"completeSimple">, target: ModelChoice,
   parent: AbortSignal, operation: "model.title"|"model.next", systemPrompt: string, content: string,
   parse: (text: string) => string | null | undefined, sink?: Sink, current: () => boolean = () => true) {
   const end = span(sink,operation);
+  if (parent.aborted) { end("cancelled",0); return null; }
   const timeout = new AbortController();
   const signal = AbortSignal.any([parent,timeout.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;

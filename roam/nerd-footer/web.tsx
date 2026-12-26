@@ -33,6 +33,7 @@ import {
   isValidElement,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -203,6 +204,7 @@ function Figures({
   const root = useRef<HTMLDivElement>(null);
   const [cache, setCache] = useState<{ button: HTMLElement; text: string }>();
   useLayoutEffect(() => {
+    if (!opts.contextBar && !opts.cacheIcon) return;
     const node = root.current!;
     function sync() {
       const trigger = node.querySelector<HTMLElement>(
@@ -243,16 +245,14 @@ function Figures({
     });
     sync();
     return () => observer.disconnect();
-  }, []);
+  }, [opts.contextBar, opts.cacheIcon]);
   // Preserve the host's localized value. The cache trigger retains its own accessible label.
   const rate = Number(cache?.text.match(/\d+/)?.[0] ?? NaN);
-  const windowSize =
-    size && size > 0
-      ? new Intl.NumberFormat(lang, {
-          notation: "compact",
-          maximumFractionDigits: 1,
-        }).format(size)
-      : null;
+  const windowSize = useMemo(() =>
+    opts.contextBar && size && size > 0
+      ? new Intl.NumberFormat(lang, { notation: "compact", maximumFractionDigits: 1 }).format(size)
+      : null, [lang, opts.contextBar, size]);
+  const percent = useMemo(() => new Intl.NumberFormat(lang, { style: "percent" }), [lang]);
   const pressure = context
     ? context.pct > 90
       ? "low"
@@ -273,9 +273,7 @@ function Figures({
         windowSize &&
         createPortal(
           <span aria-hidden className={css.contextText} data-nerd-context="">
-            {new Intl.NumberFormat(lang, { style: "percent" }).format(
-              context.pct / 100,
-            )}
+            {percent.format(context.pct / 100)}
             <span className={css.capacity}>/{windowSize}</span>
           </span>,
           context.button,
@@ -319,18 +317,13 @@ function Limits({
 }) {
   const { t, locale } = useMessages(messages);
   const lang = locale ?? "en";
-  const clock = new Intl.DateTimeFormat(lang, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const reset = new Intl.DateTimeFormat(lang, {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  const fmt = new Intl.NumberFormat(lang, { style: "percent" });
+  const { clock, reset, fmt } = useMemo(() => ({
+    clock: new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit" }),
+    reset: new Intl.DateTimeFormat(lang, {
+      weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit",
+    }),
+    fmt: new Intl.NumberFormat(lang, { style: "percent" }),
+  }), [lang]);
   const percent = (left: number) => fmt.format(left / 100);
   function label(m: Meter) {
     if (m.period === "week" || m.period === "month") return t(m.period);

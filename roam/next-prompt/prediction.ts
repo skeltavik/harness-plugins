@@ -1,4 +1,4 @@
-import { optionalText } from "../shared/optional-model.ts";
+import { optionalText, sameTarget } from "../shared/optional-model.ts";
 import type { Sink } from "../shared/metrics.ts";
 import { AssistantEntry, type Context, type PersonId } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationKey, INPUT_ENTRY, inputAuthor, type ModelChoice, saidParts } from "@earendil-works/pi-roam/v1/harness";
@@ -15,7 +15,8 @@ export function excerptFor(entries: readonly EntryRecord[], person: PersonId): s
   const answer = entries[0];
   const reply = answer?.model?.[0];
   if (!answer || !AssistantEntry.is(answer) || reply?.role !== "assistant" || reply.stopReason !== "stop") return;
-  for (const entry of entries.slice(1)) {
+  for (let i = 1; i < entries.length; i++) {
+    const entry = entries[i];
     const input = entry.model?.[0];
     if (input?.role !== "user") continue;
     const author = inputAuthor(entry);
@@ -28,9 +29,7 @@ export function excerptFor(entries: readonly EntryRecord[], person: PersonId): s
   }
 }
 
-export function sameTarget(a: ModelChoice | null | undefined, b: ModelChoice): boolean {
-  return a?.provider === b.provider && a.model === b.model;
-}
+export { sameTarget };
 
 export async function predict(
   models: Pick<Models, "getModel" | "completeSimple">,
@@ -74,7 +73,9 @@ export async function claim(
   if (!current()) return null;
   try {
     const { items } = await api.entries({ order: "descending", minEntryId: turn.first }, 64, undefined, ctx);
-    if (items[0]?.id !== answer) return null;
+    // Another tab may already have won, or the model may have changed.
+    // Avoid parsing/redacting a reply or reading live state in that case.
+    if (items[0]?.id !== answer || turn.claimed || !current() || Date.now() > turn.expires) return null;
     const excerpt = excerptFor(items, person);
     if (!excerpt) return null;
     const live = await api.snapshot(LiveDoc, api.conversationId, ctx);

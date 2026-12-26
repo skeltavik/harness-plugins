@@ -609,8 +609,7 @@ export class Workloads {
     this.#notifying.add(job.id);
     this.#syncBusy();
     const author: InputAuthor = { kind: "plugin", plugin: asyncWorkloads.name, name: "Async Workloads" };
-    const text = `Background job ${job.id} finished with status ${job.status}. ` +
-      `Use async_workload with action "show" and id ${job.id} to read its latest output.`;
+    const text = `Job ${job.id}: ${job.status}. Output: async_workload action=show with this id.`;
     try {
       await open.submit(job.conversation, { text, requestId: job.requestId, author }, BACKGROUND_CONTEXT);
       if (!this.#closed) writeJob(this.#root, { ...job, notified: true });
