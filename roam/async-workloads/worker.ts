@@ -679,8 +679,8 @@ export default defineFacet((host) => {
       scope: "main",
       executionMode: "sequential",
       description:
-        "Start only on request: shell (bash), one non-interactive direct tool with exact args, or an agent on current model/tools. " +
-        "Give a short name. If asked to notify, set wake:true; don't poll. List, show tail or cancel by id/unique name. " +
+        "Start background jobs only on user request: shell (bash), one non-interactive direct tool with exact args, or an agent on current model/tools. " +
+        "Give a short name. If asked to notify, set wake:true for a completion summary. Never poll. List, show tail or cancel by id/unique name. " +
         "Show with wake changes notifications. Plugin jobs: status only. Local Node shells can outlive Roam.",
       parameters,
       async execute(args, api, context: Context) {

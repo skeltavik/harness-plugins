@@ -24,7 +24,7 @@ const guide = `Show an interactive answer, not duplicate prose. Simple facts: te
 Create with title and source: one component per line (max 48), double quotes, no root/JS/fences.
 Heading("Title"), Text("Note"), Slider($n,"Count",1,10,1,2), Number($b,"Bill",0,500,0.01,80), Metric("Each",$b/$n,"EUR"), Check($x,"Tax",0), Select($i,"Pick",["A","B"],0), Bars("Cost",["A","B"],[3,4],"EUR"), Line(same), Table(["A","B"],[[1,2]]), Flow(["A","B"]), Map([["Brussels",50.85,4.35]]).
 Slider/Number: min,max,step,default. Select zero-based; Check 0/1. Units optional. Earlier $inputs only; + - * / %, comparisons, ternary, Pow Min Max Round Abs. Edit with panel, base and source or append. Build large panels incrementally. Read via bram__intelligent_ui__panel__read.`;
-const brief = 'Interactive answer: title + source; session-visible, no secrets. One block per line, max 48, no JS/fences. Heading("Sales"), Text("Note"), Slider($n,"Count",1,10,1,2), Metric("Total",$n*4), Bars("Cost",["A","B"],[3,4]), Line, Table, Map, Flow, Check, Select, Number. Label example data. Update with panel, base and append or source. No duplicate prose.';
+const brief = 'Interactive answer: title + source; session-visible, no secrets. One block per line, max 48, no JS/fences. Heading("Sales"), Text("Note"), Slider($n,"Count",1,10,1,2), Metric("Total",$n*4), Bars("Cost",["A","B"],[3,4]), Line, Table, Map, Flow, Check, Select, Number. Real or labeled example data. Update with panel, base and append or source. No duplicate prose.';
 const render = defineTool({
 	name: "render_ui",
 	direct: true,
