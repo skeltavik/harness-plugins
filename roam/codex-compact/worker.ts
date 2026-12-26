@@ -53,14 +53,16 @@ export function hooks(session: () => SessionSettings | null | undefined, account
     return { main, target };
   }
 
-  async function resolve(api: Request, source: Pick<HookApi, "entries">, ctx: Context) {
+  async function resolve(api: Request, source: Pick<HookApi, "entries">, ctx: Context, control = false) {
     const id = api.conversationId;
     const agent = member(id);
     if (!agent) return;
     const { main } = agent;
-    // Main still needs its control tool on unsupported providers.
-    if (id !== main && !agent.target) {
+    // Freeze legacy command interpretation even on unsupported providers. Only
+    // an explicit main control needs settings there; no automatic replay.
+    if (!agent.target && (!control || id !== main)) {
       slots.delete(id);
+      if (id === main) await boundary?.(id, ctx);
       return;
     }
     let slot = slots.get(id);
@@ -78,7 +80,7 @@ export function hooks(session: () => SessionSettings | null | undefined, account
       const policy = await readMain(main, parent, ctx);
       settings = { ...local, enabled: policy.enabled, cap: policy.cap, reset: policy.reset };
     }
-    const ref = (await api.agent(ctx)).model;
+    const ref = agent.target && (await api.agent(ctx)).model;
     const current = member(id);
     if (current?.main !== main || slots.get(id) !== slot) return;
     const { target } = current;
@@ -101,9 +103,13 @@ export function hooks(session: () => SessionSettings | null | undefined, account
       return slots.get(id)?.current === state && now?.account === target.account &&
         now.provider === target.provider && now.id === target.id;
     };
-    const signal = AbortSignal.any([AbortSignal.timeout(120000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+    let signal: AbortSignal | undefined;
     const route: Route = {
-      model: eligible, valid, models: api.models, signal,
+      model: eligible, valid, models: api.models,
+      // No timeout or parent listener on the normal non-maintenance path.
+      get signal() {
+        return signal ??= AbortSignal.any([AbortSignal.timeout(120000), ...(ctx.abortSignal ? [ctx.abortSignal] : [])]);
+      },
       record: record && (usage => record(api, eligible, usage, ctx)),
     };
     return { route, settings, state, slot };
@@ -123,6 +129,10 @@ export function hooks(session: () => SessionSettings | null | undefined, account
     async beforeProviderRequest({ payload, model }, api, ctx) {
       const pending = slots.get(api.conversationId)?.attempt;
       if (!pending || pending.task !== api.taskId) return;
+      // With nothing queued, due or reusable, don't re-read agent and policy
+      // or walk the provider payload. Revalidate every real maintenance attempt.
+      const { queued, cache } = pending.state;
+      if (!pending.due && !queued && !cache.prefix && !cache.boundary) return;
       const r = await resolve(api, api, ctx);
       if (!r?.route || r.state !== pending.state || !r.settings.enabled || r.state.paused || !sameRoute(r.route, model)) return;
       const body = checked(payload, model.id);
@@ -228,7 +238,7 @@ export function hooks(session: () => SessionSettings | null | undefined, account
           }, ctx);
           if (action !== "threshold") slots.clear();
         }
-        const result = await resolve(api, source, ctx);
+        const result = await resolve(api, source, ctx, true);
         if (!result) throw invalid("args", "Conversation is not available.");
         const { settings, state, route } = result;
         const limit = route && threshold(route.model.contextWindow, settings.cap);

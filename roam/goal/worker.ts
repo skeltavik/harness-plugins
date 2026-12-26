@@ -9,7 +9,7 @@ import {
 import { answered, defineTool, HarnessPlugins, type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
 import { GuardMode, GoalStatus, Reading } from "./contract.ts";
-import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, prompt, reading, reduce } from "./engine.ts";
+import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, monitoring, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
 
 // Persist the start entry id, not a second copy of the objective. Rehydrate
@@ -80,7 +80,7 @@ export function handlers(read: ReturnType<typeof history>, main: (id: Conversati
       const now = await current(api, ctx);
       if (!now) return;
       // The final answer isn't committed until AFTER onYield. Include it exactly once.
-      const next = meter(reduce(now.log, answerEvent(answer)), now.first);
+      const next = meter(reduce(now.log, answerEvent(answer, monitoring(now.log.state))), now.first);
       if (next?.status === "active") return { kind: "continue", continue: FOLLOW };
     },
   };

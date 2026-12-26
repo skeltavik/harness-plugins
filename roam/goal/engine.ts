@@ -1,4 +1,4 @@
-import { defineEntry, type AssistantMessage, type EntryRecord } from "@earendil-works/pi-roam/v1/worker";
+import { defineEntry, type AssistantMessage, type EntryRecord, type Message } from "@earendil-works/pi-roam/v1/worker";
 import { INPUT_ENTRY, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import { goal } from "./plugin.ts";
 import { observe, signature, warning, type Progress, type Signal, type Guard } from "./progress.ts";
@@ -41,8 +41,10 @@ export function parse(text: string): Command | undefined {
 // new segment so idle time between the last answer and a resume never counts.
 type State = Meter & { missingAnswers?:number; reportedToolTokens?:number; unreportedTools?:number; progress?:Progress; start: number; armed: number; elapsedMs: number; lastAt: number };
 export type Log = { state?: State; command?: { id: number; kind: Command["kind"]; note?: string } };
-type Event = { kind: "person"; id: number; at?: number; command?: Command } |
-  { kind: "reset" | "follow" } |
+type ModelEntry = Extract<Message, {role: "assistant" | "toolResult"}>;
+type Event = { kind: "model"; message: ModelEntry } |
+  { kind: "person"; id: number; at?: number; command?: Command } |
+  { kind: "reset" } | { kind: "follow" } |
   { kind:"tool"; observation:Signal; reported?:number } |
   { kind: "answer"; observation?:Signal; missing?:boolean; at?: number; tokens: number; signal?: "complete" | "blocked" };
 
@@ -56,29 +58,42 @@ function reported(u: AssistantMessage["usage"] | undefined) {
   return Number.isSafeInteger(total) ? total : undefined;
 }
 
-export function answerEvent(message: AssistantMessage): Extract<Event, {kind:"answer"}> {
-  const text = message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim();
-  const result = /(?:^|\n)Goal: (complete|blocked)$/i.exec(text)?.[1]?.toLowerCase();
+export function monitoring(s: Log["state"]) {
+  return s?.guard === "warn" || s?.guard === "pause";
+}
+
+export function answerEvent(message: AssistantMessage, monitor = true): Extract<Event, {kind:"answer"}> {
   const calls = message.content.filter(c => c.type === "toolCall");
   const tools = calls.length > 0;
-  const observation:Signal|undefined = tools ? {kind:"call",key:calls.length===1
-    ? signature(JSON.stringify([calls[0].name,calls[0].arguments])) : undefined}
-    : message.stopReason==="stop" ? {kind:"reply",key:signature(text)} : undefined;
+  const final = !tools && message.stopReason === "stop";
+  const text = final ? message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim() : "";
+  const result = /(?:^|\n)Goal: (complete|blocked)$/i.exec(text)?.[1]?.toLowerCase();
+  const observation: Signal | undefined = !monitor ? undefined
+    : tools ? {kind:"call", key:calls.length===1 ? signature(JSON.stringify([calls[0].name,calls[0].arguments])) : undefined}
+    : final ? {kind:"reply", key:signature(text)} : undefined;
   const tokens = reported(message.usage) ?? 0;
   return { kind: "answer", observation, tokens, missing:tokens===0, at: message.timestamp + Math.round(message.durationMs ?? 0),
-    signal: !tools && message.stopReason === "stop" && (result === "complete" || result === "blocked") ? result : undefined };
+    signal: result === "complete" || result === "blocked" ? result : undefined };
+}
+
+function modelEvent(message: ModelEntry, monitor: boolean): Extract<Event, {kind:"tool" | "answer"}> {
+  if (message.role === "assistant") return answerEvent(message, monitor);
+  const changed = !["goal", "todo", "async_workload"].includes(message.toolName);
+  const error = monitor && message.isError
+    ? signature(message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("")) : undefined;
+  return { kind:"tool", reported:reported(message.usage), observation:{kind:"result", changed, error} };
 }
 
 // Never treat a mention, chat digest, tool output, plugin send or subagent report as a command.
-export function event(entry: EntryRecord, legacyThrough = 0): Event | undefined {
+export function event(entry: EntryRecord, legacyThrough = 0, newestPage = false): Event | undefined {
   if (GoalEntry.is(entry)) return { kind: "person", id: entry.id, ...entry.data };
   if (entry.kind === "pi.reset") return { kind: "reset" };
   const message = entry.model?.[0];
-  if (entry.kind === "pi.assistant" && message?.role === "assistant") return answerEvent(message);
-  if (entry.kind==="pi.tool-result" && message?.role==="toolResult") {
-    const changed=!["goal","todo","async_workload"].includes(message.toolName);
-    return {kind:"tool",reported:reported(message.usage),observation:{kind:"result",changed,
-      error:message.isError ? signature(message.content.flatMap(c=>c.type==="text"?[c.text]:[]).join("")) : undefined}};
+  if ((entry.kind === "pi.assistant" && message?.role === "assistant") ||
+      (entry.kind === "pi.tool-result" && message?.role === "toolResult")) {
+    // When scanning backwards we don't know the guard until we reach the control.
+    // Hold at most one page of messages, never persist them in state.
+    return newestPage ? { kind:"model", message } : modelEvent(message, true);
   }
   if (message?.role !== "user") return;
   if (entry.kind === "pi.user" && message.content === FOLLOW) return { kind: "follow" };
@@ -117,8 +132,8 @@ export function reduce(log: Log, e: Event): Log {
   }
   if (!s || s.status !== "active") return log;
   if (e.kind === "follow") return { ...log, state: { ...s, rounds: s.rounds + 1 } };
-  if (e.kind!=="answer" && e.kind!=="tool") return log;
-  const progress = s.guard && s.guard!=="off" && e.observation ? observe(s.progress??{},e.observation) : s.progress;
+  if (e.kind === "model") e = modelEvent(e.message, monitoring(s));
+  const progress = monitoring(s) && e.observation ? observe(s.progress??{},e.observation) : s.progress;
   const alert=progress && warning(progress);
   const guarded=s.guard==="pause" && alert?.pause;
   const updated={...s,progress,warning:alert?.reason};

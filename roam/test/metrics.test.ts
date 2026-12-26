@@ -4,6 +4,7 @@ import { collector, span, type Sink } from "../shared/metrics.ts";
 
 test("worker samples are bounded, detached and do not forward extra fields", () => {
   const {sink,read}=collector(2);
+  assert.ok(sink);
   const data={operation:"goal.history",outcome:"ok",count:2,ms:4,message:"PRIVATE FIXTURE"} as const;
   sink(data); sink(data);
   let t=1;
@@ -26,12 +27,14 @@ import {sampleKey} from "../shared/metrics.ts";
 test("diagnostics are local, bounded and aggregated without personal data",()=>{
   const agent={tools:[{name:"PRIVATE",description:"sensitive",parameters:{}}],sections:["private/path"]};
   const m=collector(3);
+  assert.ok(m.sink);
   const ext={value:{[sampleKey]:m.read}};
   assert.equal(diagnostics([ext],agent,true).state,"disabled");
   assert.equal(diagnostics([],agent).state,"unavailable");
   assert.equal(diagnostics([ext],agent).state,"empty");
   for(const ms of [3,20,7,10])m.sink({operation:"model.title",ms,count:1,outcome:"timeout"});
   const personal=collector();
+  assert.ok(personal.sink);
   personal.sink({operation:"memory.recall",ms:4,count:22,outcome:"ok"});
   const report=diagnostics([ext,ext,{value:{[sampleKey]:personal.read}}],agent);
   assert.equal(report.state,"partial");
@@ -40,4 +43,11 @@ test("diagnostics are local, bounded and aggregated without personal data",()=>{
   assert.equal(report.groups[0].p95,20);
   assert.equal(report.groups[0].timeouts,3);
   assert.doesNotMatch(JSON.stringify(report),/memory|private|sensitive/i);
+});
+
+test("zero-capacity collectors bypass timing and storage", () => {
+  const {sink, read} = collector(0);
+  assert.equal(sink, undefined);
+  span(sink, "goal.history", () => assert.fail("clock called"))("ok");
+  assert.deepEqual(read(), {rows: [], dropped: 0});
 });

@@ -6,21 +6,30 @@ import {
 import { loadSkill } from "../../pi/dynamic-context/src/core.ts";
 import { switches, Tools } from "./contract.ts";
 import { dynamic } from "./plugin.ts";
-import { compact, skills } from "./skills.ts";
+import { indexRenderer, skills } from "./skills.ts";
 
 const loader = switches[0];
 
 // Only wrap a single, uncontested skills source. Never undo another plugin's filtering.
 function source(agent: Agent) {
   if (!agent.tools.some(t => t.name === loader) || !agent.callable.some(t => t.name === "read")) return;
-  const owner = agent.extensions.find(e => e.name === Tools.name);
-  if (!owner?.tools?.some(t => t.name === loader)) return;
-  const sections = agent.extensions.flatMap(e => e.sections ?? []).filter(s => s.key === "skills");
-  const wraps = agent.extensions.flatMap(e => e.wraps ?? []).filter(w => w.kind === "section" && w.section === "skills");
-  if (sections.length !== 1 || wraps.length !== 1) return;
-  if (!agent.extensions.some(e => e.name === dynamic.id("index"))) return;
-  const host = agent.extensions.find(e => e.name === "pi.prompt.skills");
-  if (host?.sections?.includes(sections[0])) return sections[0];
+  let owner = false, ours = false;
+  const index = dynamic.id("index");
+  let section;
+  for (const ext of agent.extensions) {
+    if (ext.name === Tools.name) owner = !!ext.tools?.some(t => t.name === loader);
+    for (const s of ext.sections ?? []) {
+      if (s.key !== "skills") continue;
+      if (section || ext.name !== "pi.prompt.skills") return;
+      section = s;
+    }
+    for (const w of ext.wraps ?? []) {
+      if (w.kind !== "section" || w.section !== "skills") continue;
+      if (ext.name !== index || ours) return;
+      ours = true;
+    }
+  }
+  if (owner && ours) return section;
 }
 
 function loaderTool(enabled: () => boolean) {
@@ -50,13 +59,14 @@ function loaderTool(enabled: () => boolean) {
 
 export default defineFacet((_host, self) => {
   let enabled = () => false;
+  const renderIndex = indexRenderer();
   self.contribute(HarnessPlugins, [defineExtension({
     name: dynamic.id("index"),
     wraps: [wrapSection("skills", base => ({
       ...base,
       async render(input, context) {
         const original = await base.render(input, context);
-        return enabled() && source(input.agent) === base ? compact(original) : original;
+        return enabled() && source(input.agent) === base ? renderIndex(input.conversationId, original) : original;
       },
     }))],
   })]);

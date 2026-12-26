@@ -15,11 +15,11 @@ export function sourceOf(ext: object): Source | undefined {
 
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
 export function collector(capacity = 256) {
-  const disabled=process.env.HARNESS_METRICS==="off";
+  const disabled = process.env.HARNESS_METRICS === "off" || capacity <= 0;
   const rows: Row[] = [];
   let dropped = 0;
   const sink: Sink = ({operation,outcome,ms,count:n,tokens,micros}) => {
-    if (disabled || capacity<=0 || !operations.includes(operation) || !outcomes.includes(outcome)) return;
+    if (!operations.includes(operation) || !outcomes.includes(outcome)) return;
     if (rows.length >= capacity) { rows.shift(); dropped++; }
     // Never spread a caller-supplied object: no ids, notes, arbitrary strings or errors.
     rows.push({operation,outcome,ms:count(Math.round(ms)),count:count(n),
@@ -27,14 +27,18 @@ export function collector(capacity = 256) {
       ...(micros !== undefined && count(micros)===micros ? {micros} : {})});
   };
   const read: Source = () => ({dropped,rows:rows.map(r=>({...r}))});
-  return { sink, read };
+  return { sink: disabled ? undefined : sink, read };
 }
 
-export function span(sink: Sink | undefined, operation: Operation, clock=()=>performance.now()) {
-  const start = sink ? clock() : 0;
+type End = (outcome: Outcome, n?: number, usage?: { totalTokens?: number; cost?: { total?: number } }) => void;
+const noop: End = () => {};
+
+export function span(sink: Sink | undefined, operation: Operation, clock=()=>performance.now()): End {
+  if (!sink) return noop;
+  const start = clock();
   let closed = false;
-  return (outcome: Outcome, n=1, usage?: { totalTokens?: number; cost?: { total?: number } }) => {
-    if (!sink || closed) return;
+  return (outcome, n=1, usage) => {
+    if (closed) return;
     closed = true;
     try {
       const cost = usage?.cost?.total;

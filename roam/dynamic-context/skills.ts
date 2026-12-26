@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { skillIndex } from "../../pi/dynamic-context/src/core.ts";
 
 // Roam v1 exposes the rendered skills section, not the prompt plugin's private skill list.
@@ -11,6 +12,7 @@ const header = [
 const footer = "</available_skills>";
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", apos: "'", quot: '"' };
 function decode(value: string) {
+  if (!value.includes("&")) return value;
   return value.replace(/&(amp|lt|gt|apos|quot);/g, (_, key: string) => entities[key]);
 }
 
@@ -37,4 +39,19 @@ export function skills(text: string | undefined) {
 export function compact(text: string | undefined) {
   const entries = skills(text);
   return entries ? skillIndex(entries.values()) : text;
+}
+
+// The base section is always rendered again, with current grants. Cache only
+// one compact output, never a path, parsed catalog or unreadable fallback.
+// Hash the exact UTF-16 code units (even malformed surrogate pairs).
+export function indexRenderer() {
+  let last: { id: number; digest: string; index: string } | undefined;
+  return (id: number, text: string | undefined) => {
+    if (!text?.startsWith(header) || text.length > 256 * 1024) return compact(text);
+    const digest = createHash("sha256").update(text, "utf16le").digest("hex");
+    if (last?.id === id && last.digest === digest) return last.index;
+    const index = compact(text);
+    last = index && index !== text ? { id, digest, index } : undefined;
+    return index;
+  };
 }

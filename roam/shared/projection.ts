@@ -41,7 +41,7 @@ export function durablePoints<T>(kind:string, open:()=>OpenHarness|undefined,
 }
 
 export function projection<T,E>(options:{
-  initial:()=>T; decode:(row:EntryRecord,through:number)=>E|undefined;
+  initial:()=>T; decode:(row:EntryRecord,through:number,newestPage:boolean)=>E|undefined;
   stop:(event:E)=>boolean; important:(event:E)=>boolean; reduce:(state:T,event:E)=>T;
   points?:Checkpoints<T>; sink?:Sink; operation:"goal.history"|"compact.history";
 }) {
@@ -76,7 +76,9 @@ export function projection<T,E>(options:{
             last??=row.id;
             if (row.id===old?.last) { base=old.value; anchored=true; break scan; }
             count++;
-            const event=options.decode(row,through);
+            // Only the newest page may defer expensive decoding until reduction.
+            // Older pages must be reduced to small events during a cold scan.
+            const event=options.decode(row,through,pages===1);
             if (event===undefined) continue;
             events.push(event);
             important ||= options.important(event);

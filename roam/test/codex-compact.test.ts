@@ -479,3 +479,21 @@ test("a real Roam subagent on a non-Codex provider still answers and cannot chan
     } finally { await h.close(ctx); }
   } finally { await server.close(ctx); }
 });
+
+test("small requests without a checkpoint never reread history at the provider boundary", async () => {
+  const w = world();
+  let pages = 0, agents = 0;
+  const api = { ...w.api,
+    entries: (...args: Parameters<HookApi["entries"]>) => { pages++; return w.api.entries(...args); },
+    agent: (...args: Parameters<HookApi["agent"]>) => { agents++; return w.api.agent(...args); },
+  };
+  await w.generation.beforeRequest!({ messages }, api, ctx);
+  assert.equal(await w.generation.beforeProviderRequest!({ payload: body, model: sent }, api, ctx), undefined);
+  assert.deepEqual([pages, agents], [1, 1]);
+  const settings = { known:true, ended:false, main:key(1), conversations:new Map(), model:choice(), location:null } as const;
+  let boundaries = 0;
+  const inactive = hooks(() => settings, () => undefined, () => undefined, undefined, async () => ++boundaries);
+  await inactive.generation.beforeRequest!({ messages }, api, ctx);
+  assert.equal(boundaries, 1); // still freeze the legacy cutoff on first use
+  assert.deepEqual([pages, agents], [1, 1]);
+});

@@ -9,7 +9,10 @@ export type Signal = {kind:"reply"; key:string} | {kind:"call"; key?:string} |
 
 // Compare only bounded signatures. No text, tool arguments or output in the projection.
 export function signature(text:string) {
-  return createHash("sha256").update(text.replace(/\s+/gu," ").trim()).digest("hex").slice(0,32);
+  // A single ASCII space is already canonical. Avoid rebuilding long tool
+  // arguments word by word, while keeping existing checkpoint keys stable.
+  const normalized = text.replace(/\s{2,}|[^\S ]/gu, " ").trim();
+  return createHash("sha256").update(normalized).digest("hex").slice(0,32);
 }
 
 export function observe(p:Progress, signal:Signal):Progress {

@@ -5,7 +5,7 @@ import { catalog } from "./catalog.ts";
 import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
 import { owner, testServer, testHarness, TEST_MODEL_PROVIDER } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage as reply, fauxToolCall, type FauxResponseStep } from "@earendil-works/pi-roam/v1/worker";
-import { answerEvent, FOLLOW, meter, parse, reading, reduce, type Log } from "../goal/engine.ts";
+import { answerEvent, GoalEntry, FOLLOW, meter, parse, reading, reduce, type Log } from "../goal/engine.ts";
 import { goalPoints, history } from "../goal/worker.ts";
 import { SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
@@ -311,4 +311,30 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       assert.deepEqual(h.errors,[]);
     } finally {await h.close(ctx)}
   } finally {await server.close(ctx)}
+});
+
+test("ordinary turns and unguarded goals never serialize tool arguments on the hot path", async () => {
+  for (const guard of [undefined, "off", "warn"] as const) {
+    let serialized = 0;
+    const call = fauxToolCall("write", {});
+    Object.defineProperty(call.arguments, "body", { enumerable: true, get() { serialized++; return "content"; } });
+    const data = { command: { kind: "start", objective: "test", guard, budget: null } };
+    const rows = [
+      { id: 2, kind: "pi.assistant", model: [reply([call], { stopReason: "toolUse" })], conversationId: 1 },
+      { id: 1, kind: guard ? GoalEntry.kind : "pi.user", data, conversationId: 1 },
+    ] as unknown as import("@earendil-works/pi-roam/v1/worker").EntryRecord[];
+    const read = history();
+    const log = await read(rows[0].conversationId, { entries: async () => ({ items: rows }) }, ctx);
+    assert.equal(log.state?.status, guard ? "active" : undefined);
+    assert.equal(serialized, guard === "warn" ? 1 : 0);
+  }
+});
+
+test("signature whitespace normalization stays compatible with stored progress", async () => {
+  const { signature } = await import("../goal/progress.ts");
+  const { createHash } = await import("node:crypto");
+  for (const text of ["", "hi   there", " \t \n ", "\tfoo\u00a0bar \r\n\tbaz", "a b c d", "文字 👩‍💻"]) {
+    const old = createHash("sha256").update(text.replace(/\s+/gu, " ").trim()).digest("hex").slice(0,32);
+    assert.equal(signature(text), old);
+  }
 });

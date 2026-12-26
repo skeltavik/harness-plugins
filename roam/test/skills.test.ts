@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compact, skills } from "../dynamic-context/skills.ts";
+import { compact, indexRenderer, skills } from "../dynamic-context/skills.ts";
 
 const row = `  <skill>
     <name>project</name>
@@ -34,4 +34,16 @@ test("unknown formats and ambiguous catalogs keep the original prompt, never a p
     assert.equal(skills(text), undefined);
     assert.equal(compact(text), text);
   }
+});
+
+test("only identical rendered catalogs can reuse a compact index, never a path", () => {
+  const render = indexRenderer();
+  const changed = original.replace("Make things", "Other things");
+  assert.equal(render(1, original), compact(original));
+  assert.equal(render(1, original), compact(original));
+  assert.equal(render(1, undefined), undefined);
+  assert.equal(render(1, changed), compact(changed));
+  assert.equal(render(2, original), compact(original));
+  assert.equal(render(2, changed + "!"), changed + "!");
+  assert.equal(render(1, changed.replace("/work", "relative")), changed.replace("/work", "relative"));
 });
