@@ -438,6 +438,17 @@ test("migration keeps previous settings and a paused objective, but never reinte
       }
       await h.restart(ctx);
       await inspect();
+      const original=process.env.HARNESS_CHECKPOINTS;
+      try {
+        process.env.HARNESS_CHECKPOINTS="off";
+        await h.restart(ctx);
+        await inspect();
+      } finally {
+        if(original===undefined)delete process.env.HARNESS_CHECKPOINTS;
+        else process.env.HARNESS_CHECKPOINTS=original;
+      }
+      await h.restart(ctx);
+      await inspect();
       assert.deepEqual(h.errors, []);
     } finally { await h.close(ctx); }
   } finally { await server.close(ctx); }

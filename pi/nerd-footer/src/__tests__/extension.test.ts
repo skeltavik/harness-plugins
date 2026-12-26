@@ -7,14 +7,7 @@ import { GitStatusProvider } from "../providers/git.ts";
 import { loadSettings } from "../settings.ts";
 import { SYMBOLS } from "../symbols.ts";
 
-mock.module("@earendil-works/pi-tui", () => ({
-	visibleWidth: (text: string) => text.length,
-	truncateToWidth: (text: string, maxWidth: number, ellipsis = "…") => {
-		if (text.length <= maxWidth) return text;
-		return text.slice(0, Math.max(0, maxWidth - ellipsis.length)) + ellipsis;
-	},
-}));
-
+// Use the real width helpers: Bun module mocks leak into sibling rendering tests.
 mock.module("@earendil-works/pi-coding-agent", () => ({
 	CustomEditor: class MockCustomEditor {
 		borderColor = (s: string) => s;

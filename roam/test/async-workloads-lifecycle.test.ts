@@ -250,3 +250,20 @@ test("worker plugin jobs use the queue, cancel on request, and keep private outp
   for (const j of listJobs(root)) assert.equal(readOutput(root, j.id), "");
   assert.deepEqual(requests, []);
 });
+
+test("two sessions: cancelling one task leaves the other running and delivers only its wake",async t=>{
+  const a=fixture(t),b=fixture(t);
+  const left=a.start(),right=b.start();
+  const cancel=left.enqueue(shell);
+  right.enqueue({...shell,wake:true});
+  await until(()=>a.running.length===1 && b.running.length===1);
+  left.cancel({id:cancel.id});
+  a.running[0].finish();
+  await until(a.idle);
+  assert.equal(b.idle(),false);
+  b.running[0].finish();
+  await until(()=>b.idle() && b.requests.length===1);
+  assert.equal(a.requests.length,0);
+  assert.equal(listJobs(a.root)[0].status,"cancelled");
+  assert.equal(listJobs(b.root)[0].status,"done");
+});

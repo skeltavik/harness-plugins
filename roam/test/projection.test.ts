@@ -28,9 +28,10 @@ test("checkpoint replay equals full replay, bounded on restart and independent o
     assert.equal(calls,expected);
   };
   await check(313); await check(1); assert.equal(writes,1);
-  total+=33; await check(2);
+  total+=32; await check(2); total++; await check(2);
   total+=128; crash=true; await check(6);
   crash=false; await check(6); await check(1);
+  total+=10000; await check(313); await check(1);
   await check(Math.ceil(total/32),2 as ConversationId);
   docs.set(id,{last:999999 as Point<number>["last"],value:-1,through:0});
   await check(1+Math.ceil(total/32));

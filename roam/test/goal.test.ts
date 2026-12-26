@@ -122,6 +122,10 @@ test("real Roam worker, scripted model: continuation, completion, pause, restart
         assert.equal(saved?.value.state?.objective,"Build it");
         assert.equal(saved?.value.state?.status,"complete");
         assert.equal(saved?.value.state?.rounds,1);
+        assert.ok(saved && saved.last>1);
+        const points=goalPoints(()=>harness);
+        await points.save(main.id,{...saved,last:(saved.last-1) as typeof saved.last,value:{}},ctx);
+        assert.deepEqual(await points.load(main.id,ctx),saved);
       }
       const root = await (await h.harness(ctx)).durable.root(ctx);
       const entries = (await root.entries({}, 20, undefined, ctx)).items;
@@ -244,4 +248,67 @@ test("coverage on replay: main answers only, separate tool receipt and missing u
     assert.deepEqual(reading(log,1,1)?.coverage,{scope:"main-answers",missingAnswers:1,reportedToolTokens:7,
       unreportedTools:1,overrun:4,otherRequests:"unattributed"});
   }
+});
+
+test("release: no-goal restart, checklist, error recovery, native compaction, restart and explicit resume",async t=>{
+  const {repo}=await catalog(t);
+  const server=await testServer({plugins:[repo,TEST_MODEL_PROVIDER]},ctx);
+  try{
+    const h=await testHarness(server,{plugins:["goal","codex-compact","todos"].map(name=>join(repo,"roam",name)),settings:"agent thing"},ctx);
+    try {
+      const first=await (await h.harness(ctx)).durable.root(ctx);
+      await first.commit(async tx=>{
+        for(let i=0;i<256;i++)await tx.appendEntry(first.id,{kind:"fixture.history",data:{i}});
+      },ctx);
+      for(let i=0;i<2;i++){
+        h.respond([reply("Normal.")]);
+        assert.equal((await h.ask("Hello",ctx)).status,"done");
+        await h.restart(ctx);
+      }
+      const root=await (await h.harness(ctx)).durable.root(ctx);
+      assert.equal((await history()(root.id,root,ctx)).state,undefined);
+      const call=(name:string,args:Parameters<typeof fauxToolCall>[1])=>{
+        const msg=reply([fauxToolCall(name,args)],{stopReason:"toolUse"});
+        return msg;
+      };
+      h.respond([call("goal",{action:"start",objective:"release",guard:"warn"}),
+        call("todo",{items:[{text:"check",status:"in_progress"}]}),
+        call("goal",{action:"start",objective:" "}),
+        call("todo",{items:[{text:"check",status:"completed"}]}),
+        call("goal",{action:"pause"}),reply("Waiting.")]);
+      assert.equal((await h.ask("Work until pause",ctx)).status,"done");
+      assert.deepEqual(h.results().slice(-5).map(r=>!!r.isError),[false,false,true,false,false]);
+      const state=(await history()(root.id,root,ctx)).state!;
+      const receipts=async (source:typeof root,after:number)=>{
+        const rows=(await source.entries({order:"descending"},64,undefined,ctx)).items;
+        return rows.filter(r=>r.id>after && r.model?.[0]?.role==="assistant").slice(1)
+          .map(r=>r.model?.[0]).flatMap(m=>m?.role==="assistant"?[m.usage.totalTokens]:[]);
+      };
+      // The scripted provider estimates usage on dispatch, not from the supplied reply.
+      const before=await receipts(root,state.start);
+      assert.equal(before.length,4);
+      assert.equal(state.used,before.reduce((a,b)=>a+b,0));
+      assert.equal(state.status,"paused");
+      const {CompactionTask}=await import("@earendil-works/pi-roam/v1/worker");
+      await root.configure({compaction:{keepRecentTokens:1}},ctx);
+      h.respond([reply("Portable summary")]);
+      const id=await root.commit(tx=>tx.createTask(CompactionTask,{reason:"threshold"},
+        {ownership:{kind:"conversation"},background:true}),ctx);
+      const store=(await h.harness(ctx)).durable;
+      const {outcome}=(await store.waitForTask(id,ctx)).state;
+      assert.ok(outcome.status==="completed" && outcome.result.submissionId);
+      assert.ok((await (await store.submission(outcome.result.submissionId,ctx))!.wait(ctx)).entry);
+      await h.restart(ctx);
+      h.respond([call("goal",{action:"resume"}),call("goal",{action:"complete"}),reply("Verified.")]);
+      assert.equal((await h.ask("Resume",ctx)).status,"done");
+      const fresh=await (await h.harness(ctx)).durable.root(ctx);
+      const end=(await history()(fresh.id,fresh,ctx)).state!;
+      assert.equal(end.status,"complete");
+      const after=await receipts(fresh,end.armed);
+      assert.equal(after.length,1);
+      assert.equal(end.used,state.used+after[0]);
+      assert.equal(JSON.parse(h.results().at(-1)!.text).goal.meter.used,end.used);
+      assert.deepEqual(h.errors,[]);
+    } finally {await h.close(ctx)}
+  } finally {await server.close(ctx)}
 });

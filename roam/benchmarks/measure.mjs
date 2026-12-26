@@ -18,7 +18,7 @@ for (const project of [history,controls]) for (const size of [0,32,33,1000,10000
   const cases = new Map();
   for (let pass = full ? -5 : 0; pass < report.samples; pass++) {
     let calls=0, items=0, total=size;
-    const api={entries:async ({minEntryId=1},n,i=total)=>{
+    const api={entries:async ({minEntryId=1,maxEntryId=total},n,i=Math.min(total,maxEntryId))=>{
       calls++;
       const rows=Array.from({length:Math.min(n,i-minEntryId+1)},(_,k)=>({id:i-k,kind:"pi.tool",conversationId:1}));
       items+=rows.length;
@@ -77,4 +77,3 @@ try {
 } finally {await t.close(ctx);await finish()}
 if (full) report.peakRssKiB = process.resourceUsage().maxRSS;
 console.log(JSON.stringify(report,null,2));
-

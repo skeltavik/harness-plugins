@@ -174,3 +174,18 @@ test("incomplete translations never authorize a promotion", () => {
   const a = "I prefer short replies.";
   assert.equal(consolidate(s,b,review(a,a),3,undefined,true).nodes[0].status,"pending");
 });
+
+test("release: human correction after conflicting Dreaming evidence is the only recalled fact",()=>{
+  const {s,b}=start();
+  const a="I prefer short answers.",z="I prefer detailed answers.";
+  const batch=review(a,a,z);
+  batch.findings[2].vetoOnly=true;
+  const draft=consolidate(s,b,batch,3);
+  assert.deepEqual(processInput(draft,"answers",4).facts,[]);
+  const id=draft.nodes[0].id;
+  const fixed=change(draft,{action:"edit",id,text:z,revision:draft.revision},5)!;
+  const approved=change(fixed,{action:"approve",id,revision:fixed.revision},6)!;
+  const facts=processInput(structuredClone(approved),"detailed answers",7).facts;
+  assert.equal(facts.length,1);
+  assert.match(JSON.stringify(facts),/detailed answers/);
+});

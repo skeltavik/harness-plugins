@@ -127,3 +127,17 @@ test("an opening that was opted out cannot be authorized by a later preference c
   assert.equal(await unavailable(async () => { throw Error("not available"); }), false);
   assert.equal(await unavailable(check), false);
 });
+
+import {optionalText} from "../shared/optional-model.ts";
+test("parallel title and next prompt discard both late responses after a model switch",async()=>{
+  let modelCurrent=true,calls=0;
+  const gate=Promise.withResolvers<void>();
+  const both=(["model.title","model.next"] as const).map(operation=>optionalText({
+    getModel:()=>model,completeSimple:async()=>{calls++;await gate.promise;return fauxAssistantMessage("late");},
+  },target,new AbortController().signal,operation,"system","input",text=>text,undefined,()=>modelCurrent));
+  assert.equal(calls,2);
+  modelCurrent=false;
+  gate.resolve();
+  assert.deepEqual(await Promise.all(both),[null,null]);
+  assert.equal(calls,2);
+});

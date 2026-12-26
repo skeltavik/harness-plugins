@@ -49,15 +49,16 @@ export function projection<T,E>(options:{
   return async (id:ConversationId, source:Source, through:number, ctx:Context):Promise<T> => {
     const end=span(options.sink,options.operation);
     let pages=0, failed=false;
-    const points=options.points;
+    const points=process.env.HARNESS_CHECKPOINTS==="off" ? undefined : options.points;
     const warm=cache?.id===id && cache.through===through ? cache : undefined;
     let old:Point<T>|undefined=warm;
     try {
+      ctx.abortSignal?.throwIfAborted();
       if (!old && points) {
         try {
           const saved=await points.load(id,ctx);
           if (saved?.through===through) old=saved;
-        } catch { failed=true; }
+        } catch { ctx.abortSignal?.throwIfAborted(); failed=true; }
       }
       // A saved cursor is useful only if we actually reach it or a newer
       // independent stopping event. Retry once without bounds if it disappeared.
@@ -66,6 +67,7 @@ export function projection<T,E>(options:{
         let base=options.initial(), anchored=!old, important=false;
         const events:E[]=[];
         scan: do {
+          ctx.abortSignal?.throwIfAborted();
           pages++;
           const page=await source.entries({order:"descending",...(old?{minEntryId:old.last}:{}),
             ...(last?{maxEntryId:last}:{})},32,cursor,ctx);
@@ -87,10 +89,11 @@ export function projection<T,E>(options:{
         if (last!==undefined && (!cache || cache.id!==id || last>=cache.last || failed)) {
           const next={id,last,value,through,pending:count+(warm?.pending??0)};
           if (points && count && (!old || important || next.pending>=128)) {
-            try { await points.save(id,next,ctx); next.pending=0; } catch { failed=true; }
+            try { await points.save(id,next,ctx); next.pending=0; } catch { ctx.abortSignal?.throwIfAborted(); failed=true; }
           }
           if (!cache || cache.id!==id || last>=cache.last) cache=next;
         }
+        ctx.abortSignal?.throwIfAborted();
         end(failed?"fallback":"ok",pages);
         return value;
       }
