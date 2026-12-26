@@ -68,9 +68,12 @@ jobs:
         shell: bash
         run: |
           dirs="$(node pi/compat/plugin-dirs.mjs)"
+          # sudo resets HOME to /root even after unshare switches back to the runner UID.
           for dir in $dirs; do
-            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" typecheck
-            sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- env "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" test
+            for script in typecheck test; do
+              sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- \
+                env "HOME=$HOME" "PATH=$PATH" "$(command -v bun)" run --cwd "$dir" "$script"
+            done
           done
       - name: Clean-install catalog and standalone search in the latest Pi host (offline)
         shell: bash
