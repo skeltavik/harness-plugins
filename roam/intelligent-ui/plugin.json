@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "bram.intelligent-ui",
+	"version": "0.2.0",
+	"title": "Pi Intelligent UI",
+	"description": "Interactive inline answers with local calculations, charts and shared, versioned panels.",
+	"requires": ["pi.harness", "pi.sessions", "pi.transcript", "pi.mentions", "pi.terminals", "pi.environments"]
+}

@@ -1,0 +1,34 @@
+# Pi Intelligent UI — uitvoeringsplan
+Doel: een antwoord is meteen bruikbaar in de bestaande Pi Roam-conversatie. Geen nieuwe chat, tweede LLM, gateway, API-sleutel of corepatch. Het voorbeeldmateriaal bestaat uit expliciete rekenvoorbeelden, niet uit verzonnen live data.
+
+## 1. Architectuur en beslissingen
+- De actieve Pi-agent kiest: kort feit → Markdown; vergelijken, parameters verkennen, gestructureerde invoer → render_ui; vrij programmeerbare ervaringen zoals 3D → bestaande pi.html-widgets in sandbox. Dit is een instructie aan het model, geen garantie over modelgedrag. Geen screenshots via deze tool.
+- Native plugin bram.intelligent-ui, geregistreerd in de catalogus van de repository. Web gebruikt de React-runtime en Elanor-tokens van de host, leesbaar op mobiel en desktop. Geen losse Next.js-app. Worker registreert een directe tool. Server bewaart interfaces als eigen Things. Inline toolCard en paneel lezen dezelfde interface via rechten van de kijker. Ook bij Code Mode blijft alleen de verwijzing nodig.
+- OpenUI Lang: gebruik lang-core voor het parsen van een klein expressieprofiel. Eigen React-componenten in plaats van het hele webpakket met vrije HTML, media en externe services. Begrensde invoer, maximale diepte, aantallen en typen; alleen bekende componenten, operatoren en eigen state. Niet eval, fetch, plugins of shell aanroepen vanuit een modelprogramma.
+- Streaming: pi.transcript/rows/call-row.tsx geeft een standalone item pas bij done. Geen privé DOM-hooks; toon het eerste bruikbare deel als zelfstandige call, voeg complete volgende delen via revisies toe. Bewaar bij ongeldige vervolgdelen de laatst geldige versie. Tokenstreaming vergt een publiek preview-extensiepunt.
+## 2. Bouwen in volgorde
+1. Toets API tegen lokale bron en npm, genereer plugin, zet tooling en afhankelijkheden vast. Geen wijzigingen in bestaande plugins.
+2. Schrijf en test parser/validator en rekenlaag. Bouw tekst, metrics, tabellen, diagrammen, grafieken, keuze- en numerieke invoer, een geografisch overzicht zonder externe downloads. Vermijd onbetrouwbare navigatiegegevens.
+3. Voeg directe tool, leesfunctie, presentatie-instructie, foutmeldingen en stabiele identifiers toe. Houd de modelprompt klein; voorbeelden in docs. Alleen delen met bevoegde lezers.
+4. Maak persistente versies, live weergave, historische weergave, uitvergroten en terugkoppeling naar de agent. Lokale interacties kosten geen modelcall. Deel invoer alleen na bewuste actie. Bevestig verzending, geen impliciete tooluitvoering. Gebruik normale Pi-workspacefuncties voor delen en bewaren.
+5. Tests en installatie: typecheck, plugin check, tests tegen echte Pi-testhost, Chromium-componenttests voor interactie, herladen en kleine breedte; apply en live smoke-test met een rekenvoorbeeld. Controleer foutmeldingen, documenteer precies wat is getest.
+6. Vervolg buiten de basis: tokenpreview zodra de host die exposeert; connectoren voor live terminal-, MCP-, Blender- en Cloudflare-data alleen per expliciet rechtencontract. Geen automatische deploys. Een afzonderlijke app-tegel is iets anders dan een opgeslagen Thing.
+## 3. Acceptatie
+- Korte vragen blijven mogelijk zonder renderplicht. Een gedeelde rekening moet na wijziging direct kloppen en nuldelers mogen de chat niet breken. Een tweede voorbeeld combineert grafiek en tabel. Een onbekende component of te groot programma wordt geweigerd.
+- Dezelfde identiteit blijft bruikbaar na herladen, oude revisies blijven bereikbaar; bij gelijktijdige bewerking geen onzichtbare overschrijving. Geen blinde agentacties. Geen HTTP nodig bij interactie met de rekenlaag.
+- Opstarten via Pluginbeheer, model kan tool ontdekken, een succesvolle call geeft een zelfstandig item. Bij ontbrekende toegang een begrijpelijke melding. Fouten mogen de rest van het transcript niet neerhalen.
+- Testmatrix voor modelkeuze: hoofdstad → tekst; kosten verdelen → calculator; abonnementen → vergelijking; meetreeks → grafiek; checklist → formulier; vrije simulatie → widget. Meet per model apart, presenteer voorbeeldtests niet als benchmark van beslisgedrag.
+## 4. Uitrol en herstel
+Lokaal installeren, geen publicatie. Bij fouten eigen plugin uitschakelen, code aanpassen en opnieuw toepassen. Geen Pi-reset of verwijdering van data. Na afloop: README, controlebewijs, bekende grenzen en demo in de sessie.
+
+## 5. Heropend: harde acceptatiecriteria voor 0.2
+De claim dat er geen publieke live-route is, is gecorrigeerd. De definitieve kaart wacht op done, maar een composerPart kan de al toegestane AgentConversation.view (pi.live.generation.message) lezen.
+1. Stream binnen één directe render_ui-call. Toon titel, groeiende tekst en gereedstaande blokken vanuit de tussentijdse argumenten, zonder timers, terugspelen of volgende toolcall. Geen uitvoering van acties vanuit tussenstanden. Stop bij afbreken, vervanging of verlies van toegang. Verifieer in de browser en toets of de live provider tussendata levert.
+2. Cloudflare: uitsluitend vaste Cloudflare MCP-leesvragen voor Workers en 24-uursaggregaten. Geen sleutels, account-ID's of broncode in het paneel. Toon ontbrekende gegevens niet als nul. Ververs via een expliciet Pi-verzoek.
+3. Blender: alleen scene-informatie en begrensde beeldpreview via bestaande MCP, geen vrije Python, pad of mutatie. Test zowel offline als verbonden.
+4. Terminal: uitsluitend bestaande sessievensters via de tool met Work-rechten. Open de juiste live terminal via het publieke TerminalsPane, met diens machinecontrole. Geen scrollback, privé-sockets of toetsaanslagen uit een generatief paneel. Bevestig live uitvoer met een eigen testvenster.
+5. Tests van de grenzen, Nederlandse en Engelse UI en regressies. Controleer alle drie de verbindingen, live streaming en pluginstatus. Markeer een niet geverifieerde koppeling als blokkade, niet als voltooid.
+
+## 6. Verificatie 0.2
+Sectie 5 vervangt de eerdere aanname uit secties 1 en 2. De productiecode gebruikt de publieke composerPart en AgentConversation; geen extra core-extensiepunt nodig. De host publiceert gegroepeerde tussendata, niet noodzakelijk elk afzonderlijk token. Een tijdelijke teller in de browser zag tijdens één succesvolle render_ui-aanroep minstens 16 verschillende bronlengtes. Een eerdere update gaf 32 browserstanden en 34 workerstanden maar werd wegens een verouderde revisie terecht geweigerd. De tellers zijn verwijderd.
+Cloudflare: twee Workers, één meetgroep, ontbrekende meting apart van nul. Blender: eerst offline, na verbinden drie objecten en viewport-PNG. Beide kaarten vernieuwd en na herladen in de browser op versie 2 gezien. Testterminals met live uitvoer geopend en weer gesloten, de lege lijst op versie 3 geverifieerd. De browserknop is met een testhost op het echte TerminalsPane-token en juiste terminal-id getest; de live uitvoer apart via de Pi-terminaltool. Geen simulatie van een klik namens de gebruiker in de werkelijke sessie.
