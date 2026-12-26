@@ -23,7 +23,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       return (await until(one.thing, (thing) => thing !== "", within("This device", c))) as MachineId;
     }, ctx);
     const h = await testHarness(server, {
-      plugins: [join(repo, "roam/async-workloads"), join(repo, "roam/todos"), builtInPlugin("environments")],
+      plugins: [join(repo, "roam/async-workloads"), join(repo, "roam/todos"), builtInPlugin("environments"), builtInPlugin("tools")],
       settings: "agent thing",
       location: { machine: device, folder: dir } as Location,
     }, ctx);
@@ -34,6 +34,27 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
         return h.results().at(-1)!;
       };
 
+      const finished = async (id: string) => {
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          const result = await call({ action: "show", id });
+          assert.equal(result.isError, false, result.text);
+          if (!/^[a-f0-9]{10} +(?:queued|running) /.test(result.text)) return result;
+          assert.ok(Date.now() < deadline, result.text);
+          await sleep(50);
+        }
+      };
+      for (const tool of ["async_workload", "codemode", "ask_user_question", "missing"]) {
+        const denied = await call({ action: "tool", tool });
+        assert.equal(denied.isError, true, denied.text);
+        assert.match(denied.text, /direct tool/);
+      }
+      for (const args of [null, [], "invalid"]) {
+        const denied = await call({ action: "tool", tool: "todo", args });
+        assert.equal(denied.isError, true, denied.text);
+      }
+      assert.match((await call({ action: "list" })).text, /No matching/);
+
       // Start, then read the captured output by its id.
       const started = await call({
         action: "shell",
@@ -43,8 +64,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       assert.equal(started.isError, false, started.text);
       const id = /^([a-f0-9]{10})\s/m.exec(started.text)?.[1];
       assert.ok(id, started.text);
-      await sleep(350);
-      const shown = await call({ action: "show", id });
+      const shown = await finished(id);
       assert.equal(shown.isError, false, shown.text);
       assert.match(shown.text, /done/);
       assert.match(shown.text, /hello world/);
@@ -55,7 +75,6 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       // Cancel a queued or running job by its unique name.
       const sleeper = await call({ action: "shell", command: "sleep 5", name: "sleeper" });
       assert.equal(sleeper.isError, false, sleeper.text);
-      await sleep(80);
       const cancel = await call({ action: "cancel", name: "sleeper" });
       assert.equal(cancel.isError, false, cancel.text);
       assert.match(cancel.text, /Cancellation requested|Cancelled/);
@@ -75,8 +94,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       assert.equal(toolStarted.isError, false, toolStarted.text);
       const toolId = /^([a-f0-9]{10})\s/m.exec(toolStarted.text)?.[1];
       assert.ok(toolId, toolStarted.text);
-      await sleep(250);
-      const toolShown = await call({ action: "show", id: toolId! });
+      const toolShown = await finished(toolId);
       assert.equal(toolShown.isError, false, toolShown.text);
       assert.match(toolShown.text, /done/);
       assert.match(toolShown.text, /from async tool/);
@@ -92,11 +110,33 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       assert.equal(agentStarted.isError, false, agentStarted.text);
       const agentId = /^([a-f0-9]{10})\s/m.exec(agentStarted.text)?.[1];
       assert.ok(agentId, agentStarted.text);
-      await sleep(500);
-      const agentShown = await call({ action: "show", id: agentId! });
+      const agentShown = await finished(agentId);
       assert.equal(agentShown.isError, false, agentShown.text);
       assert.match(agentShown.text, /done/);
       assert.match(agentShown.text, /agent answer/);
+
+      // Never pass off an earlier tool round as the final answer when the closing turn is empty.
+      const closing = Promise.withResolvers<void>();
+      const respond = ({ messages }: { messages: { role: string; toolName?: string }[] }) => {
+        const last = messages.at(-1);
+        if (last?.toolName === "async_workload") return reply("Started.");
+        if (last?.toolName === "todo") {
+          closing.resolve();
+          return reply("   ");
+        }
+        return reply([{ type: "text", text: "Partial progress" }, fauxToolCall("todo", {})], { stopReason: "toolUse" });
+      };
+      h.respond([
+        reply([fauxToolCall("async_workload", { action: "agent", task: "Check the list", name: "empty-answer" })], { stopReason: "toolUse" }),
+        respond, respond, respond,
+      ]);
+      assert.equal((await h.ask("Check closing turn", ctx)).status, "done");
+      const empty = h.results().at(-1)!;
+      assert.equal(empty.isError, false, empty.text);
+      await closing.promise;
+      const result = await finished(empty.text.slice(0, 10));
+      assert.match(result.text, /failed/);
+      assert.doesNotMatch(result.text, /Partial progress/);
 
       // Wake asks the conversation to continue when the job finishes.
       h.respond([
@@ -110,7 +150,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       let woke = false;
       for (let n = 0; n < 100 && !woke; n++) {
         await sleep(50);
-        const entries = (await root.entries({}, 100, undefined, ctx)).items;
+        const entries = (await root.entries({ order: "descending" }, 100, undefined, ctx)).items;
         woke = entries.some(entry => entry.kind === INPUT_ENTRY &&
           (entry.data as { author?: { kind?: string; plugin?: string } })?.author?.kind === "plugin" &&
           (entry.data as { author?: { plugin?: string } }).author?.plugin === "skeltavik.asyncworkloads");
@@ -123,10 +163,8 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       assert.equal(long.isError, false, long.text);
       const restartId = /^([a-f0-9]{10})\s/m.exec(long.text)?.[1];
       assert.ok(restartId, long.text);
-      await sleep(80);
       await h.restart(ctx);
-      await sleep(550);
-      const survived = await call({ action: "show", id: restartId! });
+      const survived = await finished(restartId);
       assert.equal(survived.isError, false, survived.text);
       assert.match(survived.text, /done/);
       assert.match(survived.text, /survived/);

@@ -3,7 +3,7 @@
   "name": "skeltavik.asyncworkloads",
   "version": "0.1.0",
   "title": "Async Workloads",
-  "description": "Background shell workloads in a session, with output tail, cancellation and optional wake-up on completion.",
+  "description": "Background shell, tool and agent jobs with live status, output tails, cancellation and optional completion notices.",
   "requires": [
     "pi.harness",
     "pi.sessions",

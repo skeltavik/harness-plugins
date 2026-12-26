@@ -1,82 +1,112 @@
-/* Follow the chat field's outer edges and stand before the input when active. */
-[data-composer-below]:has([data-async-jobs-panel]) {
+/* Keep active work after the checklist (order 0) and next to the input.
+   Attached prompts own the input edge while they need a response. */
+[data-composer-below]:has(.panel) {
   display: contents;
 }
-[data-composer]:has(+ [data-composer-below] [data-async-jobs-panel]) {
-  order: 1;
+[data-composer]:has(+ [data-composer-below] .panel[data-async-jobs-panel]) {
+  order: 2;
+}
+[data-composer-below]:has([data-questionnaire], [data-protonpass]) .panel {
+  order: 0;
 }
 .panel {
+  order: 1;
   min-inline-size: 0;
   margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
-  color: var(--semantic-color-text-secondary);
+  --space: var(--semantic-dimension-space-gap-small);
+  --muted: var(--semantic-color-text-secondary);
+  --accent: var(--semantic-color-text-information);
+  color: var(--muted);
   font: var(--semantic-typography-ui-secondary);
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
   font-variant-numeric: tabular-nums;
 }
-.heading {
+.panel button, .toolbar {
   display: flex;
   align-items: center;
-  gap: var(--semantic-dimension-space-gap-small);
-  max-inline-size: 100%;
-  padding: var(--semantic-dimension-space-gap-xx-small) 0;
+  gap: var(--space);
+  min-inline-size: 0;
+  min-block-size: 2rem;
+  padding: 0 var(--space);
   border: none;
   border-radius: var(--semantic-dimension-radius-small);
   background: transparent;
-  cursor: pointer;
+  color: inherit;
   font: inherit;
-  color: var(--semantic-color-text-information);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
   white-space: nowrap;
 }
-.heading:hover {
+.panel button:not(:disabled) { cursor: pointer; }
+.panel button:hover:not(:disabled), .panel button[aria-expanded="true"] {
   background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
-.heading:focus-visible {
+.panel :focus-visible {
   outline: var(--semantic-dimension-border-width-default) solid var(--semantic-color-focus-ring);
+  outline-offset: -2px;
 }
-.heading svg {
-  inline-size: 1em;
-  block-size: 1em;
+.heading, .row { inline-size: 100%; }
+.panel svg {
+  inline-size: 1.1em;
+  block-size: 1.1em;
   flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.heading[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-.dot {
-  flex: none;
-  inline-size: 0.62em;
-  block-size: 0.62em;
-  border-radius: 50%;
-  background: currentColor;
-}
-.list {
-  display: grid;
-  gap: var(--semantic-dimension-space-gap-xx-small);
-  max-block-size: min(23vh, 12em);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  padding: 0 0 var(--semantic-dimension-space-gap-x-small);
-  list-style: none;
-}
-.list li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: var(--semantic-dimension-space-gap-small);
-  min-inline-size: 0;
-}
-.kind {
-  color: var(--semantic-color-text-secondary);
-}
+.heading[aria-expanded="true"] .chevron { transform: rotate(180deg); }
 .label {
+  flex: 1;
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--semantic-color-text-primary);
 }
-.list li[data-status="running"] .status {
-  color: var(--semantic-color-text-information);
+.recent + .label { color: var(--muted); }
+.recent::after { content: " ·"; }
+.count {
+  padding-inline: var(--semantic-dimension-space-gap-x-small);
+  border-radius: var(--semantic-dimension-radius-small);
+  background: var(--semantic-color-background-fill-secondary);
+  color: var(--accent);
 }
-.list li[data-status="queued"] .status {
-  color: var(--semantic-color-text-warning);
+.panel [data-status="running"] .mark { color: var(--accent); }
+.panel [data-status="running"] .mark circle { opacity: .2; }
+.panel [data-status="failed"] .mark { color: var(--semantic-color-text-negative); }
+.panel [data-status="queued"] .mark { color: var(--semantic-color-text-warning); }
+.panel [data-status="done"] .mark { color: var(--semantic-color-text-positive); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .panel [data-status="running"] .mark { animation: spin 1.2s linear infinite; }
+}
+.list, .output {
+  max-block-size: min(26dvh, 16rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.caption {
+  padding: var(--space) var(--space) var(--semantic-dimension-space-gap-xx-small);
+  font-weight: 600;
+}
+.toolbar { padding-inline: 0; }
+.toolbar > .mark { margin-inline-start: var(--space); }
+.toolbar button { min-inline-size: 2rem; justify-content: center; }
+.output {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space);
+  border-radius: var(--semantic-dimension-radius-small);
+  background: var(--semantic-color-background-fill-secondary);
+  color: var(--semantic-color-text-primary);
+  font: 0.8rem/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+@media (pointer: coarse) {
+  .panel button { min-block-size: 2.5rem; }
+  .toolbar button { min-inline-size: 2.5rem; }
 }
