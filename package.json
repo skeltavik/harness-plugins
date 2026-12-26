@@ -14,7 +14,8 @@
       "roam/ask-user-question",
       "roam/inline-screenshots",
       "roam/codex-compact",
-      "roam/proton-pass"
+      "roam/proton-pass",
+      "roam/async-workloads"
     ]
   },
   "keywords": [
