@@ -83,10 +83,15 @@ function useDisplay() {
     MyPreferences, saved === null ? { key: PreviousDisplay.name } : undefined, ["current"],
   );
   const prior = previous.kind === "ready" ? previous.held.data.current : undefined;
-  const opts = saved ?? (prior?.version === PreviousDisplay.version
+  const stored = saved ?? (prior?.version === PreviousDisplay.version
     ? readPreferenceValue(PreviousDisplay, prior) : undefined);
+  const opts = stored && {
+    ...defaults,
+    ...stored,
+    ...(stored.layoutMigrated === true ? {} : { compact: true, layoutMigrated: true }),
+  };
   const write = current.kind === "ready" ? current.held.plain.set : undefined;
-  return { opts: opts && { ...defaults, ...opts }, write };
+  return { opts, write };
 }
 
 function Footer(props: ComposerFooterViewProps) {

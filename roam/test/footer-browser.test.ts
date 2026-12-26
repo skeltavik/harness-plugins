@@ -39,7 +39,7 @@ test("Nerd Footer keeps existing choices across its ID change", { skip: BROWSER_
     // Flip just the thinking colours; carry all other choices, even the hidden fields.
     await browser.click("[role=switch]");
     await browser.wait(`${switches}[0] === false`);
-    assert.deepEqual(await read(FooterOptions.name), { ...old, thinkingColor: false, goalStatus: true });
+    assert.deepEqual(await read(FooterOptions.name), { ...old, thinkingColor: false, goalStatus: true, layoutMigrated: true });
     assert.deepEqual(await read(PreviousDisplay.name), old);
 
     await browser.reload();

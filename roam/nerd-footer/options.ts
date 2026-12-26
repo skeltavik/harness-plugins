@@ -24,7 +24,7 @@ const fields = {
   mcpStatus: bool(),
 };
 
-type Display = typeof legacyDefaults & { speedMeter: boolean; vendorIcon: boolean };
+type Display = typeof legacyDefaults & { speedMeter: boolean; vendorIcon: boolean; layoutMigrated?: boolean };
 
 // Compatibility key only, not a second plugin. Roam otherwise treats the
 // previous per-person rows as unregistered. Never write to this key.
@@ -36,9 +36,13 @@ export const PreviousDisplay: Preference<Display> = {
 };
 
 // null means no new choice yet. Saving even the exact defaults must win
-// over an older non-default choice on every device.
+// over an older non-default choice on every device. `layoutMigrated` marks a
+// choice saved after the compact default changed; older rows get compact once.
 export const FooterOptions = nerdFooter.preference<(Display & { goalStatus?: boolean }) | null>("display", {
   version: 1,
-  schema: union([obj({ ...fields, goalStatus: opt(bool()) }), nul()]),
+  schema: union([
+    obj({ ...fields, goalStatus: opt(bool()), layoutMigrated: opt(bool()) }),
+    nul(),
+  ]),
   default: null,
 });
