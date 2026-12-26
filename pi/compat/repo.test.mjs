@@ -3,8 +3,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { resolve, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { repoRoot, piPluginDirs, verifyPiCatalog, verifyPiHostDependencies } from "./repo-inventory.mjs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { repoRoot, piPluginDirs, verifyPins, verifyPiCatalog, verifyPiHostDependencies } from "./repo-inventory.mjs";
 
 const cli = ["pi/compat/repo.mjs"];
 const run = (...args) => execFileSync(process.execPath, [...cli, ...args], { encoding: "utf8" });
@@ -37,6 +37,29 @@ test("supports selecting one Pi package", () => {
 	assert.equal(run("list", "pi/codex-compact").trim(), "pi/codex-compact\ttypecheck, test");
 });
 
+test("Safe Chain rejects unverified downloads before caching or running them", () => {
+	const home = mkdtempSync(resolve(tmpdir(), "harness-safe-chain-"));
+	try {
+		const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+			globalThis.fetch = async () => new Response("invalid release");
+			await import("./pi/compat/safe-chain.mjs");
+		`], { cwd: repoRoot, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+		assert.notEqual(result.status, 0);
+		assert.match(result.stderr, /Safe Chain SHA-256 mismatch/);
+		assert.equal(existsSync(resolve(home, ".cache/harness-plugins")), false);
+	} finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("pins installed dependencies but allows host peer ranges", () => {
+	const peerDependencies = { sdk: "^1.0.0" };
+	for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+		assert.doesNotThrow(() => verifyPins("fixture", { peerDependencies, [field]: { sdk: "1.2.3" } }));
+		for (const version of ["*", "latest", "^1.2.3", "~1.2.3", "1.2"]) {
+			assert.throws(() => verifyPins("fixture", { [field]: { sdk: version } }), /exact stable version/);
+		}
+	}
+});
+
 test("keeps Pi host SDKs as peers, not bundled or runtime-installed SDKs", () => {
 	const sdk = "@earendil-works/pi-coding-agent";
 	for (const field of ["dependencies", "optionalDependencies", "devDependencies"]) {
@@ -60,6 +83,7 @@ test("root catalog can omit standalone plugins but cannot select arbitrary files
 });
 
 test("rejects unknown filters and malformed calls", () => {
+	assert.notEqual(reject("deps", "pi/typo").status, 0);
 	assert.notEqual(reject("check", "pi/typo").status, 0);
 	assert.notEqual(reject("list", "pi", "extra").status, 0);
 	assert.notEqual(reject("verify", "pi").status, 0);

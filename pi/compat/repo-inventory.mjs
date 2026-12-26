@@ -25,8 +25,21 @@ function packageFile(directory, entry) {
 	return path.startsWith(directory + sep) && existsSync(path) && statSync(path).isFile();
 }
 
+export function verifyPins(path, manifest) {
+	// Host peers describe compatibility, not versions installed by this repository.
+	for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+		for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+			if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+				throw new Error(`${path}: pin ${field}.${name} to an exact stable version`);
+			}
+		}
+	}
+}
+
 function readManifest(directory) {
-	return JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
+	const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
+	verifyPins(directory, manifest);
+	return manifest;
 }
 
 export function verifyPiHostDependencies(path, manifest, { catalog = false } = {}) {

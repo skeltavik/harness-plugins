@@ -5,8 +5,8 @@ import { repoRoot, verifyInventory, verifyRoamInventory } from "./repo-inventory
 const scripts = ["typecheck", "test"];
 
 function main([verb, filter, ...extra]) {
-	if (extra.length || !["list", "verify", "check"].includes(verb) || (verb === "verify" && filter)) {
-		throw new Error("Usage: node pi/compat/repo.mjs list|check [pi|roam|<package path>], or verify");
+	if (extra.length || !["list", "verify", "check", "deps"].includes(verb) || (verb === "verify" && filter)) {
+		throw new Error("Usage: node pi/compat/repo.mjs list|deps|check [pi|roam|<package path>], or verify");
 	}
 	const inventory = [...verifyInventory(), ...verifyRoamInventory()];
 	if (verb === "verify") {
@@ -18,6 +18,14 @@ function main([verb, filter, ...extra]) {
 	for (const path of selected) {
 		if (verb === "list") {
 			console.log(`${path}\t${scripts.join(", ")}`);
+			continue;
+		}
+		if (verb === "deps") {
+			console.log(`\n${path}: installing locked dependencies with Safe Chain`);
+			const result = spawnSync(process.execPath, ["pi/compat/safe-chain.mjs", "bun", "install", "--cwd", path,
+				"--frozen-lockfile", "--ignore-scripts", "--registry=https://registry.npmjs.org"], { cwd: repoRoot, stdio: "inherit" });
+			if (result.error) throw result.error;
+			if (result.status !== 0) return result.status ?? 1;
 			continue;
 		}
 		for (const script of scripts) {

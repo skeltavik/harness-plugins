@@ -246,7 +246,7 @@ Conflicting explicit claims such as `Depot: Maple` and `Depot is Cedar` are held
 
 ## Checks
 
-`bun install --cwd pi/auto-learn --frozen-lockfile --ignore-scripts`
+`npm run deps -- pi/auto-learn`
 
 `npm run check -- pi/auto-learn`
 

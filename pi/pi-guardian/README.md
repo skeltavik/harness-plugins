@@ -8,7 +8,7 @@ A Git push can be exactly what you want, or it can go beyond a request to review
 
 ## Installation & setup
 
-You need [Pi](https://pi.dev), a classifier configured in Pi, and a chat model for the second review. CI checks Guardian against the latest stable Pi on Linux.
+You need [Pi](https://pi.dev), a classifier configured in Pi, and a chat model for the second review. CI checks Guardian against the latest eligible stable Pi on Linux.
 
 Install just Guardian from the root of a local checkout:
 
@@ -252,7 +252,7 @@ Use `/auto log` for this Guardian instance or `/auto log all` for the retained l
 From `pi/pi-guardian`:
 
 ```sh
-bun install --frozen-lockfile --ignore-scripts
+npm --prefix ../.. run deps -- pi/pi-guardian
 bun run typecheck
 bun run test
 bun run eval

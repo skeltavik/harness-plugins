@@ -39,4 +39,4 @@ The model can use `async_workload` with actions `shell`, `tool`, `agent`, `list`
 
 ## Offline tests
 
-From the repository root, install development dependencies using `bun install --cwd pi/async-workloads --frozen-lockfile --ignore-scripts`. Run `npm run check -- pi/async-workloads`. To test the packaged executable instead of the npm CLI use `ASYNC_TEST_PI=/usr/bin/pi bun run --cwd pi/async-workloads test`. All integration tests use temporary profiles and a local scripted model.
+From the repository root, install development dependencies using `npm run deps -- pi/async-workloads`. Run `npm run check -- pi/async-workloads`. To test the packaged executable instead of the npm CLI use `ASYNC_TEST_PI=/usr/bin/pi bun run --cwd pi/async-workloads test`. All integration tests use temporary profiles and a local scripted model.

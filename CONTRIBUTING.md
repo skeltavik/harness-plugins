@@ -1,10 +1,14 @@
 # Contributing to Harness plugins
 
-Run `npm run plugins` to discover packages and checks, `npm run check:inventory` to validate manifests, or `npm run test:inventory` to test the tooling. Use Node.js 26 and run these commands from the repository root.
+Run `npm run plugins` to discover packages and checks, `npm run check:inventory` to validate manifests, or `npm run test:inventory` to test the tooling. Use Node.js 26.15.1 and Bun 1.5.0. Run these commands from the repository root.
 
 ## Set up the package you’re changing
 
-Run `bun install --cwd pi/next-prompt --frozen-lockfile --ignore-scripts` (substitute the package path), then `npm run check -- pi/next-prompt`. The [Pi workflow](.github/workflows/pi-plugins.yml) also runs host smoke tests.
+Run `npm run deps -- pi/next-prompt` (substitute the package path), then `npm run check -- pi/next-prompt`. Omit the filter to install all packages. The [Pi workflow](.github/workflows/pi-plugins.yml) also runs host smoke tests.
+
+`deps` invokes [Aikido Safe Chain](pi/compat/safe-chain.mjs) explicitly, with a frozen Bun lockfile and install scripts disabled. The launcher checks the pinned release’s SHA-256 on download and every reuse in `~/.cache/harness-plugins`. It does not change your shell. Raw `bun install` does not use this launcher.
+
+Pin direct dependencies to exact stable versions; keep host peer ranges compatible. To add one, run `node pi/compat/safe-chain.mjs bun add --cwd pi/next-prompt --exact --ignore-scripts <package>@<version>` and commit the manifest and lockfile together. [Safe Chain](.aikido) and [Renovate](renovate.json) use a 12-hour minimum release age. Only the latest-Pi compatibility jobs resolve the newest eligible SDK and update lockfiles in their temporary checkouts.
 
 The check command does not install dependencies or run live evaluations. Put new packages in the [inventory](pi/compat/repo-inventory.mjs); the [root Pi catalog](package.json) is opt-in.
 
@@ -13,7 +17,7 @@ The check command does not install dependencies or run live evaluations. Put new
 Roam plugins use the repository root as the source, with `chord.plugins` listing their directories. Keep host-independent logic in the owning Pi package so standalone Pi installs still work. Use the Roam SDK as a peer; don't import the TUI host from a Roam facet.
 
 ```sh
-bun install --cwd roam --frozen-lockfile --ignore-scripts
+npm run deps -- roam
 roam/node_modules/.bin/pi-roam plugin check .
 npm run check -- roam
 ```

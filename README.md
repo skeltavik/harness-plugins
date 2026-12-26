@@ -90,4 +90,4 @@ On Omarchy, add `"-extensions/omarchy/extensions/web-search.ts"` to the top-leve
 
 ## Updating and contributing
 
-Disable an old package or local copy before enabling its replacement to prevent duplicate handlers. Keep credentials, personal settings, sessions, and caches outside Git. See [Contributing](CONTRIBUTING.md) for local checks; CI tests the latest stable Pi.
+Disable an old package or local copy before enabling its replacement to prevent duplicate handlers. Keep credentials, personal settings, sessions, and caches outside Git. See [Contributing](CONTRIBUTING.md) for local checks; CI tests the latest stable Pi allowed by the [Safe Chain policy](.aikido).

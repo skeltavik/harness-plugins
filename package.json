@@ -22,6 +22,7 @@
     "pi-package"
   ],
   "scripts": {
+    "deps": "node pi/compat/repo.mjs deps",
     "plugins": "node pi/compat/repo.mjs list",
     "check:inventory": "node pi/compat/repo.mjs verify",
     "test:inventory": "node --test pi/compat/repo.test.mjs",
