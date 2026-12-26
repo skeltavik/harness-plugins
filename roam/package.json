@@ -7,6 +7,7 @@
     "./nerd-footer/contract": "./nerd-footer/contract.ts",
     "./codex-web-search/contract": "./codex-web-search/contract.ts",
     "./auto-title/contract": "./auto-title/contract.ts",
+    "./auto-learn/contract": "./auto-learn/contract.ts",
     "./next-prompt/contract": "./next-prompt/contract.ts",
     "./goal/contract": "./goal/contract.ts",
     "./intelligent-ui/contract": "./intelligent-ui/contract.ts",

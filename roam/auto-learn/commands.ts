@@ -1,0 +1,86 @@
+import type { Command, Result, Snapshot } from "./contract.ts";
+import { change, MAX_TEXT, snapshotAt } from "./engine.ts";
+
+const browse = ["status", "query", "event", "offset", "limit"];
+const options: Record<Command["action"], string[]> = {
+  status: [], enable: [], pause: [], history: ["offset", "limit"],
+  list: browse, search: browse, graph: browse, inspect: ["id", "event"],
+  add: ["text"], edit: ["text", "id"], approve: ["id"], forget: ["id"],
+};
+
+const success = {
+  enable: "Auto-Learn enabled.", pause: "Auto-Learn paused.", add: "Draft added for review.",
+  edit: "Edited. Approval required again.", approve: "Note approved.", forget: "Note forgotten.",
+};
+
+const fold = (text: string) => text.normalize("NFKC").toLowerCase();
+
+// Permissions belong to the caller. Only explicit read actions can return note contents.
+export function command(s: Snapshot, c: Command, now: number): { snapshot: Snapshot; result: Result } {
+  const fail = (message: string) => ({ snapshot: s, result: { ok: false, message } });
+  const { action, event, offset = 0, limit = 10 } = c;
+  if (!Object.hasOwn(options, action) || Object.entries(c).some(([field, value]) => value !== undefined &&
+      field !== "action" && field !== "revision" && !options[action].includes(field))) {
+    return fail("Unsupported action or option.");
+  }
+  if (s.revision < 0 || (c.revision !== undefined && c.revision !== s.revision)) return fail("Stale revision. Read again.");
+  if (action === "status") {
+    return { snapshot: s, result: { ok: true, message: s.enabled ? success.enable : success.pause,
+      enabled: s.enabled, revision: s.revision, total: s.nodes.length, pending: s.nodes.filter(n => n.status === "pending").length } };
+  }
+  if (action === "enable" || action === "pause" || action === "add" || action === "edit" || action === "approve" || action === "forget") {
+    if (action === "add" && !s.enabled) return fail("Enable Auto-Learn before proposing a draft.");
+    if ((action === "edit" || action === "approve" || action === "forget") && (!c.id || c.revision === undefined)) {
+      return fail("Provide the note id and current revision.");
+    }
+    const same = (action === "enable" && s.enabled) || (action === "pause" && !s.enabled);
+    const snapshot = same ? s : change(s, { ...c, action, revision: s.revision }, now, "agent");
+    if (!snapshot) {
+      if (action === "approve") return fail("Approval failed. Check the pending note and conflicting approved notes.");
+      if (action === "add" || action === "edit") return fail("Draft rejected. Check length, safety, duplicates and capacity.");
+      return fail("No change. Check the note id and current state.");
+    }
+    const result: Result = { ok: true, message: success[action], enabled: snapshot.enabled, revision: snapshot.revision };
+    if (action === "add") result.id = snapshot.nodes.at(-1)!.id;
+    return { snapshot, result };
+  }
+
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
+    return fail("Use a nonnegative offset and a limit of 1–20.");
+  }
+  if (event !== undefined && (!Number.isSafeInteger(event) || event < 0 || event >= s.events.length)) {
+    return fail("Select a zero-based event index from retained history.");
+  }
+  // Historical reads are not a revision token for writes, even at the last event.
+  const view = event === undefined ? s : snapshotAt(s, event);
+  const read = (message: string, fields: Partial<Result>) => {
+    const result: Result = { ok: true, message, enabled: view.enabled, ...fields };
+    if (event === undefined) result.revision = s.revision;
+    return { snapshot: s, result };
+  };
+  const end = offset + limit;
+  const page = (total: number) => end < total ? { total, next: end } : { total };
+  if (action === "history") {
+    return read("Retained events, oldest first (zero-based).", { events: s.events.slice(offset, end), ...page(s.events.length) });
+  }
+  if (action === "inspect") {
+    const note = view.nodes.find(n => n.id === c.id);
+    if (!note) return fail("Note not found in this view.");
+    return read("Note and direct links.", { notes: [note], edges: view.edges.filter(e => e.a === note.id || e.b === note.id) });
+  }
+  if ((action === "search" || c.query !== undefined) && (!c.query?.trim() || c.query.length > MAX_TEXT)) {
+    return fail("Provide a nonempty search query up to 240 characters.");
+  }
+  const terms = fold(c.query ?? "").trim().split(/\s+/u);
+  const matches = view.nodes.filter(n => {
+    if (c.status !== undefined && n.status !== c.status) return false;
+    const text = fold(n.text);
+    return terms.every(term => text.includes(term));
+  });
+  const notes = matches.slice(offset, end);
+  if (action !== "graph") return read("Matching notes.", { notes, ...page(matches.length) });
+  // Keep cross-page links, but never include IDs excluded by the user's filters.
+  const included = new Set(matches.map(n => n.id)), visible = new Set(notes.map(n => n.id));
+  const edges = view.edges.filter(({ a, b }) => included.has(a) && included.has(b) && (visible.has(a) || visible.has(b)));
+  return read("Links may span matching pages.", { notes, edges, ...page(matches.length) });
+}

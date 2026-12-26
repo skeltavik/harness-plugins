@@ -1,0 +1,93 @@
+.scene {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  container-type: inline-size;
+  background: var(--semantic-color-background-canvas);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  color: var(--semantic-color-text-secondary);
+}
+.graph {
+  display: block;
+  flex: 1;
+  min-block-size: 0;
+  inline-size: 100%;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  font: inherit;
+}
+.graph:focus-visible {
+  outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+  outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
+}
+.node {
+  cursor: pointer;
+  color: var(--semantic-color-text-information);
+}
+.graph:active, .graph:active .node { cursor: grabbing; }
+.edge { stroke: var(--semantic-color-border-primary); }
+.linked { stroke: var(--semantic-color-border-information); }
+.dot {
+  fill: currentColor;
+  stroke: var(--semantic-color-background-canvas);
+  stroke-width: var(--semantic-dimension-border-width-default);
+}
+.node[data-status="pending"] { color: var(--semantic-color-text-warning); }
+.node[data-status="pending"] .dot {
+  fill: var(--semantic-color-background-canvas);
+  stroke: currentColor;
+  stroke-width: var(--semantic-dimension-border-width-focus-ring);
+}
+.ring, .pulse {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--semantic-dimension-border-width-focus-ring);
+}
+.pulse {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: radiate var(--semantic-transition-pulse) 2;
+  opacity: 0;
+}
+@keyframes radiate {
+  from { opacity: 0.8; }
+  to { transform: scale(2.5); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+.label, .highlight {
+  font: inherit;
+  fill: var(--semantic-color-text-primary);
+  stroke: var(--semantic-color-background-canvas);
+  stroke-width: var(--semantic-dimension-space-gap-x-small);
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.highlight {
+  fill: currentColor;
+  font-weight: var(--semantic-typography-ui-label-font-weight);
+}
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+}
+.hint {
+  margin-inline: var(--semantic-dimension-space-gap-small) auto;
+  white-space: nowrap;
+}
+.zoom {
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  min-inline-size: 5ch;
+}
+@container (width < 27rem) {
+  .hint { display: none; }
+  .controls { justify-content: center; }
+}
+@container (width < 15rem) { .zoom { display: none; } }

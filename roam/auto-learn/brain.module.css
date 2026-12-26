@@ -1,0 +1,91 @@
+.page {
+  box-sizing: border-box;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: auto;
+  padding-block: var(--semantic-dimension-space-padding-large);
+}
+.studio {
+  container-type: inline-size;
+  --scene-height: clamp(20rem, 55dvh, 40rem);
+}
+.meta, .legend > p {
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+  color: var(--semantic-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  max-inline-size: none;
+}
+.search {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+.timeline {
+  max-inline-size: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.timeline [data-learn="timeline"] {
+  inline-size: 17rem;
+  min-inline-size: 0;
+}
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(19rem, 30%, 23rem);
+  align-items: start;
+  gap: var(--semantic-dimension-space-gap-large);
+}
+.scene {
+  block-size: var(--scene-height);
+  overflow: clip;
+  border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+  border-radius: var(--semantic-dimension-radius-medium);
+}
+.pending::before, .approved::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  inline-size: 0.62em;
+  block-size: 0.62em;
+  border-radius: 50%;
+  margin-inline-end: var(--semantic-dimension-space-gap-x-small);
+  vertical-align: 0.08em;
+}
+.pending::before {
+  border: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-text-warning);
+}
+.approved::before {
+  background: var(--semantic-color-text-information);
+}
+.side {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.badge { align-self: flex-start; }
+.list {
+  max-block-size: var(--scene-height);
+  overflow-y: auto;
+  padding: var(--semantic-dimension-space-padding-xx-small);
+}
+.row {
+  min-inline-size: 0;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.body { white-space: pre-wrap; }
+@container (inline-size < 51rem) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .scene { block-size: clamp(20rem, 43dvh, 30rem); }
+}
+@media (max-width: 35rem) {
+  .page { padding-block: var(--semantic-dimension-space-padding-small); }
+  .page > div { padding-inline: var(--semantic-dimension-space-padding-small); }
+}

@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { BACKGROUND_CONTEXT as ctx, withTicks } from "@earendil-works/pi-roam/v1";
+import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { callAnswer, ids, testModelProvider, TEST_MODEL_PROVIDER, BROWSER_SKIP, DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
+import { Brain } from "../auto-learn/contract.ts";
+import { catalog } from "./catalog.ts";
+
+test("Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);
+  const { server, as: principal, browser } = page;
+  const click = (id: string) => browser.click(`[data-learn="${id}"]`);
+  const count = (selector: string, n: number) => browser.wait(`document.querySelectorAll('${selector}').length === ${n}`);
+  const nodes = "svg[role=listbox] g[role=option]";
+  const links = "svg[role=listbox] line";
+  try {
+    await page.open("/?app=skeltavik.auto-learn.app");
+    await click("enable");
+    await count("[data-learn=pause]", 1);
+    await count(nodes, 0);
+    await click("add");
+    await browser.type("[data-learn=text]", "Orion uses JuniperFmt.");
+    await click("save");
+    await count(nodes, 1);
+    await browser.click("[data-memory]");
+    await click("approve");
+    await count("[data-learn=approve]", 0);
+
+    // Another view of this person's library updates the graph without navigation.
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const rev = me.snapshot.value.revision;
+      assert.ok(await me.change({ action: "add", text: "Orion builds with Bun.", revision: rev }, c));
+      await count(nodes, 2);
+      await count(links, 0);
+      assert.ok(await me.change({ action: "approve", id: me.snapshot.value.nodes[1].id, revision: rev + 1 }, c));
+    }, ctx, { principal });
+    await count(links, 1);
+    await browser.click("[data-neighbor]");
+    await browser.wait('document.querySelector("[data-learn=inspector]")?.textContent.includes("Orion builds")');
+    await browser.click('[aria-label="Rotate in 3D"]');
+    await browser.click('[aria-label="Zoom in"]');
+    await browser.click('[aria-label="Reset view"]');
+    await click("timeline");
+    await browser.click('[data-event="0"]');
+    await count(nodes, 0);
+    await click("live");
+    await count(nodes, 2);
+    await browser.size(PHONE);
+    await browser.wait('document.querySelector("[data-learn=app]").scrollWidth <= innerWidth');
+    await browser.click('[data-memory]');
+    await click("forget");
+    await click("confirm-forget");
+    await count(nodes, 1);
+    await count(links, 0);
+    await click("pause");
+    await count("[data-learn=enable]", 1);
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await page.close(ctx);
+  }
+});
+
+test("Auto-Learn: the agent enables, adds and reads in chat, then asks again on the next request", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    const provider = await testModelProvider(server, {
+      workspace: pi, by: principal, script: [
+        callAnswer("auto_learn", { action: "enable" }),
+        callAnswer("auto_learn", { action: "add", text: "Tangent builds with Bun." }),
+        callAnswer("auto_learn", { action: "list" }), "Draft ready.",
+        callAnswer("auto_learn", { action: "approve", id: "m2", revision: 2 }), "Not approved.",
+        callAnswer("auto_learn", { action: "approve", id: "m2", revision: 2 }), "Approval saved.",
+      ],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi, name: "Chat", by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+    }, c), ctx);
+    const send = async (text: string) => {
+      await browser.type("[data-composer-field] [data-message][contenteditable=true]", text);
+      await browser.click("[data-composer-send]");
+    };
+    const confirm = async (mode: string, button: string, done: string) => {
+      await browser.click(`[data-learn-permission="${mode}"] [data-learn="${button}"]`);
+      await browser.wait(`document.body.innerText.includes("${done}")`);
+    };
+    const snapshot = () => server.host.root(async c =>
+      withTicks(await c.get(Brain, {}), "review")!.snapshot.value, ctx, { principal });
+    await page.open(`/w/${pi}/${workspace}`);
+    await send("Enable learning, add Tangent builds with Bun and list my notes.");
+    await confirm("enable", "allow", "Draft ready.");
+    const s = await snapshot();
+    assert.equal(s.enabled, true);
+    assert.equal(s.nodes[0].source, "agent");
+    assert.equal(s.nodes[0].status, "pending");
+    await send("Approve the Tangent draft.");
+    await confirm("manage", "deny", "Not approved.");
+    assert.equal((await snapshot()).nodes[0].status, "pending");
+    await send("Approve Tangent builds with Bun.");
+    await confirm("manage", "allow", "Approval saved.");
+    assert.equal((await snapshot()).nodes[0].status, "approved");
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await page.close(ctx);
+  }
+});
