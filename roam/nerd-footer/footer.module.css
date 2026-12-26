@@ -175,6 +175,7 @@
   flex-wrap: nowrap;
 }
 [data-composer-footer]:has(.pickers) > :has(> .pickers) {
+  position: relative;
   flex: 0 1 auto;
   min-inline-size: 0;
 }
@@ -185,14 +186,25 @@
 /* A built-in provider's mark stands in for the "(Provider)" text after the
    model's name. */
 .providerIcon {
-  display: inline-flex;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--semantic-dimension-space-control-padding-inline-small);
+  z-index: 1;
+  display: flex;
   align-items: center;
-  align-self: center;
-  flex: none;
-  margin-inline-end: calc(
-    -1 * var(--semantic-dimension-space-control-padding-inline-small)
-  );
+  pointer-events: none;
   color: var(--semantic-color-text-secondary);
+  font: var(--semantic-typography-ui-secondary);
+  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+}
+/* The mark sits in the model trigger's extended start padding, so its hover,
+   focus and popup frame enclose icon and name together. */
+[data-composer-footer] .providerIcon
+  + :is([data-providers-model-trigger], [data-providers-picker="read"]) {
+  padding-inline-start: calc(
+    var(--semantic-dimension-space-control-padding-inline-small) + 1.15em +
+      var(--semantic-dimension-space-gap-x-small)
+  );
 }
 .pickers[data-provider-icon]
   :is([data-providers-model-trigger], [data-providers-picker="read"]):not(

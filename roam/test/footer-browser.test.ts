@@ -135,6 +135,7 @@ test("Nerd Footer uses compact labels and a provider mark in the regular compose
       panelWidth: number; inputWidth: number; footerWidth: number;
       mark: string | null; providerDisplay: string; compact: boolean; capacityDisplay: string;
       detailsRight: number; footerRight: number;
+      triggerLeft: number; triggerRight: number; iconLeft: number; iconRight: number;
     }>(`(() => {
       const footer = document.querySelector("[data-composer-footer]");
       const panel = footer.closest("[data-composer]");
@@ -144,6 +145,8 @@ test("Nerd Footer uses compact labels and a provider mark in the regular compose
       const figures = footer.querySelector('[class*="_footer_figures"][data-compact]');
       const capacity = footer.querySelector('[class*="_footer_capacity"]');
       const details = footer.querySelector('[class*="_composer_footer_details"]');
+      const trigger = footer.querySelector("[data-providers-model-trigger]").getBoundingClientRect();
+      const icon = footer.querySelector('[class*="_footer_providerIcon"]').getBoundingClientRect();
       return {
         panelWidth: panel.getBoundingClientRect().width,
         inputWidth: input.getBoundingClientRect().width,
@@ -154,6 +157,8 @@ test("Nerd Footer uses compact labels and a provider mark in the regular compose
         capacityDisplay: capacity ? getComputedStyle(capacity).display : "",
         detailsRight: details.getBoundingClientRect().right,
         footerRight: footer.getBoundingClientRect().right,
+        triggerLeft: trigger.left, triggerRight: trigger.right,
+        iconLeft: icon.left, iconRight: icon.right,
       };
     })()`);
     assert.ok(layout.panelWidth < 850, JSON.stringify(layout));
@@ -164,6 +169,7 @@ test("Nerd Footer uses compact labels and a provider mark in the regular compose
     assert.equal(layout.compact, true);
     assert.equal(layout.capacityDisplay, "none");
     assert.ok(layout.detailsRight <= layout.footerRight + 1, JSON.stringify(layout));
+    assert.ok(layout.iconLeft >= layout.triggerLeft && layout.iconRight <= layout.triggerRight, JSON.stringify(layout));
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {
