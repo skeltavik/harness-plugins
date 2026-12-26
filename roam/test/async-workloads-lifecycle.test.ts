@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
 import { NodeExecutionEnv, type NestedToolExecutionResult } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { JobView } from "../async-workloads/contract.ts";
 import { readJob, writeJob, type Job } from "../async-workloads/jobs.ts";
 import { nestedText } from "../async-workloads/tasks.ts";
 import { Workloads } from "../async-workloads/worker.ts";
@@ -180,7 +181,6 @@ test("a removed job record cannot keep a detached monitoring slot busy forever",
   await until(idle);
 });
 
-
 test("a queued worker-scoped command refuses an unexpected local Node environment", {
   skip: process.platform === "win32",
 }, async t => {
@@ -195,4 +195,23 @@ test("a queued worker-scoped command refuses an unexpected local Node environmen
   for (const run of running) run.finish();
   await until(idle);
   assert.match(jobs.show({ id: queued.id }), /failed.*\n+Shell environment/);
+});
+
+test("recent results are bounded summaries in completion order and do not keep the worker busy", t => {
+  const { root } = fixture(t);
+  for (let n = 1; n <= 7; n++) {
+    writeJob(root, {
+      id: `000000000${n}`, conversation, label: n === 1 ? "old private command" : `run ${n}`,
+      kind: "shell", status: "done", created: n, finished: 100 - n, exitCode: 0, wake: false,
+      requestId: n === 1 ? undefined : `request-${n}`,
+    });
+  }
+  let items: JobView[] = [];
+  let busy = -1;
+  const manager = new Workloads(root, () => undefined, (feed, count) => { items = feed; busy = count; });
+  assert.equal(busy, 0);
+  assert.deepEqual(items.map(item => item.end), [99, 98, 97, 96, 95]);
+  assert.doesNotMatch(JSON.stringify(items), /private command|request-|conversation|wake/);
+  assert.equal(manager.list().split("\n").length, 7);
+  manager.close();
 });

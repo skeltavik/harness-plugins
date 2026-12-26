@@ -1,8 +1,15 @@
 # Async Workloads for Pi Roam
 
-Background jobs inside a session: shell commands, exact active direct tool calls, and separate agent tasks. A live
-**Jobs** row above the composer subscribes to active jobs with session Read access; it does not poll history.
-The session's main agent uses the `async_workload` tool.
+Background jobs inside a session: shell commands, exact active direct tool calls, and separate agent tasks. The session's
+main agent uses the `async_workload` tool.
+
+The compact row above the composer shows the active job's name, elapsed time and a count of additional jobs.
+Expand it for active jobs and the five most recent results, ordered by finish time. Select a job to see its
+output (up to 24K characters, plain text). A single job opens directly. Refresh a running job on demand;
+its final output loads automatically if still open. No agent turn or background polling is needed.
+
+Session Read access gives job summaries only. Fetching output additionally requires Send access and a job
+in the displayed list. This does not grant access to arbitrary paths or expose stored commands or arguments.
 
 - `shell` (`command`, optional `name`, `wake`): requires an enabled `bash` tool and a working environment.
   Local POSIX jobs using Node's command execution run under a detached supervisor (`/bin/sh`), which keeps

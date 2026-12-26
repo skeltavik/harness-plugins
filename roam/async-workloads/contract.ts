@@ -1,5 +1,8 @@
 import {
   arr,
+  int,
+  method,
+  opt,
   obj,
   oneOf,
   Session,
@@ -14,14 +17,20 @@ export const JobView = obj({
   kind: oneOf("shell", "tool", "agent"),
   status: oneOf("queued", "running", "done", "failed", "cancelled", "interrupted"),
   label: str(),
+  start: int(),
+  end: opt(int()),
+  exitCode: opt(int()),
 });
 export type JobView = Static<typeof JobView>;
 
 export const Jobs = asyncWorkloads.remote("jobs", {
-  version: 2,
+  version: 3,
   params: { session: SessionId },
   hostAddress: ({ session }) => Session({ session }),
   admission: obj({}),
-  state: { active: arr(JobView) },
-  ticks: { read: { gives: ["active"] } },
+  state: { items: arr(JobView) },
+  methods: { output: method(str({ pattern: "^[a-f0-9]{10}$" }), str()) },
+  // Output need not be in the transcript. Only someone who can ask the
+  // agent to show it can fetch it directly, never a read-only spectator.
+  ticks: { read: { gives: ["items"] }, send: { gives: ["output"] } },
 });

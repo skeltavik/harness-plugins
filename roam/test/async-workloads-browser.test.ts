@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { catalog } from "./catalog.ts";
 
-test("Jobs follows active work, collapses and disappears on completion", { skip: BROWSER_SKIP }, async t => {
+test("Jobs shows a compact timer, selected output and recent results across reloads", { skip: BROWSER_SKIP }, async t => {
   const { repo } = await catalog(t);
   const folder = await realpath(await mkdtemp(join(tmpdir(), "async-browser-")));
   t.after(() => rm(folder, { recursive: true, force: true }));
@@ -25,13 +25,14 @@ test("Jobs follows active work, collapses and disappears on completion", { skip:
       const one = await c.get(OneThing, { kind: ThisDevice.name });
       return (await until(one.thing, thing => thing !== "", within("This device", c))) as MachineId;
     }, ctx);
-    const command = 'i=0; while [ ! -f release ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done';
+    const command = 'printf "Initial line\\n"; i=0; while [ ! -f release ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done; printf "Final <b>text</b>"';
     const provider = await testModelProvider(server, {
       workspace: pi, by: principal, script: [
         callAnswer("todo", { items: Array.from({ length: 6 }, (_, index) => ({
           text: `Step ${index + 1}`, status: "completed",
         })) }), "Ready.",
         callAnswer("async_workload", { action: "shell", command, name: "Browser job" }), "Started.",
+        callAnswer("async_workload", { action: "shell", command: "printf second; exit 7", name: "Second job" }), "Second.",
       ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
@@ -50,7 +51,8 @@ test("Jobs follows active work, collapses and disappears on completion", { skip:
     await browser.type(field, "Start the background job.");
     await browser.enter();
     await browser.wait(`${node}?.querySelector('[data-status=running]')?.innerText.includes('Browser job')`);
-    assert.match(await browser.evaluate<string>(`${node}.innerText`), /Jobs \(1\)/);
+    assert.match(await browser.evaluate<string>(`${node}.innerText`), /\d+:\d{2}/);
+    assert.equal(await browser.evaluate(`${node}.querySelector('[data-job-id]')`), null);
     // A mounted panel may still be hidden behind another surface or pushed
     // away from the field by an existing checklist. Check the actual hit target.
     const visible = `(() => {
@@ -71,13 +73,31 @@ test("Jobs follows active work, collapses and disappears on completion", { skip:
     await browser.wait(visible);
     await browser.reload();
     await browser.wait(visible);
-    await browser.click(panel + " button");
-    await browser.wait(`${node}?.querySelector('button').getAttribute('aria-expanded') === 'false'`);
-    assert.equal(await browser.evaluate(`${node}.querySelector('ul')`), null);
-    await browser.click(panel + " button");
-    await browser.wait(`${node}?.querySelector('li')`);
+    const toggle = panel + " > button";
+    await browser.click(toggle);
+    await browser.wait(`${node}?.querySelector('pre')?.textContent.includes('Initial line')`);
+    assert.equal(await browser.evaluate(`${node}.querySelector('[aria-label="Refresh output"]').disabled`), false);
     await writeFile(join(folder, "release"), "");
-    await browser.wait(`!${node}`);
+    await browser.wait(`${node}?.querySelector('pre')?.textContent.includes('Final <b>text</b>')`);
+    assert.equal(await browser.evaluate(`${node}.querySelector('pre b')`), null);
+    await browser.click(panel + ' [aria-label="Collapse jobs"]');
+    await browser.wait(`${node}?.querySelector('button').getAttribute('aria-expanded') === 'false'`);
+    assert.equal(await browser.evaluate(`${node}.querySelector('[data-job-id]')`), null);
+    assert.match(await browser.evaluate<string>(`${node}.innerText`), /Recent jobs/);
+    await browser.type(field, "Start a second job.");
+    await browser.click("[data-composer-send]");
+    await browser.wait(`${node}?.querySelector('[data-status=failed]')?.innerText.includes('Second job')`);
+    await browser.reload();
+    await browser.wait(visible);
+    await browser.click(toggle);
+    await browser.wait(`${node}?.querySelectorAll('[data-job-id]').length === 2`);
+    await browser.click(panel + " [data-job-id][data-status=failed]");
+    await browser.wait(`${node}?.querySelector('pre')?.textContent === 'second'`);
+    assert.match(await browser.evaluate<string>(`${node}.innerText`), /exit 7/);
+    await browser.click(panel + ' [aria-label="Back to jobs"]');
+    await browser.click(panel + " [data-job-id][data-status=done]");
+    await browser.wait(`${node}?.querySelector('pre')?.textContent.includes('Final <b>text</b>')`);
+    assert.equal(await browser.evaluate(`${node}.scrollWidth <= ${node}.clientWidth`), true);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

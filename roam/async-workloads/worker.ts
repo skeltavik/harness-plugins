@@ -57,6 +57,22 @@ const SHOW_TAIL = 24000;
 const MAX_JOBS = 16;
 const MAX_PER_FOLDER = 2;
 const KEEP_FINISHED = 50;
+const RECENT = 5;
+
+function view(job: Job): JobView {
+  const { id, kind, status, label, started, created, finished, exitCode } = job;
+  return {
+    id, kind, status, start: started ?? created,
+    // Older versions used the full command or task as a default label.
+    label: job.requestId ? label : `${kind} · ${id}`,
+    ...(finished === undefined ? {} : { end: finished }),
+    ...(Number.isSafeInteger(exitCode) ? { exitCode } : {}),
+  };
+}
+
+function tail(text: string) {
+  return text.length > SHOW_TAIL ? "[tail]\n" + text.slice(-SHOW_TAIL).replace(/^[\udc00-\udfff]/, "") : text;
+}
 
 type Terminal = Exclude<Status, "running" | "queued">;
 type Run = {
@@ -93,6 +109,7 @@ export class Workloads {
   readonly #open: () => OpenHarness | undefined;
   readonly #publish: (jobs: JobView[], busy: number) => void;
   readonly #queue: Job[] = [];
+  readonly #recent: JobView[] = [];
   readonly #running = new Map<string, Run>();
   readonly #notifying = new Set<string>();
   #closed = false;
@@ -105,7 +122,10 @@ export class Workloads {
     // History is newest first. Restore in the opposite order, reserving all
     // existing runners before scheduling anything from the queue.
     for (const job of listJobs(root).reverse()) {
-      if (!active(job)) continue;
+      if (!active(job)) {
+        this.#remember(job);
+        continue;
+      }
       if (job.kind === "shell" && job.detached) {
         if (job.status === "queued") {
           this.#queue.push(job);
@@ -145,7 +165,7 @@ export class Workloads {
       describe(job) +
       (job.wake && active(job) ? " [following]" : "") +
       "\n" +
-      (text.length > SHOW_TAIL ? "[tail]\n" + text.slice(-SHOW_TAIL).replace(/^[\udc00-\udfff]/, "") : text)
+      tail(text)
     );
   }
 
@@ -169,6 +189,7 @@ export class Workloads {
     const history = listJobs(this.#root);
     if (this.#queue.length + this.#running.size >= MAX_JOBS) throw new Error("Queue full (16 jobs).");
     const inactive = history.filter(job => !active(job) && !this.#notifying.has(job.id) && !this.#running.has(job.id));
+    inactive.sort((a, b) => (b.finished ?? b.created) - (a.finished ?? a.created));
     for (const old of inactive.slice(KEEP_FINISHED - 1)) {
       rmSync(jobDir(this.#root, old.id), { recursive: true, force: true });
     }
@@ -216,7 +237,7 @@ export class Workloads {
       job.status = "cancelled";
       job.requestId ??= uuidv7();
       job.finished = Date.now();
-      writeJob(this.#root, job);
+      this.#record(job);
       void this.#notify(job);
       this.#schedule();
       return `Cancelled: ${job.id}`;
@@ -261,7 +282,18 @@ export class Workloads {
     job.status = "interrupted";
     job.requestId ??= uuidv7();
     job.finished = Date.now();
+    this.#record(job);
+  }
+
+  #record(job: Job) {
     writeJob(this.#root, job);
+    this.#remember(job);
+  }
+
+  #remember(job: Job) {
+    this.#recent.unshift(view(job));
+    this.#recent.sort((a, b) => (b.end ?? b.start) - (a.end ?? a.start));
+    this.#recent.splice(RECENT);
   }
 
   #resolve(action: "show" | "cancel", input: { id?: string; name?: string }): Job {
@@ -288,8 +320,8 @@ export class Workloads {
 
   #syncBusy() {
     const jobs = [...this.#queue, ...Array.from(this.#running.values(), run => run.job)];
-    this.#publish(jobs.sort((a, b) => a.created - b.created).map(({ id, kind, status, label }) =>
-      ({ id, kind, status, label })), jobs.length + this.#notifying.size);
+    const live = jobs.sort((a, b) => a.created - b.created).map(view);
+    this.#publish([...live, ...this.#recent], live.length + this.#notifying.size);
   }
 
   #schedule() {
@@ -526,7 +558,7 @@ export class Workloads {
     job.finished = receipt?.finished ?? Date.now();
     if (receipt && Number.isSafeInteger(receipt.exitCode)) job.exitCode = receipt.exitCode;
     job.requestId ??= uuidv7();
-    writeJob(this.#root, job);
+    this.#record(job);
     void this.#notify(job);
     this.#schedule();
   }
@@ -574,20 +606,28 @@ function text(value: string) {
   return { output: [{ type: "text" as const, text: value }] };
 }
 
-const ActiveJobs = asyncWorkloads.registry<JobView[], JobView[]>("active", { version: 1 });
+const JobFeed = asyncWorkloads.registry<JobView[], JobView[]>("feed", { version: 1 });
 
 export default defineFacet((host) => {
-  host.serve(ActiveJobs, { compose: table => table[0]?.value ?? [] });
-  host.serve(Jobs, (_params, _principal, _access, part) => ({
-    active: () => part.derive([part.registry(ActiveJobs)], ([jobs]) => jobs),
-  }), { admit: admitBySessionAccess(Jobs) });
+  host.serve(JobFeed, { compose: table => table[0]?.value ?? [] });
+  host.serve(Jobs, (_params, _principal, _access, part) => {
+    const feed = part.registry(JobFeed);
+    const root = join(part.registry(WorkerRuntime).value.dir, "async-workloads");
+    return {
+      items: () => part.derive([feed], ([jobs]) => jobs),
+      output: async (id) => {
+        if (!feed.value.some(job => job.id === id)) throw invalid("args", "Job no longer available.");
+        return tail(readOutput(root, id));
+      },
+    };
+  }, { admit: admitBySessionAccess(Jobs) });
   contribute(host, asyncWorkloads.id("runner"), (self) => {
     const runtime = self.registry(WorkerRuntime);
     const harness = self.registry(SessionHarness);
     const busy = self.writable(0);
     self.contribute(WorkerBusy, busy);
     const jobs = self.writable<JobView[]>([]);
-    self.contribute(ActiveJobs, jobs);
+    self.contribute(JobFeed, jobs);
     const own = new Workloads(join(runtime.value.dir, "async-workloads"), () => harness.value, (views, count) => {
       jobs.set(views);
       busy.set(count);
