@@ -210,8 +210,21 @@ export function tokenize(text: string): string[] {
 	const out: string[] = [];
 	for (const raw of text.toLowerCase().match(/[a-z0-9_./:-]{2,}/g) ?? []) {
 		if (!STOPWORDS.has(raw)) out.push(raw);
-		for (const part of raw.split(/[/.:_-]+/)) {
-			if (part.length >= 3 && part !== raw && !STOPWORDS.has(part)) out.push(part);
+		// The match above contains only ASCII letters/digits and path separators.
+		// Scan segment boundaries without allocating a split array for every token.
+		let start = 0;
+		for (let i = 0; i < raw.length; i++) {
+			const c = raw.charCodeAt(i);
+			if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) continue;
+			if (i - start >= 3) {
+				const part = raw.slice(start, i);
+				if (!STOPWORDS.has(part)) out.push(part);
+			}
+			start = i + 1;
+		}
+		if (start > 0 && raw.length - start >= 3) {
+			const part = raw.slice(start);
+			if (!STOPWORDS.has(part)) out.push(part);
 		}
 	}
 	return out;
