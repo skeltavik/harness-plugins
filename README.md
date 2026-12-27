@@ -26,6 +26,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 
 | Plugin | What it adds | Where to configure it |
 | --- | --- | --- |
+| [Efficiency](roam/efficiency/) | Reference duplicate results, inspect text ranges together and optionally suggest a lighter model setting | Settings → Agent tools; Your settings → Preferences → Composer |
 | [Dynamic Context](roam/dynamic-context/) | A compact skill index and on-demand `load_skill` | Settings → Agent tools |
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |

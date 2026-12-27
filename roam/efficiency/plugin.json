@@ -1,0 +1,8 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "bram.efficiency",
+  "version": "0.1.0",
+  "title": "Efficiency",
+  "description": "Reuse repeated tool text, inspect files together and suggest a lighter model setting for simple drafts.",
+  "requires": ["pi.harness", "pi.preferences", "pi.providers", "pi.sessions", "pi.transcript"]
+}

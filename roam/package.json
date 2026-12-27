@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./efficiency/contract": "./efficiency/contract.ts",
     "./dynamic-context/contract": "./dynamic-context/contract.ts",
     "./nerd-footer/contract": "./nerd-footer/contract.ts",
     "./codex-web-search/contract": "./codex-web-search/contract.ts",

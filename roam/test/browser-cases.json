@@ -8,6 +8,9 @@
     "English storage on a disposable Mac: migrate, capture, edit, sweep and approve two technologies",
     "Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics"
   ],
+  "efficiency-browser.test.ts": [
+    "Efficiency: a local suggestion changes the session only on confirmation and preserves the draft"
+  ],
   "footer-browser.test.ts": [
     "Nerd Footer keeps existing choices across its ID change",
     "Nerd Footer keeps its figures on the model's line and truncates a long picker",
