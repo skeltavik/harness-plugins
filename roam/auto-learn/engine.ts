@@ -173,7 +173,7 @@ export function change(s: Snapshot, c: Change, now: number, source: "agent" | "m
   return record(s, now, "approved", [id], s.nodes.map(n => n.id === id ? { ...n, status: "approved", updated: now } : n));
 }
 
-export function processInput(s: Snapshot, text: string, now: number, allowed: (note: Memory) => boolean = () => true, index?: () => Index): { snapshot: Snapshot; facts: string[] } {
+export function processInput(s: Snapshot, text: string, now: number, allowed: (note: Memory) => boolean = () => true, index?: () => Index, continuation?: string): { snapshot: Snapshot; facts: string[] } {
   const unchanged = { snapshot: s, facts: [] };
   if (!s.enabled || s.revision < 0 || !Number.isSafeInteger(now) || now < 0 ||
       typeof text !== "string" || text.length > 2048 || controls.test(text)) return unchanged;
@@ -186,7 +186,7 @@ export function processInput(s: Snapshot, text: string, now: number, allowed: (n
   }
   if (unsafe(line)) return unchanged;
   const search = index?.() ?? new Index(s.nodes.filter(n => n.status === "approved"), s.edges);
-  const hits = search.rank(line, { now, automatic: true, limit: MAX_RECALL, budget: 240 });
+  const hits = search.rank(line, { now, automatic: true, continuation, limit: MAX_RECALL, budget: 240 });
   const selected = new Map(s.nodes.map(n => [n.id, n]));
   const found = hits.flatMap(hit => {
     const n = selected.get(hit.id);

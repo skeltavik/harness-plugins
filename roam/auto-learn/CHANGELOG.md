@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.0]
+
+- Prioritize relevant corrections, decisions and preferences. Recognize Pi Roam UI tasks and short same-session follow-ups; keep stronger matches when lower scores tie.
+- Add a single optional, app-confirmed pinned note. Keep the existing personal library schema and share the automatic quote budget across inputs. Never treat a pin as a topical hit or permission.
+
 ## [0.8.0]
 
 - Add per-person English memory storage with confirmed, atomic on-device translation of existing notes. Preserve approvals, history and links. Apply the same setting to app and agent writes, captures, Dreaming and sweeps.

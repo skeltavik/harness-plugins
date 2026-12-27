@@ -20,7 +20,7 @@ type Filter = "all" | Memory["status"];
 type Write = (change: Omit<Change, "revision">) => Promise<boolean>;
 const filters = ["all", "pending", "approved"] as const;
 
-export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]> }) {
+export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts", "anchor"]> }) {
   const { t, locale } = useMessages(messages);
   const [section, setSection] = useState<Section>("myBrain");
   const [tab, pickTab] = useState<Tab>();
@@ -28,6 +28,12 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
   const [offset, page] = useState(0);
   const live = held.data.snapshot;
   const dream = held.data.dreaming;
+  const anchorNote = async (id: string | null) => {
+    const review = held.can.review;
+    if (!review || history) return;
+    const result = await action.run(ctx => review.anchorNote({ id, revision: live.revision }, ctx));
+    if (result.kind === "done") setRefused(!result.value);
+  };
   const thoughts = held.data.thoughts;
   const [confirmThoughts, showThoughts] = useState(false);
   const think = async (on: boolean) => {
@@ -290,7 +296,7 @@ export function Studio({ held }: { held: Held<typeof Brain, readonly ["snapshot"
                 </Card>
               </Stack>
               {note ? (
-                <Inspector key={`${note.id}:${history}`} note={note} data={data} evidence={history ? undefined : dream.notes.find(n => n.id === note.id)} busy={locked} write={history ? undefined : write}
+                <Inspector anchor={held.data.anchor.id} onAnchor={anchorNote} key={`${note.id}:${history}`} note={note} data={data} evidence={history ? undefined : dream.notes.find(n => n.id === note.id)} busy={locked} write={history ? undefined : write}
                   error={adding ? undefined : error} pick={id => { if (id !== note.id) reset(); pick(id); }} />
               ) : (
                 <details className={css.disclosure}>
@@ -339,11 +345,13 @@ function Editor({ note, write, busy, close }: { note?: Memory; write: Write; bus
   );
 }
 
-function Inspector({ note, data, evidence, busy, write, pick, error }: {
+function Inspector({ note, data, evidence, busy, write, pick, error, anchor, onAnchor }: {
+  anchor: string | null; onAnchor: (id: string | null) => Promise<void>;
   evidence?: DreamStatus["notes"][number]; note: Memory; data: Snapshot; busy: boolean; write: Write | undefined; pick: (id: string) => void; error: string | undefined;
 }) {
   const { t, locale } = useMessages(messages);
   const [mode, show] = useState<"edit" | "review" | "forget">("review");
+  const [confirmAnchor, confirm] = useState<number>();
   const date = new Intl.DateTimeFormat(locale ?? "en", { dateStyle: "short", timeStyle: "short" });
   const { id } = note;
   const links = data.edges.filter(e => e.a === id || e.b === id);
@@ -363,6 +371,26 @@ function Inspector({ note, data, evidence, busy, write, pick, error }: {
         <>
           {!!kinds.length && <Text className={css.meta}>{summary(kinds)}</Text>}
           <Text className={css.body}>{note.text}</Text>
+          {write && mode === "review" && note.status === "approved" && (
+            <Stack align="stretch" gap="small">
+              {anchor === id ? (
+                <Stack direction="row" align="center" gap="small" wrap="wrap">
+                  <Text>{t("anchored")}</Text>
+                  <Button data-learn="unpin" hierarchy="secondary" disabled={busy} onClick={() => onAnchor(null)}>{t("unpin")}</Button>
+                </Stack>
+              ) : confirmAnchor === data.revision ? (
+                <>
+                  <Text>{t(anchor ? "anchorReplace" : "anchorHelp")}</Text>
+                  <Stack direction="row" gap="small" wrap="wrap">
+                    <Button data-learn="confirm-pin" disabled={busy} onClick={async () => { confirm(undefined); await onAnchor(id); }}>{t("anchorConfirm")}</Button>
+                    <Button hierarchy="tertiary" disabled={busy} onClick={() => confirm(undefined)}>{t("cancel")}</Button>
+                  </Stack>
+                </>
+              ) : (
+                <Button data-learn="pin" hierarchy="secondary" disabled={busy} onClick={() => confirm(data.revision)}>{t("anchor")}</Button>
+              )}
+            </Stack>
+          )}
           {write && (mode === "forget" ? (
             <Stack align="stretch" gap="small">
               <Text>{t("remove")}</Text>

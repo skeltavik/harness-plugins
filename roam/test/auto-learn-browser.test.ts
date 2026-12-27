@@ -62,6 +62,13 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
     await click("approve");
     await count("[data-learn=approve]", 0);
 
+    await click("pin");
+    await count("[data-learn=confirm-pin]", 1);
+    await click("confirm-pin");
+    await count("[data-learn=unpin]", 1);
+    await click("unpin");
+    await count("[data-learn=pin]", 1);
+
     // Another view of this person's library updates the graph without navigation.
     await server.host.root(async c => {
       const me = withTicks(await c.get(Brain, {}), "review")!;

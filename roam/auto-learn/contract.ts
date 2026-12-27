@@ -104,17 +104,19 @@ export const Result = obj({
 export type Result = Static<typeof Result>;
 
 // No target person in params. Only the authenticated person's graph is readable.
+export const Anchor = obj({ id: union([str(), nul()]) });
 export const Brain = learn.remote("brain", {
-  version: 7, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
-  state: { snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
+  version: 8, params: {}, hostAddress: () => Server(), admission: obj({ person: PersonId }),
+  state: { anchor: Anchor, snapshot: Snapshot, dreaming: DreamStatus, protection: Defense, thoughts: Thoughts },
   methods: {
+    anchorNote: method(obj({ id: union([str({ max: 100 }), nul()]), revision: int() }), bool()),
     explore: method(Command, Result),
     think: method(obj({ on: bool(), revision: int() }), bool()),
     configure: method(obj({ policy: Policy, revision: int() }), bool()),
     change: method(Change, bool()),
     dream: method(obj({ action: DreamAction, revision: int() }), bool()),
   },
-  ticks: { review: { gives: ["explore", "snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
+  ticks: { review: { gives: ["anchor", "anchorNote", "explore", "snapshot", "change", "dreaming", "dream", "protection", "configure", "thoughts", "think"] } },
 });
 
 export const Pending = obj({ task: int(), person: PersonId, english: opt(bool()), deep: opt(ModelChoice), sweep: opt(bool()), dreaming: opt(bool()), thinking: opt(bool()), policy: opt(Policy) });
@@ -127,7 +129,7 @@ export const Permission = learn.remote("permission", {
   ticks: { read: { gives: ["current"] }, send: { gives: ["respond"] } },
 });
 
-export const Recall = obj({ facts: arr(str()), drafted: bool(), proactive: opt(bool()) });
+export const Recall = obj({ facts: arr(str()), always: opt(str()), drafted: bool(), proactive: opt(bool()) });
 export type Recall = Static<typeof Recall>;
 
 // Durable references, not a second copy of the conversation.
@@ -169,7 +171,7 @@ export const Historical = learn.remote("historical", {
 
 // Only the matching worker can report a human-authored input to the server.
 export const Turn = learn.remote("turn", {
-  version: 7, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
+  version: 8, params: { session: SessionId }, hostAddress: () => Server(), admission: obj({}),
   methods: {
     suggest: method(obj({ author: PresentPerson, cue: Cue }), union([Quote, nul()])),
     agent: method(obj({ author: PresentPerson, command: Command }), Result),

@@ -7,6 +7,7 @@ import { PluginJobs } from "../async-workloads/contract.ts";
 import { humanRun } from "./inputs.ts";
 import { screen } from "./defense.ts";
 import { workWords, reminder } from "./thoughts.ts";
+import { tokens } from "./retrieval.ts";
 import { learn } from "./plugin.ts";
 import { serveAgent } from "./agent.ts";
 import { eligible } from "./deep.ts";
@@ -28,6 +29,23 @@ export function humanInput(entry: EntryRecord) {
   const part = parts[0];
   if (parts.length !== 1 || part?.type !== "text" || !part.text || part.text.length > 2048) return;
   return { text: part.text, at: message.timestamp, author: { person: author.person, name: author.name }, turn: String(entry.id) };
+}
+
+// One shared quote budget, even with multiple human inputs and a Thought.
+// Use only the latest row's app-selected anchor. A later unpin must win.
+export function requestFacts(rows: Recall[], thought: boolean) {
+  const latest = rows.at(-1)?.always;
+  const candidates = new Set([...(latest ? [latest] : []), ...rows.slice().reverse().flatMap(r => r.facts)]);
+  const facts: string[] = [];
+  let left = 240;
+  for (const text of candidates) {
+    if (facts.length >= (thought ? 2 : 3)) break;
+    const cost = tokens(text);
+    if (cost > left) continue;
+    facts.push(text);
+    left -= cost;
+  }
+  return facts;
 }
 
 export function evidence(facts: string[]) {
@@ -214,7 +232,7 @@ export default defineFacet(host => {
               if (turns.length) candidate = { first: run.first, model: state.model, turns };
             }
             // Keep the recall budget per request, not per message, newest matches first.
-            const facts = [...new Set(rows.slice().reverse().flatMap(r => r.result.facts))].slice(0, thought ? 2 : 3);
+            const facts = requestFacts(rows.map(r => r.result), !!thought);
             const hints = new Set(rows.map(r => notice(r.input.text, { ...r.result, facts: [] })).filter(Boolean));
             const note = [facts.length ? evidence(facts) : "", thought, ...hints].filter(Boolean).join("\n");
             finish(note ? "ok" : "empty", facts.length);

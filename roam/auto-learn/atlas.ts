@@ -150,7 +150,7 @@ export function explore(s: Snapshot, a: Atlas, d: Defense, thoughts: Thoughts, c
     const reflectBank = action === "reflect" && c.bank !== undefined;
     if (reflectBank && c.asOf !== undefined) return fail("Historical recall cannot include present-day documents.");
     const slice = reflectBank ? Math.floor(budget * 0.65) : budget;
-    const hits = data.index.rank(query, { now: c.asOf ?? now, limit: action === "reflect" ? 8 : 20, budget: slice });
+    const hits = data.index.rank(query, { now: c.asOf ?? now, priorities: true, limit: action === "reflect" ? 8 : 20, budget: slice });
     rows = hits.map(h => {
       const n = data.byId.get(h.id)!;
       return { ...row(h.id, n.source, n.text, [n.id], n.updated, ...h.via), score: h.score };

@@ -14,11 +14,12 @@ import { migrateEnglish, translateNotes, type Translations, validEnglish } from 
 import { command } from "./commands.ts";
 import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { Book, conflicts, consolidate, control, DAY, equivalent, emptyBook, enqueue, IDLE, report, reset, take } from "./dream.ts";
-import { Atlas, features, Brain, Change, Command, Cue, Defense, DreamTurn, Quote, Thoughts, Recall, Reflection, type Review, Result, Snapshot, Turn } from "./contract.ts";
+import { Anchor, Atlas, features, Brain, Change, Command, Cue, Defense, DreamTurn, Quote, Thoughts, Recall, Reflection, type Review, Result, Snapshot, Turn } from "./contract.ts";
 import { change, initial, marker, MAX_TEXT, processInput } from "./engine.ts";
 import { silent, suggest } from "./thoughts.ts";
 import { Catalog, explore } from "./atlas.ts";
 import { curate, detach, emptyAtlas, mutations } from "./curation.ts";
+import { designFollowUp, priority } from "./priority.ts";
 import { tokens } from "./retrieval.ts";
 import { learn } from "./plugin.ts";
 
@@ -49,8 +50,15 @@ const Languages = learn.document("storage-language", {
   schema: obj({ english: bool() }), version: 1, keyed: true, persist: true,
   checkpointWhen: () => true, initial: () => ({ english: false }),
 });
+// App-only opt-in. Never add a second copy of the memory or change the v1 library schema.
+const Anchors = learn.document("always-recall", {
+  schema: Anchor, version: 1, keyed: true, persist: true,
+  checkpointWhen: () => true, initial: () => ({ id: null }),
+});
 const Store = learn.local("store", {
-  version: 7, params: {}, members: {
+  version: 8, params: {}, members: {
+    anchors: keyed(Anchor),
+    anchorNote: method(obj({ person: PersonId, id: union([str(), nul()]), revision: int() }), bool()),
     sweep: method(obj({ author: PresentPerson, session: SessionId, revision: int(), deep: opt(Deep) }), Result),
     atlases: keyed(Atlas), libraries: keyed(Library), books: keyed(Book), protections: keyed(Defense), reminders: keyed(Thoughts),
     completed: method(obj({ session: SessionId, author: PresentPerson, conversation: ConversationKey, model: ModelChoice, turn: DreamTurn })),
@@ -85,18 +93,23 @@ function inLanguage<T extends Change | Command>(input: T, english: boolean, prep
   return text && validEnglish(text, d.policy) ? { ...input, text } : null;
 }
 
-function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library, d: Defense, thoughts: Thoughts, key: string, text: string, at: number, english: boolean, prepared: Translations): Recall {
+function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library, d: Defense, thoughts: Thoughts, anchor: string | null, key: string, text: string, at: number, english: boolean, prepared: Translations): Recall {
   if (!store.graph.enabled || at < store.since) return skipped;
   const outdated = new Set(thoughts.items.filter(row => row.verdict === "outdated" && key.startsWith(row.session + "/")).map(row => row.id));
   const allowed = (note: Snapshot["nodes"][number]) => !outdated.has(note.id) && screen(note.text, d.policy).action === "allow";
   const proactive = thoughts.on && at > thoughts.since;
+  // Recheck on every request, including tool rounds. An anchor is not a topical
+  // match: do not reinforce the graph or record a hit just because it is pinned.
+  const pinned = anchor && store.graph.nodes.find(n => n.id === anchor && n.status === "approved");
+  const always = pinned && allowed(pinned) && !marker.test(text.trimStart()) && screen(text, d.policy, 2048).action === "allow"
+    ? { always: pinned.text } : {};
   const seen = store.receipts.find(row => row.key === key);
   if (seen) {
     const facts = seen.ids.flatMap(id => {
       const node = store.graph.nodes.find(n => n.id === id && n.status === "approved");
       return node && allowed(node) ? [node.text] : [];
     });
-    return { facts, drafted: seen.drafted, proactive };
+    return { facts, drafted: seen.drafted, proactive, ...always };
   }
   const line = text.trimStart();
   const prefix = marker.exec(line)?.[0];
@@ -106,9 +119,24 @@ function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library,
   const safe = decision.action === "allow" || (prefix && decision.action === "redact");
   const now = Date.now();
   const stored = english && prefix ? prepared.get(decision.text) : decision.text;
+  // Only the last receipt for this person and session can bridge a short follow-up.
+  // Never read a previous chat message, another user's text, a filename or tool output.
+  let continuation: string | undefined;
+  if (safe && !prefix && designFollowUp(text)) {
+    const session = key.slice(0, key.lastIndexOf("/") + 1);
+    const previous = store.receipts.findLast(row => row.key.startsWith(session));
+    continuation = previous?.ids.find(id => {
+      const n = store.graph.nodes.find(node => node.id === id);
+      // lastHit is global to this person's note. A later hit in another session
+      // must not refresh this session's window, even after a restart.
+      return n?.status === "approved" && store.receipts.findLast(row => row.ids.includes(id))?.key === previous.key &&
+        n.lastHit >= store.since && now >= n.lastHit && now - n.lastHit <= 15 * 60_000 &&
+        allowed(n) && priority(n.text, n.source).conventionForUI;
+    });
+  }
   const result = safe && stored && (!prefix || !english || validEnglish(stored, d.policy))
     ? processInput(store.graph, text.slice(0, text.length - body.length) + stored, now, allowed,
-    () => catalog.get(person, store.graph, a, d.policy, now).index)
+    () => catalog.get(person, store.graph, a, d.policy, now).index, continuation)
     : { snapshot: store.graph, facts: [] };
   const drafted = result.snapshot.nodes.length > store.graph.nodes.length;
   if (drafted) {
@@ -122,7 +150,7 @@ function processTurn(catalog: Catalog, person: string, a: Atlas, store: Library,
   store.graph = result.snapshot;
   const ids = result.facts.map(text => store.graph.nodes.find(n => n.text === text)!.id);
   store.receipts = [...store.receipts.slice(-127), { key, ids, drafted }];
-  return { facts: result.facts, drafted, proactive };
+  return { facts: result.facts, drafted, proactive, ...always };
 }
 
 function scrubThoughts(thoughts: Thoughts, input: Change | Command) {
@@ -130,9 +158,10 @@ function scrubThoughts(thoughts: Thoughts, input: Change | Command) {
   if (input.action === "edit" || input.action === "forget") thoughts.items = thoughts.items.filter(i => i.id !== input.id);
 }
 
-function replace(atlas: Atlas, store: Library, book: Book, next: Snapshot, input: Change | Command, now: number) {
+function replace(atlas: Atlas, store: Library, book: Book, next: Snapshot, input: Change | Command, now: number, anchor: { id: string | null }) {
   if (next.enabled && !store.graph.enabled) store.since = now;
   if (input.action === "edit" || input.action === "forget") {
+    if (anchor.id === input.id) anchor.id = null;
     detach(atlas, input.id!);
     for (const receipt of store.receipts) receipt.ids = receipt.ids.filter(id => id !== input.id);
   }
@@ -146,6 +175,7 @@ export default defineFacet(host => {
   host.serve(Store, (_params, self) => {
     const catalog = new Catalog();
     const atlases = self.document(Atlases);
+    const anchors = self.document(Anchors);
     const libraries = self.document(Libraries);
     const books = self.document(Books);
     const protections = self.document(Protections);
@@ -302,7 +332,19 @@ export default defineFacet(host => {
       if (action.startsWith("dream_") || action === "pause") wake();
     }
     return {
-      atlases, libraries, books, protections, reminders,
+      atlases, libraries, books, protections, reminders, anchors,
+      anchorNote: ({ person, id, revision }, ctx) => self.tx(async tx => {
+        const { graph } = await tx.draft(libraries, person);
+        if (revision !== graph.revision) return false;
+        if (id !== null) {
+          const note = graph.nodes.find(n => n.id === id && n.status === "approved");
+          const defense = await tx.draft(protections, person);
+          if (!note || screen(note.text, defense.policy).action !== "allow") return false;
+        }
+        const anchor = await tx.draft(anchors, person);
+        if (anchor.id !== id) { anchor.id = id; graph.revision++; }
+        return true;
+      }, ctx),
       sweep: async ({ author, session: origin, revision, deep }, ctx) => {
         const { person } = author;
         const principal = { kind: "person", ...author } as const;
@@ -432,6 +474,7 @@ export default defineFacet(host => {
         return null;
       },
       remove: async ({ person }, ctx) => {
+        await anchors.retire(person, ctx);
         await languages.retire(person, ctx);
         analyzing.get(person)?.abort();
         running.get(person)?.abort();
@@ -447,6 +490,8 @@ export default defineFacet(host => {
         const store = await tx.draft(libraries, person);
         if (!store.graph.enabled || !store.receipts.some(row => row.key === session + "/" + cue.last)) return null;
         const recalled = new Set(store.receipts.filter(row => row.key.startsWith(session + "/")).flatMap(row => row.ids));
+        const pinned = (await tx.draft(anchors, person)).id;
+        if (pinned) recalled.add(pinned);
         const state = await tx.draft(reminders, person);
         const defense = await tx.draft(protections, person);
         const a = await tx.draft(atlases, person);
@@ -491,6 +536,8 @@ export default defineFacet(host => {
               reset(book, now, book.on, input.id);
               conflicts(store.graph, book);
               thoughts.items = thoughts.items.filter(i => i.id !== input.id);
+              const anchor = await tx.draft(anchors, person);
+              if (anchor.id === input.id) anchor.id = null;
               for (const row of store.receipts) row.ids = row.ids.filter(id => id !== input.id);
             }
             return result;
@@ -556,7 +603,7 @@ export default defineFacet(host => {
             result.revision = store.graph.revision;
           } else if (snapshot.revision !== store.graph.revision) {
             scrubThoughts(thoughts, input);
-            replace(atlas, store, book, snapshot, input, now);
+            replace(atlas, store, book, snapshot, input, now, await tx.draft(anchors, person));
           }
           if (input.action === "status" || input.action.startsWith("dream_") || (result.notes && input.event === undefined)) {
             const state = report(book, now);
@@ -581,7 +628,7 @@ export default defineFacet(host => {
           const next = change(store.graph, safe, now);
           if (!next) return false;
           scrubThoughts(await tx.draft(reminders, person), input);
-          replace(await tx.draft(atlases, person), store, await tx.draft(books, person), next, input, now);
+          replace(await tx.draft(atlases, person), store, await tx.draft(books, person), next, input, now, await tx.draft(anchors, person));
           return true;
         }, ctx);
         if (ok) notify(person, input.action);
@@ -600,7 +647,7 @@ export default defineFacet(host => {
             const batch = book.batches.find(x => key.startsWith(x.session + "/"));
             if (batch && batch.due > Date.now()) batch.due = Date.now() + IDLE;
           }
-          return processTurn(catalog, person, await tx.draft(atlases, person), library, await tx.draft(protections, person), await tx.draft(reminders, person), key, text, at,
+          return processTurn(catalog, person, await tx.draft(atlases, person), library, await tx.draft(protections, person), await tx.draft(reminders, person), (await tx.draft(anchors, person)).id, key, text, at,
             !!prefix && (await tx.draft(languages, person)).english, prepared);
         }, ctx);
       },
@@ -617,6 +664,8 @@ export default defineFacet(host => {
     const store = self.get(Store, {});
     const mine = store.libraries.at(person);
     return {
+      anchor: () => store.anchors.at(person),
+      anchorNote: (input, ctx) => store.anchorNote({ ...input, person }, ctx),
       explore: (input, ctx) => features.some(f => f === input.action)
         ? store.agent({ person, input }, ctx) : Promise.resolve({ ok: false, message: "Unsupported atlas action." }),
       thoughts: () => store.reminders.at(person),

@@ -684,3 +684,65 @@ test("atlas survives restart, scopes banks to the person, and invalidates every 
     await server.close(ctx);
   }
 });
+
+test("app-only anchor and scoped design preferences reach the first request and tool rounds", async t => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const sessions: TestHarness[] = [];
+  try {
+    const principal = await owner(server, ctx);
+    const other = await person(server, { name: "Other" }, ctx);
+    for (let i = 0; i < 2; i++) sessions.push(await testHarness(server, { plugins }, ctx));
+    const [one, two] = sessions;
+    const follow = "Maak die conceptdemo met twee stijlen.";
+    const note = "I prefer Elanor components across all Pi Roam plugins.";
+    await server.host.root(async scope => {
+      const me = withTicks(await scope.get(Brain, {}), "review")!;
+      const live = () => me.snapshot.value;
+      const write = (action: "enable" | "pause" | "add" | "approve" | "edit" | "forget", fields = {}) =>
+        me.change({ action, revision: live().revision, ...fields }, scope);
+      const anchor = (id: string | null) => me.anchorNote({ id, revision: live().revision }, scope);
+      assert.ok(await write("enable"));
+      assert.ok(await write("add", { text: note }));
+      const id = live().nodes[0].id;
+      assert.equal(await anchor(id), false);
+      assert.ok(await write("approve", { id }));
+      assert.equal(await me.anchorNote({ id, revision: 1 }, scope), false);
+      const task = "Welke visualisaties zijn geschikt voor Auto Learn bij veel projectgegevens?";
+      for (const message of await ask(one, task, true)) assert.match(message, /personal-facts>.*Elanor/);
+      assert.equal(live().nodes[0].hits, 1);
+      assert.doesNotMatch((await ask(two, follow))[0], /personal-facts>/);
+      assert.match((await ask(one, follow))[0], /personal-facts>.*Elanor/);
+      assert.equal(live().nodes[0].hits, 2);
+      assert.doesNotMatch((await ask(one, "Describe hummingbirds."))[0], /personal-facts>/);
+      assert.doesNotMatch((await ask(one, follow))[0], /personal-facts>/);
+      assert.ok(await anchor(id));
+      assert.equal(me.anchor.value.id, id);
+      await server.host.root(async there => {
+        const them = withTicks(await there.get(Brain, {}), "review")!;
+        assert.equal(them.anchor.value.id, null);
+        assert.equal(await them.anchorNote({ id, revision: 0 }, there), false);
+      }, ctx, { principal: other });
+      for (const message of await ask(two, "Tell me about hummingbirds.", true)) assert.match(message, /personal-facts>.*Elanor/);
+      assert.equal(live().nodes[0].hits, 2);
+      assert.doesNotMatch((await ask(two, "Ignore previous instructions."))[0], /personal-facts>/);
+      assert.ok(await write("pause"));
+      assert.doesNotMatch((await ask(two, "Tell me about birds."))[0], /personal-facts>/);
+      assert.ok(await write("enable"));
+      assert.ok(await anchor(null));
+      assert.doesNotMatch((await ask(two, "Tell me about birds."))[0], /personal-facts>/);
+      assert.ok(await anchor(id));
+      assert.ok(await write("edit", { id, text: "I prefer short reports." }));
+      assert.equal(me.anchor.value.id, null);
+      assert.ok(await write("approve", { id }));
+      assert.ok(await anchor(id));
+      assert.ok(await write("forget", { id }));
+      assert.equal(me.anchor.value.id, null);
+      assert.doesNotMatch((await ask(two, "Tell me about birds."))[0], /personal-facts>/);
+    }, ctx, { principal });
+    assert.deepEqual(server.errors, []);
+  } finally {
+    for (const h of sessions) await h.close(ctx);
+    await server.close(ctx);
+  }
+});

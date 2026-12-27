@@ -6,7 +6,7 @@ import type { Brain, Command, Predicate, Result, Memory, RecordView } from "./co
 import { messages } from "./messages.ts";
 import css from "./brain.module.css";
 
-export type Personal = Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts"]>;
+export type Personal = Held<typeof Brain, readonly ["snapshot", "dreaming", "protection", "thoughts", "anchor"]>;
 const tabs = ["entities", "relations", "observations", "models", "pages", "timeline", "reflect", "documents", "analytics"] as const;
 export type Tab = typeof tabs[number];
 export function Tools({ pick }: { pick: (tab: Tab) => void }) {

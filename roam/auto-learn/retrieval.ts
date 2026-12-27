@@ -1,8 +1,9 @@
 import { concept, cosine, embed } from "../../pi/auto-learn/src/concepts.ts";
+import { bonus, designTask, priority } from "./priority.ts";
 import { terms, unmarked } from "./words.ts";
 
-type Item = { id: string; text: string; updated: number; cost?: string };
-type Options = { now: number; automatic?: boolean; limit: number; budget: number; since?: number; until?: number };
+type Item = { id: string; text: string; updated: number; cost?: string; source?: string };
+type Options = { now: number; automatic?: boolean; continuation?: string; priorities?: boolean; limit: number; budget: number; since?: number; until?: number };
 export type Hit = { id: string; score: number; via: string[]; tokens: number };
 export const tokens = (s: string) => Math.ceil(new TextEncoder().encode(s).length / 3) + 6;
 
@@ -15,7 +16,7 @@ function lex(text: string) {
   }
   return { counts, vector: embed(keys), length: [...counts.values()].reduce((a, b) => a + b, 0) };
 }
-type Row = ReturnType<typeof lex> & { id: string; updated: number; cost: number };
+type Row = ReturnType<typeof lex> & ReturnType<typeof priority> & { id: string; updated: number; cost: number };
 type Match = { row: Row; bm25: number; semantic: number; graph: number; temporal: number; overlap: number; score: number; via: string[] };
 const day = 86_400_000;
 const byId = new Intl.Collator("en", { numeric: true });
@@ -37,15 +38,17 @@ export function timeRange(query: string, now: number) {
 // Ephemeral index of allowed note IDs, not an additional durable copy of the user's notes.
 export class Index {
   readonly rows = new Map<string, Row>();
+  private conventions = new Set<string>();
   private literal = new Map<string, Set<string>>();
   private concepts = new Map<string, Set<string>>();
   private links = new Map<string, Map<string, number>>();
   private mean: number;
   constructor(items: readonly Item[], edges: readonly { a: string; b: string; weight: number }[] = []) {
     let len = 0;
-    for (const { id, text, updated, cost } of items) {
-      const row = { ...lex(text), id, updated, cost: tokens(cost ?? text) };
+    for (const { id, text, updated, cost, source } of items) {
+      const row = { ...lex(text), ...priority(cost ?? text, source), id, updated, cost: tokens(cost ?? text) };
       this.rows.set(id, row);
+      if (row.conventionForUI) this.conventions.add(id);
       len += row.length;
       for (const [dict, keys] of [[this.literal, row.counts], [this.concepts, row.vector]] as const) {
         for (const word of keys.keys()) {
@@ -89,6 +92,13 @@ export class Index {
       }
       for (const id of this.concepts.get(concept(term)) ?? []) get(id);
     }
+    // A project + UI intent is independent evidence for a cross-plugin design convention.
+    // Never use it to expand graph seeds or promote a neighboring note.
+    const personalize = o.automatic || o.priorities;
+    const design = personalize && designTask(query);
+    const relevant = (row: Row) => row.conventionForUI && (design || row.id === o.continuation);
+    if (design) for (const id of this.conventions) get(id);
+    else if (o.automatic && o.continuation) get(o.continuation);
     const dated = start > 0 || end < Infinity;
     const recent = /\b(recent|latest|last|laatste|recentste|nieuwste)\b/i.test(query);
     if (!o.automatic && dated && !all.size && !terms(query.replace(/last month|last week|yesterday|today|vorige maand|vorige week|gisteren|vandaag/gi, "")).size)
@@ -104,7 +114,7 @@ export class Index {
     const candidates = [...all.values()].filter(m => {
       if (dated || recent) m.temporal = 1 / (1 + Math.max(0, o.now - m.row.updated) / (day * 30));
       if (!o.automatic) return true;
-      if (m.overlap >= 2) return true;
+      if (m.overlap >= 2 || relevant(m.row)) return true;
       return q.counts.size <= 4 && [...q.counts.keys()].some(w => w.length >= 4 &&
         m.row.counts.has(w) && this.literal.get(w)?.size === 1);
     });
@@ -118,9 +128,24 @@ export class Index {
         m.via.push(signal);
       });
     }
-    for (const m of candidates) m.score = Math.round(1000 * (m.score + 0.24 * m.overlap + m.semantic * 0.04));
+    for (const m of candidates) {
+      m.score = Math.round(1000 * (m.score + 0.24 * m.overlap + m.semantic * 0.04));
+      if (!personalize) continue;
+      if (m.row.kind !== "general" && (m.overlap || relevant(m.row))) {
+        m.score += bonus[m.row.kind];
+        m.via.push(m.row.kind);
+      }
+      if (relevant(m.row)) {
+        m.score += 720;
+        m.via.push("design-context");
+      }
+    }
     candidates.sort((a, b) => b.score - a.score || byId.compare(a.row.id, b.row.id));
-    if (o.automatic && candidates.length > o.limit && candidates[o.limit].score === candidates[o.limit - 1].score) return [];
+    // If a tied group straddles the cutoff, omit only that group and weaker rows.
+    if (o.automatic && o.limit > 0 && candidates.length > o.limit) {
+      const cutoff = candidates[o.limit].score;
+      if (cutoff === candidates[o.limit - 1].score) candidates.length = candidates.findIndex(m => m.score === cutoff);
+    }
     let left = o.budget;
     const result: Hit[] = [];
     for (const { row, score, via } of candidates) {
