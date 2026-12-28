@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Atlas, Defense, Memory, Policy, Snapshot } from "./contract.ts";
 import { asked, englishLabel, topicOf } from "./context.ts";
 import { screen } from "./defense.ts";
@@ -44,12 +46,73 @@ for text in texts {
 if let data = try? JSONEncoder().encode(results) { print(String(decoding: data, as: UTF8.self)) }
 `;
 
+// Linux: opt-in, isolated interpreter and local OPUS-MT weights. Load the
+// model even on English-only batches so the activation probe checks both.
+const linux = String.raw`
+import json, re, sys
+from pathlib import Path
+import ctranslate2
+import sentencepiece
+from lingua import Language as L, LanguageDetectorBuilder
+
+root = Path(sys.prefix).parent / "translate-nl_en-1_8"
+sp = sentencepiece.SentencePieceProcessor(model_file=str(root / "sentencepiece.model"))
+model = ctranslate2.Translator(str(root / "model"), device="cpu", intra_threads=2)
+detector = LanguageDetectorBuilder.from_languages(
+    L.ENGLISH, L.DUTCH, L.GERMAN, L.FRENCH, L.SPANISH, L.ITALIAN
+).with_minimum_relative_distance(0.06).build()
+
+# Short technical sentences may score as English despite Dutch function
+# words. Do not pass these through, including inside mixed-language notes.
+dutch = re.compile(
+    r"\b(ik|mijn|wij|jij|onze|het|een|niet|geen|ook|voor|omdat|zodat|gebruik|gebruiken|"
+    r"voorkeur|liever|wil|willen|moet|moeten|graag|altijd|nooit|hebben|gekozen|voortaan|"
+    r"werken|geef|besloten|opgelost|oplossing|antwoorden|verkies|kies|mocht|zonder)\b", re.I)
+
+def language(text):
+    # Product names can dominate short statements. Check the surrounding
+    # prose without changing the model input or the stored product name.
+    words = text.split()
+    prose = " ".join(w for i, w in enumerate(words) if not i or not w[0].isupper())
+    if len(prose.split()) >= 2 and prose != text:
+        lang = detector.detect_language_of(prose)
+        if lang in (L.DUTCH, L.ENGLISH):
+            return lang
+    return detector.detect_language_of(text)
+
+def english(text):
+    return not dutch.search(text) and language(text) == L.ENGLISH
+
+def convert(text):
+    parts = []
+    for part in re.split(r"(?<=[.!;])\s+|[\r\n]+", text.strip()):
+        if english(part):
+            parts.append(part)
+            continue
+        if language(part) != L.DUTCH:
+            return None
+        tokens = sp.encode(part, out_type=str)
+        result = model.translate_batch([tokens], beam_size=4, max_decoding_length=256)[0].hypotheses[0]
+        # The source tokenizer's vocabulary does not cover target pieces.
+        out = "".join(result).replace("▁", " ").strip()
+        if len(result) >= 256 or "<unk>" in out or not english(out):
+            return None
+        parts.append(out)
+    return " ".join(parts)
+
+print(json.dumps([convert(text) for text in json.load(sys.stdin)]))
+`;
+
 type Translate = (texts: string[], signal?: AbortSignal) => Promise<(string | null)[] | null>;
 export const localEnglish: Translate = async (texts, signal) => {
-  if (process.platform !== "darwin" || signal?.aborted || texts.length > 128) return null;
+  if (signal?.aborted || texts.length > 128) return null;
+  if (process.platform !== "darwin" && process.platform !== "linux") return null;
+  const mac = process.platform === "darwin";
+  const executable = mac ? "/usr/bin/swift" : join(homedir(), ".local/share/auto-learn/english/venv/bin/python");
+  const args = mac ? ["-e", swift] : ["-I", "-B", "-X", "utf8", "-c", linux];
   try {
     return await new Promise(resolve => {
-      const child = spawn("/usr/bin/swift", ["-e", swift], {
+      const child = spawn(executable, args, {
         cwd: "/", stdio: ["pipe", "pipe", "ignore"], timeout: 45000,
         env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
         ...(signal ? { signal } : {}),

@@ -5,7 +5,7 @@
   "auto-learn-browser.test.ts": [
     "Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion",
     "Auto-Learn: agent manages notes across requests after one activation",
-    "English storage on a disposable Mac: migrate, capture, edit, sweep and approve two technologies",
+    "English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies",
     "Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics"
   ],
   "efficiency-browser.test.ts": [

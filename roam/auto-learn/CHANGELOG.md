@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.1]
+
+- Support local Dutch-to-English storage on Linux with an optional isolated translator. Dreaming skips findings that cannot be translated or verified as English.
+
 ## [0.9.0]
 
 - Prioritize relevant corrections, decisions and preferences. Recognize Pi Roam UI tasks and short same-session follow-ups; keep stronger matches when lower scores tie.

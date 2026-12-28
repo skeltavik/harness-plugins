@@ -48,3 +48,20 @@ test("no fallback to source text, no unfiltered input or unsafe translated outpu
   assert.deepEqual([...values], [[rows[2], "I choose red."]]);
   assert.equal((await translateNotes(rows, defense.policy, undefined, async () => null)).size, 0);
 });
+
+test("Linux English storage translates mixed notes and skips the whole note for uncertain or unsupported parts",
+  { skip: process.platform !== "linux" || process.env.PI_ROAM_LOCAL_TRANSLATION !== "1" }, async () => {
+    const original = "I prefer short answers.";
+    const mixed = original + " Ik wil groene knoppen.";
+    const unknown = original + " Je travaille avec des systèmes Linux.";
+    const uncertain = "Ik wil tests in Python.";
+    const technical = "Ik werk met Proxmox.";
+    const rows = [original, mixed, unknown, uncertain, technical];
+    const results = await translateNotes(rows, defense.policy);
+    assert.equal(results.get(original), original);
+    assert.match(results.get(mixed) ?? "", /^I prefer short answers\. .*green buttons/i);
+    assert.match(results.get(technical) ?? "", /I work with Proxmox/i);
+    assert.equal(results.has(unknown), false);
+    assert.equal(results.has(uncertain), false);
+    assert.equal((await translateNotes(rows, defense.policy, AbortSignal.abort())).size, 0);
+  });

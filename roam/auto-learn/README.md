@@ -13,12 +13,34 @@ Before each eligible main-chat generation, including tool rounds, the existing r
 
 ## English memory storage
 
-Ask **“Store my Auto-Learn notes in English”** (`english_on`, no options) and confirm once in the composer. Requires Auto-Learn on, macOS 26 or newer, Swift and the installed Dutch and English translation languages on the Pi server. Other installed source languages can also work. No download, cloud translation, extra model calls or account keys. `status` reports `english` per person. `english_off` with confirmation stops translating future notes; it cannot reverse a migration.
+Ask **“Store my Auto-Learn notes in English”** (`english_on`, no options) and confirm once in the composer. Requires Auto-Learn on and a prepared Pi server. On macOS 26 or newer, install Swift and the Dutch and English translation languages. Other installed source languages can also work on macOS. For Linux see below. No runtime download, cloud translation, extra provider calls or account keys. `status` reports `english` per person. `english_off` with confirmation stops translating future notes; it cannot reverse a migration.
 
 - This is a storage setting, not a display filter. Active **and archived** notes are converted together, retaining IDs, approval/draft status, timestamps, receipts, graph history, references and the privacy cutoff. Lexical connections are recalculated. A failed, unsafe, ambiguous, duplicate or conflicting migration writes nothing. Source documents, user-chosen aliases/view names, conversation history and UI language are not rewritten.
 - New notes and edits from the app, agent, explicit captures, Dreaming and both historical sweeps use the same local translation boundary. Classification precedes translation. Generated headings are English; legacy Dutch headings remain readable. Send English prose directly when possible. As with other machine translations, review names, technical terms and negations. A translation is not new evidence.
-- The server sends screened strings via stdin to a fixed Swift program using Natural Language and Apple Translation with installed languages only. The output must pass the active policy again. Missing language support, a failed translation or text over 240 characters can prevent a save or skip an automatic finding; no source-language fallback. Very short, mixed or technical text can be misclassified. Automatic captures with explicit markers allow up to 15 seconds for local translation; ordinary recall keeps its existing deadline.
-- Run the opt-in end-to-end translation tests on a Mac with those languages installed via `PI_ROAM_LOCAL_TRANSLATION=1 PI_ROAM_BROWSER_TESTS=1 node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=1 test/auto-learn-{host,browser}.test.ts` in the Roam package. Use only disposable test profiles.
+- The server sends screened strings via stdin to a fixed local program (Apple Translation on macOS, isolated Python on Linux). The output must pass the active policy again. Missing language support, a failed translation or text over 240 characters can prevent a save or skip an automatic finding; no source-language fallback. Very short, mixed or technical text can be misclassified. Automatic captures with explicit markers allow up to 15 seconds for local translation; ordinary recall keeps its existing deadline.
+- Run the opt-in end-to-end translation tests on a prepared server via `PI_ROAM_LOCAL_TRANSLATION=1 PI_ROAM_BROWSER_TESTS=1 node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=1 test/auto-learn-{english,host,browser}.test.ts` in the Roam package. Use only disposable test profiles.
+
+### Optional Linux setup (Dutch to English)
+
+Run once as the user running the Pi server, before confirming English storage. This example uses `uv`, Python 3.12 and the [Argos Dutch–English 1.8 package](https://github.com/argosopentech/argospm-index) (OPUS-MT, Jörg Tiedemann and Santhosh Thottingal, CC BY 4.0; see the included README). Downloads occur **only during setup**. Keep the environment and weights private to the server user. No Python packages or weights are bundled.
+
+```bash
+(
+  set -eu
+  umask 077
+  base="$HOME/.local/share/auto-learn/english"
+  mkdir -p "$base"
+  cd "$base"
+  uv venv --python 3.12 venv
+  uv pip install --only-binary=:all: --python venv/bin/python ctranslate2==4.9.5 sentencepiece==0.2.3 lingua-language-detector==2.2.0
+  curl -fsS --proto '=https' https://argos-net.com/v1/translate-nl_en-1_8.argosmodel -o nl_en.argosmodel
+  echo 'f49ac90c5812e0cb86a2858f4cfa61accec8709612728e6f805f0771c9a91e0e  nl_en.argosmodel' | sha256sum -c -
+  unzip -q nl_en.argosmodel '*/model/*' '*/sentencepiece.model' '*/README.md' '*/metadata.json'
+  rm nl_en.argosmodel
+)
+```
+
+Lingua checks each sentence. English is retained, Dutch runs through CTranslate2 on CPU, and uncertain or unsupported results skip the whole note. Detection is heuristic, especially for short phrases, mixed languages and names. The plugin does not fetch missing files. If the translator is removed while English storage is active, prose writes fail closed; restore it or explicitly disable English storage.
 
 ## The simple view
 

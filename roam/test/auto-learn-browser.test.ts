@@ -276,7 +276,7 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
   }
 });
 
-test("English storage on a disposable Mac: migrate, capture, edit, sweep and approve two technologies",
+test("English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies",
   { skip: BROWSER_SKIP || process.env.PI_ROAM_LOCAL_TRANSLATION !== "1", timeout: 120000 }, async t => {
   const { repo } = await catalog(t);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
