@@ -3,6 +3,44 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+const outputLimit = 65536;
+
+function joinAndTruncate(parts: unknown[]): string {
+	const text = parts.join("\n");
+	return text.length > outputLimit ? "[tail]\n" + text.slice(-outputLimit) : text;
+}
+
+// Keep the exact UTF-16 tail (including inter-part newlines) without joining a
+// potentially multi-megabyte tool result just to discard most of it.
+export function formatOutput(result: any): string {
+	const parts: unknown[] = result?.content?.map((part: any) =>
+		part.type === "text" ? part.text : "[" + part.type + "]") ?? [];
+	if (parts.length < 2) return joinAndTruncate(parts);
+	let length = Math.max(0, parts.length - 1);
+	for (const part of parts) {
+		// Preserve Array.join coercion for unexpected host result shapes.
+		if (typeof part !== "string") return joinAndTruncate(parts);
+		length += part.length;
+	}
+	// A small join is cheaper than assembling a tail from many tiny chunks.
+	// Keep the full-string path bounded to at most 256 Ki UTF-16 code units.
+	if (length <= 4 * outputLimit) return joinAndTruncate(parts);
+
+	let remaining = outputLimit;
+	for (let i = parts.length - 1; i >= 0; i--) {
+		const part = parts[i] as string;
+		if (part.length >= remaining) {
+			const suffix = parts.slice(i);
+			suffix[0] = part.slice(-remaining);
+			return "[tail]\n" + suffix.join("\n");
+		}
+		remaining -= part.length;
+		// A cut exactly on the separator retains that leading newline.
+		if (--remaining === 0) return "[tail]\n\n" + parts.slice(i).join("\n");
+	}
+	throw new Error("Unreachable output tail");
+}
+
 // Loaded only in the headless child. Pi's local scripted provider issues one
 // deterministic tool call through normal validation, permission and result hooks.
 export default function dispatch(pi: ExtensionAPI) {
@@ -27,9 +65,7 @@ export default function dispatch(pi: ExtensionAPI) {
 	});
 
 	function save(result: any) {
-		const text = result?.content?.map((part: any) =>
-			part.type === "text" ? part.text : "[" + part.type + "]").join("\n") ?? "";
-		writeFileSync(join(dir!, "partial"), text.length > 65536 ? "[tail]\n" + text.slice(-65536) : text);
+		writeFileSync(join(dir!, "partial"), formatOutput(result));
 		renameSync(join(dir!, "partial"), join(dir!, "output"));
 	}
 
