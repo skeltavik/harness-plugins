@@ -185,3 +185,17 @@ test("API picker returns only an owner-selected profile over the private dialog 
   assert.throws(() => validateResponse(dialog, { ...answer, choice: 2 }));
   assert.equal(encodeBridge(picker, { ...answer, cancelled: true }), undefined);
 });
+
+test("metadata-only item type review needs explicit confirmation, not a picker value", () => {
+  const request = { kind: "api_item_type" as const, vault: "Demo", title: "Example", profile: "test" };
+  const dialog = { ...bridgePrompt(request), id: "metadata" } as Dialog;
+  assert.equal(dialog.kind, "approve");
+  assert.equal(dialog.title, "api_item_type");
+  assert.deepEqual(dialog.lines.slice(1, 4), ["Demo", "Example", "test"]);
+  const answer = { id: "metadata", cancelled: false, confirmed: true };
+  assert.throws(() => validateResponse(dialog, { ...answer, confirmed: false, choice: 0 }));
+  assert.equal(encodeBridge(request, { ...answer, cancelled: true }), undefined);
+  assert.equal(encodeBridge(request, { ...answer, confirmed: false }), undefined);
+  validateResponse(dialog, answer);
+  assert.deepEqual(encodeBridge(request, answer), Buffer.alloc(0));
+});

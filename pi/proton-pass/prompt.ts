@@ -1,5 +1,6 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { decodePrintableKey, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { itemTypeText } from './item-types.ts';
 import type { Dialog } from './dialogs.ts';
 
 const forms = {
@@ -17,8 +18,14 @@ function safe(text: string) {
 
 export async function prompt(ctx: ExtensionContext, dialog: Dialog, signal: AbortSignal): Promise<Buffer | undefined> {
   if (signal.aborted || ctx.mode !== 'tui' || !ctx.hasUI) return;
+  if (dialog.kind === 'api_item_type') {
+    const labels = itemTypeText().review;
+    const lines = [labels.typeQuestion, [labels.typeVault,dialog.vault].join(': '),
+      [labels.typeTitle,dialog.title].join(': '), [labels.typeProfile,dialog.profile].join(': '), labels.typeNotice];
+    return prompt(ctx,{kind:'approve',message:lines.join('\n')},signal);
+  }
   if (dialog.kind === 'api_profile') {
-    const choice = await ctx.ui.select('Proton Pass | Select API profile',dialog.options,{signal,timeout:90000});
+    const choice = await ctx.ui.select(itemTypeText().review.typePicker,dialog.options,{signal,timeout:90000});
     if (!choice || signal.aborted || !dialog.options.includes(choice)) return;
     return Buffer.from(choice);
   }

@@ -70,6 +70,12 @@ The bridge checks active titles across types, refuses ambiguous or duplicate tit
 
 Ask for an API check (`use_api_key`, action alone). Choose an allowlisted profile in the local picker and approve its exact item and HTTPS destination each time. See [profiles and limits](../../roam/proton-pass/README.md#use-a-saved-api-key-once) for the shared `apiKeys` format. Put the optional array in the TUI's own private `proton-pass.json` described above. No API value belongs in that file.
 
+### Identify the exact Proton Pass item type
+
+Ask to identify the type of one configured API profile (`{"action":"identify_api_item"}`). Select the profile and approve the metadata-only check privately. The tool does not accept a title, key or destination. The scoped Viewer makes a single active-item list request after approval. No `item view`, `--show-secrets`, login filter, provider request or automatic follow-up. Neither selection nor type identification grants permission to use a key.
+
+Only an unambiguous exact match yields a type from the CLI's [ItemSummary.item_type](https://github.com/ProtonPass/pass-cli/blob/main/pass-cli/src/commands/item/list.rs): `login`, `note`, `alias`, `credit_card`, `identity`, `ssh_key`, `wifi` or `custom`. A custom item is reported as `custom`, not its template name or field labels. Missing or unsupported type metadata returns a fixed unknown status; the plugin never guesses from a title or discloses arbitrary CLI text. This check does not validate any key.
+
 ### Diagnose an API profile without using the key
 
 Use `diagnose_api_key` with no other arguments. Select a configured profile and approve checking its vault entry. Only the first blocking condition or a successful format check is reported. The CLI may contact Proton Pass but no request goes to the API provider. This does not authorize `use_api_key`. See [diagnostic details](../../roam/proton-pass/README.md#diagnose-an-api-profile-without-using-the-key).

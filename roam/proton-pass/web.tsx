@@ -5,6 +5,7 @@ import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-ro
 import { useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useId, useState } from "react";
+import { itemTypeText } from "../../pi/proton-pass/item-types.ts";
 import { Dialogs, type Dialog, type DialogResponse } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { protonPass } from "./plugin.ts";
@@ -41,6 +42,7 @@ function Panel({ dialog, busy, error, send }: {
 }) {
   const { t } = useMessages(messages);
   const heading = useId();
+  const itemType = dialog.kind === "approve" && dialog.title === "api_item_type";
   const [values, setValues] = useState<readonly string[]>(() =>
     dialog.kind === "form" ? dialog.fields.map(() => "") : []
   );
@@ -77,7 +79,7 @@ function Panel({ dialog, busy, error, send }: {
       }}
     >
       <header className={css.head}>
-        <h3 id={heading}>{dialog.kind === "approve" ? t("review") : dialog.title}</h3>
+        <h3 id={heading}>{dialog.kind === "approve" ? t("review") : dialog.kind === "choose" && dialog.title === itemTypeText("en").review.typePicker ? t("typePicker") : dialog.title}</h3>
         {dialog.kind === "form" && dialog.remember && (
           <SelectionControlAndLabel className={css.remember} control={
             <Checkbox.Root checked={remember} disabled={busy} onCheckedChange={setRemember}>
@@ -93,7 +95,16 @@ function Panel({ dialog, busy, error, send }: {
           {dialog.lines.map((line, i) => <div key={i}>{line}</div>)}
         </div>
       )}
-      {dialog.kind === "approve" && (
+      {itemType && (
+        <div className={css.info}>
+          <div className={css.strong}>{t("typeQuestion")}</div>
+          {(["typeVault", "typeTitle", "typeProfile"] as const).map((label, index) => (
+            <div key={label}><strong>{t(label)}</strong> <bdi>{dialog.lines[index + 1]}</bdi></div>
+          ))}
+          <div>{t("typeNotice")}</div>
+        </div>
+      )}
+      {dialog.kind === "approve" && !itemType && (
         <div className={css.info}>
           {dialog.lines.map((line, i) => <div key={i} className={i === 0 ? css.strong : undefined}>{line}</div>)}
         </div>

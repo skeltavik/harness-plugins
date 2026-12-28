@@ -3,7 +3,8 @@ import { Socket } from 'node:net';
 import { Refused } from './policy.ts';
 import type { SaveAction } from './workflow.ts';
 
-export type Dialog = { kind:'api_profile'; options:string[] } |
+export type Dialog = { kind:'api_item_type'; vault:string; title:string; profile:string } |
+  { kind:'api_profile'; options:string[] } |
   { kind: 'approve'; message: string } |
   { kind: 'viewer' | 'editor' | SaveAction; vault: string };
 export type Ask = (request: Dialog) => Promise<string[]>;
@@ -35,7 +36,7 @@ export function serveDialogs(pipe: Duplex, show: Display, signal: AbortSignal) {
     try {
       const dialog: Dialog = JSON.parse(request);
       request = '';
-      timer = setTimeout(() => timeout.abort(), dialog.kind === 'approve' ? 90000 : 180000);
+      timer = setTimeout(() => timeout.abort(), dialog.kind === 'approve' || dialog.kind === 'api_item_type' ? 90000 : 180000);
       fields = await show(dialog, AbortSignal.any([abort.signal, timeout.signal]));
       status = timeout.signal.aborted ? expired : !fields ? cancelled :
         fields.length <= limit && !fields.includes(0) ? accepted : unavailable;

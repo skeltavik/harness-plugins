@@ -1,7 +1,9 @@
+import { itemTypeText } from "../../pi/proton-pass/item-types.ts";
 import { protonPass } from "./plugin.ts";
 
 export const messages = protonPass.messages({
   en: {
+    ...itemTypeText("en").review,
     title: "Proton Pass",
     ask: "Use Proton Pass",
     review: "Review request",
@@ -18,6 +20,7 @@ export const messages = protonPass.messages({
     form: "Enter the requested fields",
   },
   nl: {
+    ...itemTypeText("nl").review,
     title: "Proton Pass",
     ask: "Proton Pass gebruiken",
     review: "Verzoek beoordelen",

@@ -136,3 +136,11 @@ test('TUI API profile choice must come from the offered aliases', async () => {
     assert.equal(result?.toString(),choice === 'cloud' ? 'cloud' : undefined);
   }
 });
+
+test('item type confirmation shows the selected profile, title and vault; Enter alone cancels',async()=>{
+  const h=harness({kind:'api_item_type',vault:'Demo',title:'Example title',profile:'home'});
+  const text=h.render();
+  for(const field of ['Demo','Example title','home']) assert.ok(text.includes(field));
+  h.key('\r');
+  assert.equal(await h.result,undefined);
+});

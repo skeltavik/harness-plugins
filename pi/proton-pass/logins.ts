@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto';
 import { mkdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Run } from './desktop.ts';
+import { knownItemType, type ItemTypeStatus } from './item-types.ts';
 import type { Status } from './workflow.ts';
 import { check, Refused } from './policy.ts';
 
@@ -51,16 +52,23 @@ function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
     if (onlyLogins) args.push('--filter-type','login');
     const data = JSON.parse(await run(cli,args,{env,error:'lookup'}));
     check(Array.isArray(data?.items) && !data.has_more && !data.next_page, 'lookup');
-    const matches: {id:string; exact:boolean}[] = [];
+    const matches: {id:string; exact:boolean; kind:ItemTypeStatus | undefined}[] = [];
     for (const item of data.items) {
       check(typeof item?.title === 'string', 'lookup');
       if (fold(item.title) !== fold(title)) continue;
       const id = item.item_id ?? item.id;
       check(typeof id === 'string' && /^[A-Za-z0-9_+/=][A-Za-z0-9_+/=-]{0,511}$/.test(id) &&
         (!item.share_id || item.share_id === share), 'lookup');
-      matches.push({id,exact:item.title === title});
+      matches.push({id,exact:item.title === title,kind:knownItemType(item.item_type)});
     }
     return matches;
+  }
+  async function single(title:string) {
+    const matches = await find(title);
+    if (!matches.length) return 'apiDiagMissing' as const;
+    if (matches.length !== 1) return 'apiDiagDuplicate' as const;
+    if (!matches[0].exact) return 'apiDiagTitle' as const;
+    return matches[0];
   }
   // Keep the ordinary SSH and API readers opaque. Only the approved diagnostic
   // path receives the stage of a failure, never an exception or an item field.
@@ -68,17 +76,17 @@ function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
     let failure:Extract<Status,`apiDiag${string}`> = 'apiDiagList';
     let password:string;
     try {
-      const matches = await find(login.title);
-      if (!matches.length) return 'apiDiagMissing';
-      if (matches.length !== 1) return 'apiDiagDuplicate';
-      const [match] = matches;
-      if (!match.exact) return 'apiDiagTitle';
+      const match = await single(login.title);
+      if (typeof match === 'string') return match;
+      if (match.kind && match.kind !== 'itemLogin') return match.kind;
+      const id = match.id;
       failure = 'apiDiagFilter';
       const filtered = await find(login.title,true);
-      if (!filtered.length) return 'apiDiagType';
-      if (filtered.length !== 1 || !filtered[0].exact || filtered[0].id !== match.id) return 'apiDiagChanged';
+      if (!filtered.length) return match.kind === 'itemLogin' ? 'itemLoginMismatch' : 'apiDiagType';
+      if (filtered[0].kind && filtered[0].kind !== 'itemLogin') return 'apiDiagChanged';
+      if (filtered.length !== 1 || !filtered[0].exact || filtered[0].id !== id) return 'apiDiagChanged';
       async function field(name: 'username'|'password') {
-        const raw = await run(cli,['item','view','--share-id',share,'--item-id',match.id,'--field',name,'--output','human'],{env,error:'lookup'});
+        const raw = await run(cli,['item','view','--share-id',share,'--item-id',id,'--field',name,'--output','human'],{env,error:'lookup'});
         return raw.replace(/\r?\n$/, '');
       }
       failure = 'apiDiagUsernameRead';
@@ -88,7 +96,8 @@ function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
       failure = 'apiDiagChanged';
       if (await field('username') !== login.username) return 'apiDiagChanged';
       const after = await find(login.title);
-      if (after.length !== 1 || !after[0].exact || after[0].id !== match.id) return 'apiDiagChanged';
+      if (after[0]?.kind && after[0].kind !== 'itemLogin') return 'apiDiagChanged';
+      if (after.length !== 1 || !after[0].exact || after[0].id !== id) return 'apiDiagChanged';
     } catch { return failure; }
     // Consumer errors (including uncertain delivery) must never be treated as lookup failures.
     await consume(password);
@@ -97,7 +106,16 @@ function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
   async function withPassword(login: Pick<Login,'title'|'username'>, consume:(password:string)=>Promise<void>) {
     check(await verify(login,consume) === undefined, 'lookup');
   }
-  return {find,withPassword,verify};
+  return {find,single,withPassword,verify};
+}
+
+// Metadata only: one scoped list, never item view, filter probes or a fallback to secret fields.
+export async function identifyApiItemType(run:Run, cli:string, env:NodeJS.ProcessEnv, share:string, title:string):Promise<Status> {
+  try {
+    const match = await items(run,cli,env,share).single(title);
+    if (typeof match === 'string') return match;
+    return match.kind ?? 'itemTypeUnknown';
+  } catch { return 'apiDiagList'; }
 }
 
 export function validApiValue(value:string) { return /^[!-~]{1,4096}$/.test(value); }

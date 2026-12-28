@@ -9,10 +9,10 @@ import { privateDialogs } from './dialogs.ts';
 import { desktop, type Run } from './desktop.ts';
 import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, Refused } from './policy.ts';
 import { isApiAction, isSaveAction, type Request, type Reply } from './workflow.ts';
-import { diagnoseApiKey, useApiKey } from './api-keys.ts';
+import { diagnoseApiKey, identifyApiItem, useApiKey } from './api-keys.ts';
 import { createItem } from './items.ts';
 import { privateDir, scopedSession } from './sessions.ts';
-import { diagnoseApiItem, loginReader, validateLogin, vaultLogins } from './logins.ts';
+import { diagnoseApiItem, identifyApiItemType, loginReader, validateLogin, vaultLogins } from './logins.ts';
 import { openTerminal, useLogin, type UseLogin } from './use-login.ts';
 
 
@@ -121,6 +121,16 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   }
   const id = await viewer.authorize();
   if (action === 'status') return {code:'ready'};
+  if (action === 'identify_api_item') {
+    return {code:await identifyApiItem(config,{
+      ask:dialogs.ask, signal,
+      identify:async title => {
+        check(await viewer.authorize() === id, 'scope');
+        check(!signal.aborted, 'cancelled');
+        return identifyApiItemType(run,cli,viewer.env,id,title);
+      },
+    })};
+  }
   if (action === 'diagnose_api_key') {
     return {code:await diagnoseApiKey(config,{
       ask:dialogs.ask, approve, signal,

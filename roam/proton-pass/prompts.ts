@@ -1,6 +1,7 @@
 // Public prompt shapes for Roam's composer and the bridge's private form
 // protocol. No secret is stored here: these functions only shape and validate
 // what the owner's page sends to the server.
+import { itemTypeText } from "../../pi/proton-pass/item-types.ts";
 import type { Dialog as BridgeDialog } from "../../pi/proton-pass/dialogs.ts";
 import type { Dialog, DialogField, DialogResponse } from "./contract.ts";
 
@@ -43,8 +44,14 @@ const title = (kind: BridgeDialog["kind"]) => {
 
 /** A bridge dialog (Token entry, item form, review) as the page's dialog. */
 export function bridgePrompt(dialog: BridgeDialog): PromptBase {
+  if (dialog.kind === "api_item_type") {
+    // Keep an intelligible fallback review even on a page still running an older web bundle.
+    const { typeQuestion, typeNotice } = itemTypeText("en").review;
+    return { kind: "approve", title: "api_item_type",
+      lines: [typeQuestion, dialog.vault, dialog.title, dialog.profile, typeNotice].map(safeText) };
+  }
   if (dialog.kind === "api_profile") {
-    return { kind: "choose", title: "Select API profile", options: dialog.options.map(safeText) };
+    return { kind: "choose", title: itemTypeText("en").review.typePicker, options: dialog.options.map(safeText) };
   }
   if (dialog.kind === "approve") {
     return { kind: "approve", title: title(dialog.kind), lines: dialog.message.split("\n").map(safeText) };
@@ -146,7 +153,7 @@ export function encodeBridge(dialog: BridgeDialog, response: DialogResponse): Bu
     const value = dialog.options[response.choice ?? -1];
     return value ? Buffer.from(value, "utf8") : undefined;
   }
-  if (dialog.kind === "approve") return response.confirmed === true ? Buffer.alloc(0) : undefined;
+  if (dialog.kind === "approve" || dialog.kind === "api_item_type") return response.confirmed === true ? Buffer.alloc(0) : undefined;
   const values = response.values ?? [];
   if (dialog.kind === "viewer") return Buffer.from(values[0] ?? "", "utf8");
   if (dialog.kind === "editor") {

@@ -1,3 +1,4 @@
+import { itemTypeStatuses, itemTypeText } from './item-types.ts';
 import type { Login } from './logins.ts';
 import type { UseLogin } from './use-login.ts';
 import { accountFor, address, matches, parseHint, type Account, type hostBook, type Hint } from './hosts.ts';
@@ -5,6 +6,7 @@ export { validTarget } from './hosts.ts';
 
 // Only fixed messages and an active local OpenSSH profile path may reach the model.
 export const messages = Object.freeze({
+  ...itemTypeText().results,
   config: 'Check the private proton-pass.json in the Pi profile, its permissions and SSH pins.',
   node: 'Node.js 22.18 or later is required.', cli: 'Install the official Proton Pass CLI first.',
   runtime: 'A private per-user temporary directory is required.',
@@ -21,10 +23,6 @@ export const messages = Object.freeze({
   editorReady: 'Editor authorized for the configured vault.',
   apiProfile: 'No matching API profile. Configure a named binding in private proton-pass.json first.',
   apiItem: 'No unique eligible API key verified. Nothing submitted.',
-  apiDiagList: 'Could not verify a complete, correctly scoped list of active vault items. Check the CLI and Viewer grant.',
-  apiDiagMissing: 'No matching active item in the configured vault. Check the profile title and vault.',
-  apiDiagDuplicate: 'Multiple active items match this title, including spelling variants. Use a unique title.',
-  apiDiagTitle: 'The item title differs in case, whitespace or Unicode spelling. The profile requires an exact title.',
   apiDiagType: 'The matching item did not appear in the login filter. Only login items are supported.',
   apiDiagFilter: 'Could not verify the login filter result from the Proton Pass CLI.',
   apiDiagUsernameRead: 'The CLI could not read the username field. A missing field is not proof of an empty username.',
@@ -76,9 +74,9 @@ export type SaveAction = typeof saveActions[number];
 export function isSaveAction(action: string): action is SaveAction {
   return saveActions.some(name => name === action);
 }
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login','use_api_key','diagnose_api_key'] as const;
-export function isApiAction(action:unknown): action is 'use_api_key' | 'diagnose_api_key' {
-  return action === 'use_api_key' || action === 'diagnose_api_key';
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login','use_api_key','diagnose_api_key','identify_api_item'] as const;
+export function isApiAction(action:unknown): action is 'use_api_key' | 'diagnose_api_key' | 'identify_api_item' {
+  return action === 'use_api_key' || action === 'diagnose_api_key' || action === 'identify_api_item';
 }
 export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login; use?: UseLogin };
@@ -133,7 +131,7 @@ export function workflow<C = unknown>(
       check();
       const result = await call({ action, ...args }, signal, ctx);
       check();
-      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady','apiSites','apiEmpty','apiGitHub','apiDiagReady'].includes(result.code)) {
+      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady','apiSites','apiEmpty','apiGitHub','apiDiagReady',...itemTypeStatuses].includes(result.code)) {
         stop(result.code);
       }
       return result;

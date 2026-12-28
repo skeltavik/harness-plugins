@@ -53,7 +53,7 @@ function request(binding:ApiBinding, key:string, signal:AbortSignal): Promise<St
   });
 }
 
-async function pick(config:Config, deps:Owner):Promise<ApiBinding | 'cancelled' | 'apiProfile'> {
+async function pick(config:Config, deps:Pick<Owner,'ask'|'signal'>):Promise<ApiBinding | 'cancelled' | 'apiProfile'> {
   const {signal} = deps;
   if (signal.aborted) return 'cancelled';
   if (!config.apiKeys.size) return 'apiProfile';
@@ -61,6 +61,19 @@ async function pick(config:Config, deps:Owner):Promise<ApiBinding | 'cancelled' 
   const profile = config.apiKeys.get(choice[0]);
   check(choice.length === 1 && profile, 'denied');
   return signal.aborted ? 'cancelled' : profile;
+}
+
+// A separate approval and callback: the type request has no key consumer or provider path.
+export async function identifyApiItem(config:Config, deps:Pick<Owner,'ask'|'signal'> & {
+  identify:(title:string)=>Promise<Status>;
+}):Promise<Status> {
+  const profile = await pick(config,deps);
+  if (typeof profile === 'string') return profile;
+  const reply = await deps.ask({kind:'api_item_type',vault:config.vault,title:profile.title,profile:profile.name});
+  check(reply.length === 1 && reply[0] === '', 'denied');
+  if (deps.signal.aborted) return 'cancelled';
+  const status = await deps.identify(profile.title);
+  return deps.signal.aborted ? 'cancelled' : status;
 }
 
 // Deliberately separate from the HTTPS path. No URL, headers, key or sending

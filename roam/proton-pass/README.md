@@ -94,6 +94,12 @@ Ask Pi to **check access using a saved API key**. The only tool input is `{"acti
 - The service receives the key. Read-only describes these requests, not the underlying token's privileges. Protect the vault and configuration from other writers. The model cannot select an item or destination, and gets no key, URLs, response body or raw diagnostics from this tool. Application secrets exist temporarily in the isolated process; this does not defend against a compromised host or recipient.
 - Remove a profile to stop future selections; cancel any pending approval too. Removal does not delete the vault item or revoke the provider token. For uncertain results check the provider privately. Do not retry automatically.
 
+### Identify the exact Proton Pass item type
+
+Ask to identify the type of one configured API profile (`{"action":"identify_api_item"}`). Select the profile and approve the metadata-only check privately. The tool does not accept a title, key or destination. The scoped Viewer makes a single active-item list request after approval. No `item view`, `--show-secrets`, login filter, provider request or automatic follow-up. Neither selection nor type identification grants permission to use a key.
+
+Only an unambiguous exact match yields a type from the CLI's [ItemSummary.item_type](https://github.com/ProtonPass/pass-cli/blob/main/pass-cli/src/commands/item/list.rs): `login`, `note`, `alias`, `credit_card`, `identity`, `ssh_key`, `wifi` or `custom`. A custom item is reported as `custom`, not its template name or field labels. Missing or unsupported type metadata returns a fixed unknown status; the plugin never guesses from a title or discloses arbitrary CLI text. This check does not validate any key.
+
 ### Diagnose an API profile without using the key
 
 Ask for a **vault-only API profile diagnosis** (`{"action":"diagnose_api_key"}`). Select one configured profile and approve the separate diagnostic prompt. No title, destination, credentials or other arguments are accepted. This requires the scoped Viewer, not SSH or the Editor.

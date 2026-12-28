@@ -15,8 +15,8 @@ export async function catalog(testCase: TestContext) {
     "package.json", "roam/package.json", "roam/shared", ...manifest.chord.plugins,
     "pi/auto-learn/src/concepts.ts", "pi/auto-learn/src/knowledge.mjs", "pi/auto-learn/src/security.mjs",
     "pi/codex-compact/src/protocol.ts", "pi/dynamic-context/src/core.ts", "pi/codex-web-search/src/core.ts", "pi/next-prompt/src/suggestion.ts",
-    "pi/proton-pass/bridge.ts", "pi/proton-pass/desktop.ts", "pi/proton-pass/dialogs.ts",
-    "pi/proton-pass/hosts.ts", "pi/proton-pass/items.ts", "pi/proton-pass/logins.ts",
+    "pi/proton-pass/api-keys.ts", "pi/proton-pass/bridge.ts", "pi/proton-pass/desktop.ts", "pi/proton-pass/dialogs.ts",
+    "pi/proton-pass/hosts.ts", "pi/proton-pass/item-types.ts", "pi/proton-pass/items.ts", "pi/proton-pass/logins.ts",
     "pi/proton-pass/policy.ts", "pi/proton-pass/sessions.ts", "pi/proton-pass/use-login.ts",
     "pi/proton-pass/workflow.ts",
   ]) {
