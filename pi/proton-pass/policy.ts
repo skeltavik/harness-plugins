@@ -14,7 +14,35 @@ type Pin = {
   hosts: string[]; alias: string; fingerprint: string; port: number; knownHosts: string;
   HostKeyAlgorithms?: string; KexAlgorithms?: string;
 };
-export type Config = { vault: string; pins: Map<string, Pin> };
+export type ApiBinding = {name:string; title:string; service:'unifi-cloud'|'unifi-console'|'github'; url:string};
+export type Config = { vault: string; pins: Map<string, Pin>; apiKeys:Map<string, ApiBinding> };
+
+// Owner-only allowlist. No API values, custom paths, headers or methods in the file.
+function apiBindings(rows: unknown = []) {
+  check(Array.isArray(rows) && rows.length <= 32, 'config');
+  const bindings = new Map<string, ApiBinding>();
+  const titles = new Set<string>();
+  for (const row of rows) {
+    const {name, title, service, origin} = row;
+    check(typeof name === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(name) && !bindings.has(name) &&
+      typeof title === 'string' && /^[A-Za-z0-9][A-Za-z0-9 ._@:-]{0,126}$/.test(title) &&
+      title.trim() === title && !titles.has(title.toLowerCase()), 'config');
+    const local = service === 'unifi-console';
+    check(Object.keys(row).every(k => ['name','title','service'].includes(k) || (local && k === 'origin')), 'config');
+    let url: string;
+    if (local) {
+      // A canonical, explicitly trusted HTTPS origin only. Never infer it from a vault URL.
+      check(typeof origin === 'string' && origin.length <= 270 && /^https:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(origin) &&
+        URL.parse(origin)?.origin === origin && !origin.endsWith(':0'), 'config');
+      url = origin + '/proxy/network/integration/v1/sites?limit=1';
+    } else if (service === 'unifi-cloud') url = 'https://api.ui.com/v1/sites?pageSize=1';
+    else if (service === 'github') url = 'https://api.github.com/user';
+    else throw new Refused('config');
+    bindings.set(name, {name,title,service,url});
+    titles.add(title.toLowerCase());
+  }
+  return bindings;
+}
 const algorithms = ['HostKeyAlgorithms', 'KexAlgorithms'] as const;
 const fields = new Set(['hosts', 'alias', 'port', 'fingerprint', 'knownHosts', ...algorithms]);
 const host = (s: unknown) => typeof s === 'string' && validTarget(`user@${s}`, 22);
@@ -27,7 +55,7 @@ export function configuration(path: string): Config {
       const st = fstatSync(fd);
       check(st.isFile() && st.uid === process.getuid!() && !(st.mode & 0o077) && st.size <= 65536, 'config');
       const data = JSON.parse(readFileSync(fd, 'utf8'));
-      check(Object.keys(data).length === 2 && typeof data.vault === 'string' && data.vault.trim() &&
+      check(Object.keys(data).every(key => ['vault','pins','apiKeys'].includes(key)) && typeof data.vault === 'string' && data.vault.trim() &&
         data.vault.length <= 256 && !personal(data.vault) && !/\p{C}/u.test(data.vault) && Array.isArray(data.pins), 'config');
       const pins = new Map<string, Pin>();
       for (const rule of data.pins) {
@@ -45,7 +73,7 @@ export function configuration(path: string): Config {
           pins.set(name.toLowerCase(), rule);
         }
       }
-      return {vault: data.vault, pins};
+      return {vault: data.vault, pins, apiKeys:apiBindings(data.apiKeys)};
     } finally { closeSync(fd); }
   } catch { throw new Refused('config'); }
 }

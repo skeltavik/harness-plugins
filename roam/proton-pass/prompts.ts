@@ -43,6 +43,9 @@ const title = (kind: BridgeDialog["kind"]) => {
 
 /** A bridge dialog (Token entry, item form, review) as the page's dialog. */
 export function bridgePrompt(dialog: BridgeDialog): PromptBase {
+  if (dialog.kind === "api_profile") {
+    return { kind: "choose", title: "Select API profile", options: dialog.options.map(safeText) };
+  }
   if (dialog.kind === "approve") {
     return { kind: "approve", title: title(dialog.kind), lines: dialog.message.split("\n").map(safeText) };
   }
@@ -139,6 +142,10 @@ export function validateResponse(dialog: Dialog, response: DialogResponse): void
 /** The private byte stream fields the bridge expects for an accepted dialog. */
 export function encodeBridge(dialog: BridgeDialog, response: DialogResponse): Buffer | undefined {
   if (response.cancelled) return undefined;
+  if (dialog.kind === "api_profile") {
+    const value = dialog.options[response.choice ?? -1];
+    return value ? Buffer.from(value, "utf8") : undefined;
+  }
   if (dialog.kind === "approve") return response.confirmed === true ? Buffer.alloc(0) : undefined;
   const values = response.values ?? [];
   if (dialog.kind === "viewer") return Buffer.from(values[0] ?? "", "utf8");

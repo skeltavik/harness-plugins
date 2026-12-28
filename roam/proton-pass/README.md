@@ -71,6 +71,29 @@ Title and username are required. The optional public website accepts HTTP(S) wit
 
 The bridge checks active titles across types, refuses ambiguous or duplicate titles and serializes local creation. It passes a new login to Proton over private stdin and verifies the stored item, username and password before success. There is **no overwrite or plaintext retrieval tool**. Concurrent writes from other machines cannot be prevented by a local lock; uncertain results are not retried. A stale `pi-proton-pass-generate.lock` directory in the per-user runtime directory blocks new generation after a hard crash until cleared.
 
+### Use a saved API key once
+
+Ask Pi to **check access using a saved API key**. The only tool input is `{"action":"use_api_key"}`. No SSH, MCP, Editor or arbitrary request interface is involved. The owner picks a profile privately, then reviews its vault, exact item title, service and full GET URL. Selection alone is not consent. Cancel if the binding or recipient is unexpected. Only after approval does the bridge recheck the scoped Viewer, resolve the item and make one HTTPS request. No redirects or automatic retries.
+
+**Off by default.** Add only the desired entries in `apiKeys` to your existing private `proton-pass.json`, preserving `vault` and `pins`. The following is an example, not a file to install as-is. Use only non-sensitive labels here, **never a key value**.
+
+```json
+{
+  "vault": "AI Agent",
+  "pins": [],
+  "apiKeys": [
+    {"name":"home", "title":"Home console key", "service":"unifi-console", "origin":"https://console.example.test"},
+    {"name":"sites", "title":"Site Manager key", "service":"unifi-cloud"},
+    {"name":"account", "title":"GitHub read token", "service":"github"}
+  ]
+}
+```
+
+- Bind a separate least-privilege token per service. Use a unique active **login with empty username**, key in its password field (the `save_secret` format). Named logins, notes, custom fields and ambiguous matches are not supported. Use an ASCII title, starting with a letter or digit, up to 127 characters (letters, digits, spaces, `.`, `_`, `@`, `:`, `-`). The CLI must report an empty username. Use simple lowercase profile names; no more than 32 profiles. Titles and aliases are labels, not secrets.
+- `unifi-console` uses the explicitly trusted **console** HTTPS origin (not the AP) and `/proxy/network/integration/v1/sites?limit=1`. Specify a lowercase canonical origin with no path, trailing slash or default port. The origin is a trusted recipient, **not automatically limited to LAN hosts**. Node must trust the TLS certificate and hostname; there is no insecure mode. `unifi-cloud` uses `https://api.ui.com/v1/sites?pageSize=1`. Both use `X-API-Key` and return only whether a site is visible. `github` uses `GET https://api.github.com/user` with a bearer token and reports only whether the authenticated user response was recognized.
+- The service receives the key. Read-only describes these requests, not the underlying token's privileges. Protect the vault and configuration from other writers. The model cannot select an item or destination, and gets no key, URLs, response body or raw diagnostics from this tool. Application secrets exist temporarily in the isolated process; this does not defend against a compromised host or recipient.
+- Remove a profile to stop future selections; cancel any pending approval too. Removal does not delete the vault item or revoke the provider token. For uncertain results check the provider privately. Do not retry automatically.
+
 ### Use an existing login once
 
 Ask Pi to sign in to a trusted interactive service on the **already selected SSH account**:

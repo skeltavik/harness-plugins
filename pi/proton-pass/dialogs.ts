@@ -3,7 +3,8 @@ import { Socket } from 'node:net';
 import { Refused } from './policy.ts';
 import type { SaveAction } from './workflow.ts';
 
-export type Dialog = { kind: 'approve'; message: string } |
+export type Dialog = { kind:'api_profile'; options:string[] } |
+  { kind: 'approve'; message: string } |
   { kind: 'viewer' | 'editor' | SaveAction; vault: string };
 export type Ask = (request: Dialog) => Promise<string[]>;
 export type Display = (request: Dialog, signal: AbortSignal) => Promise<Buffer | undefined>;

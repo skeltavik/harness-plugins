@@ -17,6 +17,11 @@ function safe(text: string) {
 
 export async function prompt(ctx: ExtensionContext, dialog: Dialog, signal: AbortSignal): Promise<Buffer | undefined> {
   if (signal.aborted || ctx.mode !== 'tui' || !ctx.hasUI) return;
+  if (dialog.kind === 'api_profile') {
+    const choice = await ctx.ui.select('Proton Pass | Select API profile',dialog.options,{signal,timeout:90000});
+    if (!choice || signal.aborted || !dialog.options.includes(choice)) return;
+    return Buffer.from(choice);
+  }
   const approve = dialog.kind === 'approve';
   const token = dialog.kind === 'viewer' || dialog.kind === 'editor';
   const [title, ...labels] = approve ? ['Review request'] : forms[dialog.kind];

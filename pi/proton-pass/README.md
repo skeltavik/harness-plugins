@@ -66,6 +66,10 @@ Title and username are required. The optional public website accepts HTTP(S) wit
 
 The bridge checks active titles across types, refuses ambiguous or duplicate titles and serializes local creation. It passes a new login to Proton over private stdin and verifies the stored item, username and password before success. There is **no overwrite or plaintext retrieval tool**. Concurrent writes from other machines cannot be prevented by a local lock; uncertain results are not retried. Check Proton Pass before any recovery attempt. A stale `pi-proton-pass-generate.lock` directory in the per-user runtime directory blocks new generation after a hard crash until the lock is cleared.
 
+### Use a saved API key once
+
+Ask for an API check (`use_api_key`, action alone). Choose an allowlisted profile in the local picker and approve its exact item and HTTPS destination each time. See [profiles and limits](../../roam/proton-pass/README.md#use-a-saved-api-key-once) for the shared `apiKeys` format. Put the optional array in the TUI's own private `proton-pass.json` described above. No API value belongs in that file.
+
 ### Use an existing login once
 
 Ask Pi to sign in to a trusted interactive service on the **already selected SSH account**. Pi can propose these public fields from the user request and trusted context. No saved connection profile for the service is required. Do not put secret values in any field.

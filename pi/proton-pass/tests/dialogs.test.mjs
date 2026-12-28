@@ -126,3 +126,13 @@ test('real private pipe: multiple requests, empty approval, cancellation, errors
   assert(!stderr);
   assert(input.every(v=>v===0));
 });
+
+test('TUI API profile choice must come from the offered aliases', async () => {
+  const signal = new AbortController().signal;
+  const dialog = {kind:'api_profile',options:['local','cloud']};
+  for (const choice of ['cloud','unknown',undefined]) {
+    const ctx = {mode:'tui',hasUI:true,ui:{select:async () => choice}};
+    const result = await prompt(ctx,dialog,signal);
+    assert.equal(result?.toString(),choice === 'cloud' ? 'cloud' : undefined);
+  }
+});

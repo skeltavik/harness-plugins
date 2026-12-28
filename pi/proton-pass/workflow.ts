@@ -19,6 +19,13 @@ export const messages = Object.freeze({
   out: 'Signed out of the selected role and cleared its saved credential.',
   signedOut: 'Signed out of the selected role. Saved credentials were not removed.',
   editorReady: 'Editor authorized for the configured vault.',
+  apiProfile: 'No matching API profile. Configure a named binding in private proton-pass.json first.',
+  apiItem: 'No unique eligible API key verified. Nothing submitted.',
+  apiRejected: 'API returned HTTP 401 or 403. No automatic retry.',
+  apiUncertain: 'No valid API result. Check the destination and TLS privately. Do not retry automatically.',
+  apiSites: 'UniFi API: at least one site visible. No site details returned.',
+  apiEmpty: 'UniFi API: no sites visible.',
+  apiGitHub: 'GitHub API: authenticated account confirmed. No account details returned.',
   loginPrompt: 'Unexpected login prompt or echo. Password not sent. Check the trusted session before continuing.',
   loginStopped: 'Private login stopped. Check the session. No automatic retry.',
   loginSent: 'Password submitted once. Authentication not confirmed. Private channel closed. Do not retry automatically.',
@@ -56,7 +63,7 @@ export type SaveAction = typeof saveActions[number];
 export function isSaveAction(action: string): action is SaveAction {
   return saveActions.some(name => name === action);
 }
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login'] as const;
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login','use_api_key'] as const;
 export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login; use?: UseLogin };
 export type Identity = { fp: string; label: string; kind: string };
@@ -110,7 +117,7 @@ export function workflow<C = unknown>(
       check();
       const result = await call({ action, ...args }, signal, ctx);
       check();
-      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady'].includes(result.code)) {
+      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady','apiSites','apiEmpty','apiGitHub'].includes(result.code)) {
         stop(result.code);
       }
       return result;
@@ -170,6 +177,10 @@ export function workflow<C = unknown>(
       if (use) return 'denied';
       if (action === 'generate_login') return login ? (await run(action,{login})).code : 'denied';
       if (login) return 'denied';
+      if (action === 'use_api_key') {
+        await ensure();
+        return (await run(action)).code;
+      }
       if (action === 'editor_login' || action === 'editor_logout' || action === 'forget_editor') return (await run(action)).code;
       const hint = destination === undefined ? undefined : parseHint(destination);
       if (action === 'forget_host') {

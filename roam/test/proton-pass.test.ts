@@ -174,3 +174,14 @@ test("the server bridge runs in a private Node process and refuses a missing con
   });
   assert.deepEqual(await bridge.call({ action: "status" }), { code: "config" });
 });
+
+test("API picker returns only an owner-selected profile over the private dialog channel", () => {
+  const picker = { kind: "api_profile" as const, options: ["home", "office"] };
+  const dialog = { ...bridgePrompt(picker), id: "profile" } as Dialog;
+  assert.equal(dialog.kind, "choose");
+  const answer = { id: "profile", cancelled: false, choice: 1 };
+  validateResponse(dialog, answer);
+  assert.equal(encodeBridge(picker, answer)?.toString(), "office");
+  assert.throws(() => validateResponse(dialog, { ...answer, choice: 2 }));
+  assert.equal(encodeBridge(picker, { ...answer, cancelled: true }), undefined);
+});

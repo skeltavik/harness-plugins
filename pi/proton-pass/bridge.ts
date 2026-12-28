@@ -9,6 +9,7 @@ import { privateDialogs } from './dialogs.ts';
 import { desktop, type Run } from './desktop.ts';
 import { check, clientProfile, configuration, masterArgs, pinFor, publicKeys, Refused } from './policy.ts';
 import { isSaveAction, type Request, type Reply } from './workflow.ts';
+import { useApiKey } from './api-keys.ts';
 import { createItem } from './items.ts';
 import { privateDir, scopedSession } from './sessions.ts';
 import { loginReader, validateLogin, vaultLogins } from './logins.ts';
@@ -61,7 +62,7 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   if (req.action === 'generate_login') {
     check(Object.keys(req).every(k => ['action','session','login'].includes(k)) && req.login, 'denied');
     validateLogin(req.login);
-  } else if (isSaveAction(req.action) || ['editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer'].includes(req.action)) {
+  } else if (req.action === 'use_api_key' || isSaveAction(req.action) || ['editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer'].includes(req.action)) {
     check(Object.keys(req).every(k => k === 'action' || k === 'session'), 'denied');
   } else {
     check(['status','shutdown','logout','login','remember','resume','create','list','copy','test','ssh'].includes(req.action) &&
@@ -120,6 +121,16 @@ async function operation(req: Request & {session:string}): Promise<Reply> {
   }
   const id = await viewer.authorize();
   if (action === 'status') return {code:'ready'};
+  if (action === 'use_api_key') {
+    return {code:await useApiKey(config,{
+      ask:dialogs.ask, approve, signal,
+      read:async (item,consume) => {
+        // Recheck the restricted Viewer after the owner's approval.
+        check(await viewer.authorize() === id, 'scope');
+        await loginReader(run,cli,viewer.env,id)(item,consume);
+      },
+    })};
+  }
   check(['list','copy','test','ssh'].includes(action), 'denied');
   const pin = req.target === undefined ? undefined : pinFor(config, req.target, req.port ?? 22);
   const tmp = mkdtempSync(join(runtime, 'pi-pp-'));
