@@ -70,6 +70,10 @@ The bridge checks active titles across types, refuses ambiguous or duplicate tit
 
 Ask for an API check (`use_api_key`, action alone). Choose an allowlisted profile in the local picker and approve its exact item and HTTPS destination each time. See [profiles and limits](../../roam/proton-pass/README.md#use-a-saved-api-key-once) for the shared `apiKeys` format. Put the optional array in the TUI's own private `proton-pass.json` described above. No API value belongs in that file.
 
+### Diagnose an API profile without using the key
+
+Use `diagnose_api_key` with no other arguments. Select a configured profile and approve checking its vault entry. Only the first blocking condition or a successful format check is reported. The CLI may contact Proton Pass but no request goes to the API provider. This does not authorize `use_api_key`. See [diagnostic details](../../roam/proton-pass/README.md#diagnose-an-api-profile-without-using-the-key).
+
 ### Use an existing login once
 
 Ask Pi to sign in to a trusted interactive service on the **already selected SSH account**. Pi can propose these public fields from the user request and trusted context. No saved connection profile for the service is required. Do not put secret values in any field.

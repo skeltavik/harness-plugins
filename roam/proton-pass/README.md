@@ -94,6 +94,14 @@ Ask Pi to **check access using a saved API key**. The only tool input is `{"acti
 - The service receives the key. Read-only describes these requests, not the underlying token's privileges. Protect the vault and configuration from other writers. The model cannot select an item or destination, and gets no key, URLs, response body or raw diagnostics from this tool. Application secrets exist temporarily in the isolated process; this does not defend against a compromised host or recipient.
 - Remove a profile to stop future selections; cancel any pending approval too. Removal does not delete the vault item or revoke the provider token. For uncertain results check the provider privately. Do not retry automatically.
 
+### Diagnose an API profile without using the key
+
+Ask for a **vault-only API profile diagnosis** (`{"action":"diagnose_api_key"}`). Select one configured profile and approve the separate diagnostic prompt. No title, destination, credentials or other arguments are accepted. This requires the scoped Viewer, not SSH or the Editor.
+
+The bridge uses the Proton Pass CLI to check the selected item. It reports the first blocking condition: incomplete lookup, missing or ambiguous title, spelling mismatch, login filter failure, unsupported type, unreadable or nonempty username, unreadable or empty password field, unsupported format, or a changed item. In particular, a CLI error reading the username is **not** interpreted as an empty username. Only an eligible login reaches the password check, inside the bridge. No field contents, item lists, lengths or CLI diagnostics go to the agent.
+
+The CLI may contact Proton Pass. The API provider is **not** contacted. A successful diagnosis does not establish that the credential is valid or grant permission for a later API request. `use_api_key` requires its own explicit request and approval.
+
 ### Use an existing login once
 
 Ask Pi to sign in to a trusted interactive service on the **already selected SSH account**:

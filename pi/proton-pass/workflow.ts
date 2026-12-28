@@ -21,6 +21,19 @@ export const messages = Object.freeze({
   editorReady: 'Editor authorized for the configured vault.',
   apiProfile: 'No matching API profile. Configure a named binding in private proton-pass.json first.',
   apiItem: 'No unique eligible API key verified. Nothing submitted.',
+  apiDiagList: 'Could not verify a complete, correctly scoped list of active vault items. Check the CLI and Viewer grant.',
+  apiDiagMissing: 'No matching active item in the configured vault. Check the profile title and vault.',
+  apiDiagDuplicate: 'Multiple active items match this title, including spelling variants. Use a unique title.',
+  apiDiagTitle: 'The item title differs in case, whitespace or Unicode spelling. The profile requires an exact title.',
+  apiDiagType: 'The matching item did not appear in the login filter. Only login items are supported.',
+  apiDiagFilter: 'Could not verify the login filter result from the Proton Pass CLI.',
+  apiDiagUsernameRead: 'The CLI could not read the username field. A missing field is not proof of an empty username.',
+  apiDiagUsername: 'The CLI reported a nonempty username. The API profile requires an empty username.',
+  apiDiagFieldRead: 'The CLI could not read the password field of the selected login.',
+  apiDiagEmpty: 'The password field is empty. This profile requires the API key in that field.',
+  apiDiagFormat: 'The password field is not in the supported single-line API key format.',
+  apiDiagChanged: 'The item identity or username could not be reconfirmed. No API request made.',
+  apiDiagReady: 'One exact login, empty username and usable field format verified. No API request made; key validity not tested.',
   apiRejected: 'API returned HTTP 401 or 403. No automatic retry.',
   apiUncertain: 'No valid API result. Check the destination and TLS privately. Do not retry automatically.',
   apiSites: 'UniFi API: at least one site visible. No site details returned.',
@@ -63,7 +76,10 @@ export type SaveAction = typeof saveActions[number];
 export function isSaveAction(action: string): action is SaveAction {
   return saveActions.some(name => name === action);
 }
-export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login','use_api_key'] as const;
+export const modelActions = ['status', 'login', 'ssh', 'disconnect', 'logout', 'forget_host', 'test', 'copy_public', 'create', ...saveActions, 'generate_login','editor_login','editor_logout','viewer_logout','forget_editor','forget_viewer','use_login','use_api_key','diagnose_api_key'] as const;
+export function isApiAction(action:unknown): action is 'use_api_key' | 'diagnose_api_key' {
+  return action === 'use_api_key' || action === 'diagnose_api_key';
+}
 export type Status = keyof typeof messages;
 export type Request = { action: string; target?: string; title?: string; port?: number; fp?: string; login?: Login; use?: UseLogin };
 export type Identity = { fp: string; label: string; kind: string };
@@ -117,7 +133,7 @@ export function workflow<C = unknown>(
       check();
       const result = await call({ action, ...args }, signal, ctx);
       check();
-      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady','apiSites','apiEmpty','apiGitHub'].includes(result.code)) {
+      if (!['ready','listed','signed','connected','disconnected','copied','created','saved','out','signedOut','editorReady','apiSites','apiEmpty','apiGitHub','apiDiagReady'].includes(result.code)) {
         stop(result.code);
       }
       return result;
@@ -177,7 +193,7 @@ export function workflow<C = unknown>(
       if (use) return 'denied';
       if (action === 'generate_login') return login ? (await run(action,{login})).code : 'denied';
       if (login) return 'denied';
-      if (action === 'use_api_key') {
+      if (isApiAction(action)) {
         await ensure();
         return (await run(action)).code;
       }

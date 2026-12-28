@@ -2,14 +2,13 @@
 import https from 'node:https';
 import type { IncomingMessage } from 'node:http';
 import type { Ask } from './dialogs.ts';
-import type { loginReader } from './logins.ts';
+import { validApiValue, type loginReader } from './logins.ts';
 import { check, type ApiBinding, type Config } from './policy.ts';
 import type { Status } from './workflow.ts';
 
-type Dependencies = {
+type Owner = {
   ask: Ask;
   approve: (message:string) => Promise<void>;
-  read: ReturnType<typeof loginReader>;
   signal: AbortSignal;
 };
 
@@ -54,14 +53,36 @@ function request(binding:ApiBinding, key:string, signal:AbortSignal): Promise<St
   });
 }
 
-export async function useApiKey(config:Config, deps:Dependencies): Promise<Status> {
+async function pick(config:Config, deps:Owner):Promise<ApiBinding | 'cancelled' | 'apiProfile'> {
   const {signal} = deps;
   if (signal.aborted) return 'cancelled';
   if (!config.apiKeys.size) return 'apiProfile';
   const choice = await deps.ask({kind:'api_profile',options:[...config.apiKeys.keys()]});
   const profile = config.apiKeys.get(choice[0]);
   check(choice.length === 1 && profile, 'denied');
-  if (signal.aborted) return 'cancelled';
+  return signal.aborted ? 'cancelled' : profile;
+}
+
+// Deliberately separate from the HTTPS path. No URL, headers, key or sending
+// callback enters this operation, and approval does not authorize use_api_key.
+export async function diagnoseApiKey(config:Config, deps:Owner & {inspect:(title:string)=>Promise<Status>}):Promise<Status> {
+  const profile = await pick(config,deps);
+  if (typeof profile === 'string') return profile;
+  await deps.approve([
+    'Check ONE saved API key in Proton Pass? No request to the API provider.',
+    'Vault: ' + config.vault, 'Title: ' + profile.title, 'Profile: ' + profile.name,
+    'Check title, login type, empty username and password field format privately.',
+    'Only a fixed diagnostic status will be shared with the agent.',
+  ].join('\n'));
+  if (deps.signal.aborted) return 'cancelled';
+  const status = await deps.inspect(profile.title);
+  return deps.signal.aborted ? 'cancelled' : status;
+}
+
+export async function useApiKey(config:Config, deps:Owner & {read:ReturnType<typeof loginReader>}):Promise<Status> {
+  const {signal} = deps;
+  const profile = await pick(config,deps);
+  if (typeof profile === 'string') return profile;
   await deps.approve([
     'Send this stored API key ONCE to the following service?',
     'Vault: ' + config.vault, 'Title: ' + profile.title, 'Profile: ' + profile.name,
@@ -74,7 +95,7 @@ export async function useApiKey(config:Config, deps:Dependencies): Promise<Statu
   try {
     // save_secret creates a login without a username. Never fall back to a named account.
     await deps.read({title:profile.title,username:''}, async key => {
-      check(!started && !signal.aborted && /^[!-~]{1,4096}$/.test(key), 'apiItem');
+      check(!started && !signal.aborted && validApiValue(key), 'apiItem');
       started = true;
       result = await request(profile,key,signal);
     });

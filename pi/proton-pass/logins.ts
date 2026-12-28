@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto';
 import { mkdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Run } from './desktop.ts';
+import type { Status } from './workflow.ts';
 import { check, Refused } from './policy.ts';
 
 const alphabets = {
@@ -50,36 +51,64 @@ function items(run: Run, cli: string, env: NodeJS.ProcessEnv, share: string) {
     if (onlyLogins) args.push('--filter-type','login');
     const data = JSON.parse(await run(cli,args,{env,error:'lookup'}));
     check(Array.isArray(data?.items) && !data.has_more && !data.next_page, 'lookup');
-    const ids: string[] = [];
+    const matches: {id:string; exact:boolean}[] = [];
     for (const item of data.items) {
       check(typeof item?.title === 'string', 'lookup');
       if (fold(item.title) !== fold(title)) continue;
-      if (onlyLogins) check(item.title === title, 'lookup');
       const id = item.item_id ?? item.id;
       check(typeof id === 'string' && /^[A-Za-z0-9_+/=][A-Za-z0-9_+/=-]{0,511}$/.test(id) &&
         (!item.share_id || item.share_id === share), 'lookup');
-      ids.push(id);
+      matches.push({id,exact:item.title === title});
     }
-    return ids;
+    return matches;
+  }
+  // Keep the ordinary SSH and API readers opaque. Only the approved diagnostic
+  // path receives the stage of a failure, never an exception or an item field.
+  async function verify(login:Pick<Login,'title'|'username'>, consume:(password:string)=>Promise<void>) {
+    let failure:Extract<Status,`apiDiag${string}`> = 'apiDiagList';
+    let password:string;
+    try {
+      const matches = await find(login.title);
+      if (!matches.length) return 'apiDiagMissing';
+      if (matches.length !== 1) return 'apiDiagDuplicate';
+      const [match] = matches;
+      if (!match.exact) return 'apiDiagTitle';
+      failure = 'apiDiagFilter';
+      const filtered = await find(login.title,true);
+      if (!filtered.length) return 'apiDiagType';
+      if (filtered.length !== 1 || !filtered[0].exact || filtered[0].id !== match.id) return 'apiDiagChanged';
+      async function field(name: 'username'|'password') {
+        const raw = await run(cli,['item','view','--share-id',share,'--item-id',match.id,'--field',name,'--output','human'],{env,error:'lookup'});
+        return raw.replace(/\r?\n$/, '');
+      }
+      failure = 'apiDiagUsernameRead';
+      if (await field('username') !== login.username) return 'apiDiagUsername';
+      failure = 'apiDiagFieldRead';
+      password = await field('password');
+      failure = 'apiDiagChanged';
+      if (await field('username') !== login.username) return 'apiDiagChanged';
+      const after = await find(login.title);
+      if (after.length !== 1 || !after[0].exact || after[0].id !== match.id) return 'apiDiagChanged';
+    } catch { return failure; }
+    // Consumer errors (including uncertain delivery) must never be treated as lookup failures.
+    await consume(password);
+    return undefined;
   }
   async function withPassword(login: Pick<Login,'title'|'username'>, consume:(password:string)=>Promise<void>) {
-    const ids = await find(login.title);
-    check(ids.length === 1, 'lookup');
-    const [id] = ids;
-    const filtered = await find(login.title,true);
-    check(filtered.length === 1 && filtered[0] === id, 'lookup');
-    async function field(name: 'username'|'password') {
-      const raw = await run(cli,['item','view','--share-id',share,'--item-id',id,'--field',name,'--output','human'],{env,error:'lookup'});
-      return raw.replace(/\r?\n$/, '');
-    }
-    check(await field('username') === login.username, 'lookup');
-    const password = await field('password');
-    check(await field('username') === login.username, 'lookup');
-    const after = await find(login.title);
-    check(after.length === 1 && after[0] === id, 'lookup');
-    await consume(password);
+    check(await verify(login,consume) === undefined, 'lookup');
   }
-  return {find,withPassword};
+  return {find,withPassword,verify};
+}
+
+export function validApiValue(value:string) { return /^[!-~]{1,4096}$/.test(value); }
+
+// No caller-supplied consumer: the key never leaves this local check.
+export async function diagnoseApiItem(run:Run, cli:string, env:NodeJS.ProcessEnv, share:string, title:string):Promise<Status> {
+  let result:Status = 'apiDiagEmpty';
+  const problem = await items(run,cli,env,share).verify({title,username:''}, async value => {
+    if (value) result = validApiValue(value) ? 'apiDiagReady' : 'apiDiagFormat';
+  });
+  return problem ?? result;
 }
 
 // Only the private bridge uses this callback; never return item fields in an IPC reply.
