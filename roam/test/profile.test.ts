@@ -27,7 +27,7 @@ test("compact catalog: daily and nested actions share the same personal library"
   const old=process.env.HARNESS_TOOL_PROFILE;
   process.env.HARNESS_TOOL_PROFILE="compact";
   t.after(()=>{if(old===undefined)delete process.env.HARNESS_TOOL_PROFILE;else process.env.HARNESS_TOOL_PROFILE=old;});
-  const {repo,plugins}=await catalog(t);
+  const {repo,plugins}=await catalog(t, true);
   const server=await testServer({plugins:[repo,TEST_MODEL_PROVIDER]},ctx);
   try{
     const h=await testHarness(server,{plugins:[...plugins,builtInPlugin("mentions")],settings:"agent thing"},ctx);

@@ -1,5 +1,7 @@
 # Auto-Learn
 
+> Retired Roam plugin. The production catalog now loads [Lore](../lore/README.md). This directory remains for compatibility tests and the read-only migration path. The following instructions describe pre-Lore releases.
+
 One personal knowledge graph across Pi Roam sessions. No project, workspace or folder setup. Install the **whole harness-plugins checkout** as a Pi Roam plugin source and apply the changes. Learning is **off by default for each person**. It does not import, modify or synchronise the Pi TUI extension's project library. The Roam adapter reuses local screening and claim comparison, plus a small standalone NL/EN vocabulary and classifier in the same source tree. No TUI database, project settings or trained signatures are read.
 
 ## Chat citations

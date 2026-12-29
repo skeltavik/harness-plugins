@@ -1,13 +1,13 @@
 # Direct inventory and compatibility
 
-The default profile preserves all names and parameters. HARNESS_TOOL_PROFILE=compact opts an isolated worker into reduced descriptions and memory tools only while Code Mode is held and enabled. Do not rely on environment flags for granting access; the session and tool checks remain authoritative.
+The default profile preserves all names and parameters. HARNESS_TOOL_PROFILE=compact opts an isolated worker into reduced descriptions only while Code Mode is held and enabled. Do not rely on environment flags for granting access; the session and tool checks remain authoritative.
 
 | Tool | Scope | Caller / special behavior |
 |---|---|---|
 | load_skill, web_search | inherited | model only, no nested route |
 | todo | inherited | sequential, replay safe |
 | ask_user_question | main | sequential interactive, replay safe |
-| auto_learn | main | sequential; confirmations remain direct |
+| lore | main | sequential, model only; personal review is app-only |
 | goal, codex_compact | main | sequential; keep direct controls |
 | async_workload | main | job lifecycle, no recursive jobs |
 | show_screenshot | main | replay safe, inline receipt |
@@ -18,7 +18,7 @@ No changes to callers, replay, tool grant checks or foreground transactions. The
 
 ## Rollout and rollback
 
-Compatible is the default. In compact mode, keep using auto_learn for status, enable/pause, note changes and inspection, search, language, sweeps, Dreaming and Thoughts switches, and defense_set. For other actions, look up api('skeltavik__memory') and use skeltavik__memory__ACTION with the same applicable fields, omitting action. Example: auto_learn({action:"list",limit:5}) becomes tools.skeltavik__memory__list({limit:5}). Consent remains on the direct tool. Background callers may not schedule either route. Disabling Code Mode restores the full direct schema. Remove HARNESS_TOOL_PROFILE to revert on next worker launch.
+Compatible is the default. Lore has the same small direct surface in both profiles. No background caller may schedule it. The old Auto-Learn tool routes appear only in archived measurements and migration fixtures.
 
 ## Optimization results
 

@@ -3,7 +3,7 @@ import type { Report } from "./contract.ts";
 
 // Never return arbitrary extension names (e.g. MCP server names), section keys
 // (possibly file paths), arguments, raw samples or personal memory activity.
-const names=new Set(["codemode","ask_user_question","async_workload","auto_learn","codex_compact","goal",
+const names=new Set(["codemode","ask_user_question","async_workload","auto_learn", "lore","codex_compact","goal",
   "show_screenshot","render_ui","show_connected_ui","proton_pass","todo","web_search","load_skill","read","write","edit","bash"]);
 type Catalog={tools:readonly {name:string;description:string;parameters:unknown}[];sections:readonly unknown[]};
 export function diagnostics(extensions:Iterable<{value:object}>,agent?:Catalog,disabled=false):Report {

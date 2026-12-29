@@ -11,7 +11,7 @@ import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
 
 test("Auto-Learn: citations are interactive while Markdown streams and survive completion", { skip: BROWSER_SKIP }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   // Pace the disposable provider's real deltas, not the DOM or the installed SDK.
   const slow = join(repo, "paced-model");
   await cp(TEST_MODEL_PROVIDER, slow, { recursive: true });
@@ -71,7 +71,7 @@ test("Auto-Learn: citations are interactive while Markdown streams and survive c
 });
 
 test("Auto-Learn: superscript previews and sidebar resolve only live approved personal facts", { skip: BROWSER_SKIP }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
   const preview = "[data-learn=preview]";
@@ -161,7 +161,7 @@ test("Auto-Learn: superscript previews and sidebar resolve only live approved pe
 });
 
 test("Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion", { skip: BROWSER_SKIP }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);
   const { server, as: principal, browser } = page;
   const click = (id: string) => browser.click(`[data-learn="${id}"]`);
@@ -306,7 +306,7 @@ test("Auto-Learn: the Elanor app follows live personal notes, real edges, histor
 });
 
 test("Auto-Learn: agent manages notes across requests after one activation", { skip: BROWSER_SKIP }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
   try {
@@ -431,7 +431,7 @@ test("Auto-Learn: agent manages notes across requests after one activation", { s
 
 test("English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies",
   { skip: BROWSER_SKIP || process.env.PI_ROAM_LOCAL_TRANSLATION !== "1", timeout: 120000 }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const { server, as: principal, browser } = page;
   try {
@@ -489,7 +489,7 @@ test("English storage on a disposable profile: migrate, capture, edit, sweep and
 });
 
 test("Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics", { skip: BROWSER_SKIP }, async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);
   const { server, as: principal, browser } = page;
   const click = (id: string) => browser.click('[data-atlas="' + id + '"]');

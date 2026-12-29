@@ -9,7 +9,7 @@
     "./codex-web-search/contract": "./codex-web-search/contract.ts",
     "./auto-title/contract": "./auto-title/contract.ts",
     "./async-workloads/contract": "./async-workloads/contract.ts",
-    "./auto-learn/contract": "./auto-learn/contract.ts",
+    "./lore/contract": "./lore/contract.ts",
     "./next-prompt/contract": "./next-prompt/contract.ts",
     "./goal/contract": "./goal/contract.ts",
     "./intelligent-ui/contract": "./intelligent-ui/contract.ts",

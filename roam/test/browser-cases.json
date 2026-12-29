@@ -21,6 +21,9 @@
   "goal-browser.test.ts": [
     "Goal flag lives in the footer and keeps the objective in a popover"
   ],
+  "lore-browser.test.ts": [
+    "Lore: personal consent, draft review, export and undo across desktop and phone"
+  ],
   "next-prompt-browser.test.ts": [
     "Next Prompt uses the native placeholder without changing the draft"
   ],

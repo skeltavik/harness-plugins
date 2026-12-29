@@ -1,7 +1,9 @@
 // Local write boundary. No provider, network, per-match fingerprints or plaintext audit entries.
 import { deterministic } from "../../pi/auto-learn/src/security.mjs";
 import type { Defense, DefenseEvent, Policy } from "./contract.ts";
-import { MAX_TEXT, numericId, unmarked, unsafe } from "./engine.ts";
+import { numericId, unsafe } from "./screening.ts";
+import { unmarked } from "./words.ts";
+const MAX_TEXT = 240;
 
 export const defaults = (): Defense => ({
   policy: { sensitive_data: "redact", detect_secrets: "redact", base64_decode: "block", eu_pii: "redact", exclude: [] },

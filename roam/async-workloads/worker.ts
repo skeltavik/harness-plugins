@@ -95,7 +95,7 @@ function localShell(env: ExecutionEnv) {
 }
 
 const excluded = new Set([
-  "async_workload", "codemode", "auto_learn", "ask_user_question", "handoff", "proton_pass", "goal", "codex_compact",
+  "async_workload", "codemode", "auto_learn", "lore", "ask_user_question", "handoff", "proton_pass", "goal", "codex_compact",
 ]);
 function requireTool(agent: Agent, name: string) {
   if (excluded.has(name) || name.startsWith("skeltavik__memory__") || !agent.tools.some(tool => tool.name === name && tool.deferred !== true) ||

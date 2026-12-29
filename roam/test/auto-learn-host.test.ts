@@ -29,7 +29,7 @@ async function ask(h: TestHarness, text: string, tools = false) {
 }
 
 test("personal recall spans workers, never other people; held changes, retries, pause and restart", async t => {
-  const { repo, plugins: paths } = await catalog(t);
+  const { repo, plugins: paths } = await catalog(t, true);
   const plugins = [...paths, builtInPlugin("mentions")];
   let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const sessions: TestHarness[] = [];
@@ -97,7 +97,7 @@ test("personal recall spans workers, never other people; held changes, retries, 
 });
 
 test("agent access belongs to the requester; refusing, stopping and non-human inputs grant nothing", async t => {
-  const { repo, plugins: paths } = await catalog(t);
+  const { repo, plugins: paths } = await catalog(t, true);
   const plugins = [...paths, builtInPlugin("mentions")];
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
@@ -146,7 +146,7 @@ test("agent access belongs to the requester; refusing, stopping and non-human in
 });
 
 test("Historical sweep has one-shot consent, isolates authors across sessions, deduplicates and respects erasure", { timeout: 120000 }, async t => {
-  const { repo, plugins: paths } = await catalog(t);
+  const { repo, plugins: paths } = await catalog(t, true);
   const path = join(repo, "roam/auto-learn/worker.ts");
   await writeFile(path, (await readFile(path, "utf8")).replace('order: "descending" }, 32', 'order: "descending" }, 3'));
   const plugins = [...paths, builtInPlugin("mentions")];
@@ -238,7 +238,7 @@ test("Historical sweep has one-shot consent, isolates authors across sessions, d
 });
 
 test("Dreaming reviews only eligible completed turns without another chat request", async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   // Accelerate only the quiet interval in this disposable host.
   const path = join(repo, "roam/auto-learn/dream.ts");
   await writeFile(path, (await readFile(path, "utf8")).replace("IDLE = 5 * 60_000", "IDLE = 1200"));
@@ -324,7 +324,7 @@ test("Dreaming reviews only eligible completed turns without another chat reques
 });
 
 test("Dreaming restores queued references on restart, without replaying previous model calls", async t => {
-  const { repo } = await catalog(t);
+  const { repo } = await catalog(t, true);
   let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
     const principal = await owner(server, ctx);
@@ -365,7 +365,7 @@ test("Dreaming restores queued references on restart, without replaying previous
 });
 
 test("same-author steering keeps status, captures, recall and Dreaming; mixed authors cannot take over", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
     const h = await testHarness(server, { plugins: [...plugins, builtInPlugin("mentions")] }, ctx);
@@ -428,7 +428,7 @@ test("same-author steering keeps status, captures, recall and Dreaming; mixed au
 
 test("English storage survives restart, isolates people and translates Dreaming findings",
   { skip: process.env.PI_ROAM_LOCAL_TRANSLATION !== "1", timeout: 90000 }, async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
     const principal = await owner(server, ctx);
@@ -499,7 +499,7 @@ test("English storage survives restart, isolates people and translates Dreaming 
 });
 
 test("Memory Defense screens every write path, isolates the policy, retains no rejected values and rechecks approvals", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   try {
     const principal = await owner(server, ctx);
@@ -554,7 +554,7 @@ test("Memory Defense screens every write path, isolates the policy, retains no r
 });
 
 test("Thoughts are opt-in, scoped to this session, grounded in approved notes and scrubbed on edit and pause", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const workers: TestHarness[] = [];
   try {
@@ -614,7 +614,7 @@ test("Thoughts are opt-in, scoped to this session, grounded in approved notes an
 });
 
 test("atlas survives restart, scopes banks to the person, and invalidates every derived view on forget", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   let worker: TestHarness | undefined;
   try {
@@ -686,7 +686,7 @@ test("atlas survives restart, scopes banks to the person, and invalidates every 
 });
 
 test("app-only anchor and scoped design preferences reach the first request and tool rounds", async t => {
-  const { repo, plugins } = await catalog(t);
+  const { repo, plugins } = await catalog(t, true);
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
   const sessions: TestHarness[] = [];
   try {
