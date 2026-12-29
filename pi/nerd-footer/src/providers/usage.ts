@@ -38,8 +38,9 @@ export class UsageTracker {
 		const sm = ctx.sessionManager as ExtensionContext["sessionManager"] & { getEntryCount?(): number };
 		const sessionId = sm.getSessionId();
 		const leafId = sm.getLeafId();
+		let entries: ReturnType<typeof sm.getEntries> | undefined;
 		const entryCount =
-			typeof sm.getEntryCount === "function" ? sm.getEntryCount() : sm.getEntries().length;
+			typeof sm.getEntryCount === "function" ? sm.getEntryCount() : (entries = sm.getEntries()).length;
 
 		if (
 			this.cachedUsage &&
@@ -57,7 +58,7 @@ export class UsageTracker {
 		let cost = 0;
 		let latestCacheHitRate: number | null = null;
 
-		for (const entry of sm.getEntries()) {
+		for (const entry of entries ?? sm.getEntries()) {
 			if (entry.type === "message" && "message" in entry && entry.message && (entry.message as { role?: string }).role === "assistant") {
 				const m = entry.message as AssistantMessage;
 				if (!m.usage) continue;

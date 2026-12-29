@@ -181,7 +181,10 @@ describe("nerdFooterExtension lifecycle & /footer commands", () => {
 			},
 		);
 
+		const history = spyOn(h.ctx.sessionManager, "getEntries");
 		const rendered = footer.render(140);
+		expect(history).toHaveBeenCalledTimes(1);
+		history.mockRestore();
 		expect(rendered).toHaveLength(1);
 		expect(rendered[0]).toContain("claude-sonnet-4-5");
 		expect(rendered[0]).toContain("main");
