@@ -1,5 +1,4 @@
-import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
-import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { type ConversationView, type LiveState, Popover, usePopup, useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -9,29 +8,20 @@ import { GoalStatus, type Inspection } from "./contract.ts";
 import { elapsed, tokens } from "./format.ts";
 import css from "./goal.module.css";
 import { goal } from "./plugin.ts";
-
-const messages = goal.messages({
-  en: {
-    scope:"Main answers only · other requests not attributed", missing:"Answers without usage", tools:"Tool tokens (separate)", unknown:"Tools without usage", excess:"Over budget",
-    milestones: "Milestones", done: "Verified", current: "Current", pending: "Pending",
-    title: "Goal", repetition:"Repeated answer", failures:"Repeated tool failure", "no-result":"No new tool result",
-    active: "Pursuing goal", paused: "Goal paused", blocked: "Goal blocked", complete: "Goal achieved",
-    budget: "Goal unmet", unlimited: "no limit",
-    more: "Automatic continuations", help: "Ask the agent to pause, resume or clear the goal. Stop interrupts immediately.",
-  },
-  nl: {
-    scope:"Alleen hoofdantwoorden · overige aanvragen niet toegerekend", missing:"Antwoorden zonder meting", tools:"Tooltokens (apart)", unknown:"Tools zonder meting", excess:"Boven budget",
-    milestones: "Mijlpalen", done: "Geverifieerd", current: "Huidig", pending: "Gepland",
-    title: "Doel", repetition:"Herhaald antwoord", failures:"Herhaalde toolfout", "no-result":"Geen nieuw toolresultaat",
-    active: "Doel actief", paused: "Doel gepauzeerd", blocked: "Doel geblokkeerd", complete: "Doel bereikt",
-    budget: "Budget bereikt", unlimited: "onbeperkt",
-    more: "Automatische vervolgrondes", help: "Vraag de agent om het doel te pauzeren, hervatten of wissen. Stop onderbreekt meteen.",
-  },
-});
+import { messages } from "./messages.ts";
+import { ChecklistLine, Tasks, type Target } from "./tasks.tsx";
 
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
   composerPart(self, { slot: "footer", part: goal.id("meter"), component: Indicator });
+  composerPart(self, { slot: "below", part: goal.id("panel"), component: ChecklistLine });
+  toolCard(self, "todo", {
+    describe({ args }) {
+      const read = args.kind === "object" && args.value.items === undefined;
+      return { kind: read ? "read" : "edit", verb: read ? messages.message("read") : messages.message("edit") };
+    },
+    summary: count => ({ message: messages.message("todos"), count }),
+  });
   toolCard(self, "goal", {
     describe: () => ({ kind: "tool", verb: messages.message("title") }),
     summary: count => ({ message: messages.message("title"), count }),
@@ -43,13 +33,13 @@ function Indicator({ where: { session, conversation } }: ComposerButtonProps) {
   return <Watch key={session + "/" + conversation} session={session} conversation={conversation} />;
 }
 
-function Watch(target: { session: SessionId; conversation: ConversationKey }) {
+function Watch(target: Target) {
   const main = useMainConversation(target.session);
   if (main.kind !== "ready" || main.main !== target.conversation) return null;
   return <MeterLine {...target} />;
 }
 
-function MeterLine(target: { session: SessionId; conversation: ConversationKey }) {
+function MeterLine(target: Target) {
   const feed = useHeld(AgentConversation, target, ["view"]);
   const remote = useHeld(GoalStatus, target, []);
   const reader = remote.kind === "ready" ? remote.held.can.read : undefined;
@@ -67,10 +57,10 @@ function MeterLine(target: { session: SessionId; conversation: ConversationKey }
     });
     return () => { current = false; };
   }, [reader, last, busy]);
-  return sample && reader ? <Badge {...sample} /> : null;
+  return sample && reader ? <Badge target={target} {...sample} /> : null;
 }
 
-function Badge({ meter: m, elapsedMs, at, coverage, plan }: Inspection & { at: number }) {
+function Badge({ target, meter: m, elapsedMs, at, coverage, plan }: Inspection & { target: Target; at: number }) {
   const { t, locale } = useMessages(messages);
   const popup = usePopup();
   const [now, tick] = useState(at);
@@ -81,19 +71,21 @@ function Badge({ meter: m, elapsedMs, at, coverage, plan }: Inspection & { at: n
     return () => clearInterval(timer);
   }, [running]);
   const label = t(m.status);
-  const count = plan && `${plan.ends.length}/${plan.titles.length}`;
+  const plurals = new Intl.PluralRules(locale);
+  const number = (n: number) => n.toLocaleString(locale);
+  const compact = (n: number) => tokens(n, locale);
+  const count = plan && t("progress", number(plan.ends.length), number(plan.titles.length));
   const stat = m.budget === null
-    ? elapsed(elapsedMs + (running ? Math.max(0, now - at) : 0))
-    : tokens(m.used) + " / " + tokens(m.budget);
-  const lang = locale ?? "en";
+    ? elapsed(elapsedMs + (running ? Math.max(0, now - at) : 0), locale)
+    : t("ratio", compact(m.used), compact(m.budget));
   const usage = m.budget === null
-    ? m.used.toLocaleString(lang) + " tokens · " + t("unlimited")
-    : m.used.toLocaleString(lang) + " / " + m.budget.toLocaleString(lang) + " tokens";
+    ? t("unlimited", number(m.used), plurals.select(m.used))
+    : t("budgetUsage", number(m.used), number(m.budget));
   return (
     <Popover.Root popup={popup}>
       <Popover.Trigger
         className={css.badge} data-goal-status={m.status}
-        aria-label={[label, count && `${t("milestones")} ${count}`, stat].filter(Boolean).join(" · ")} openOnHover delay={180} closeDelay={120}
+        aria-label={count ? t("planLabel", label, count, stat) : t("label", label, stat)} openOnHover delay={180} closeDelay={120}
       >
         <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
           <path d="M2 1.5a.8.8 0 0 1 1.6 0v.4C7-.8 10 5 14 2v7c-4 3-7-2.8-10.4-.1v5.6a.8.8 0 0 1-1.6 0z" />
@@ -107,9 +99,10 @@ function Badge({ meter: m, elapsedMs, at, coverage, plan }: Inspection & { at: n
           <Popover.Popup>
             <section className={css.panel}>
               <Popover.Title>{label}</Popover.Title>
-              <div className={css.objective}>{m.objective}</div>
-              {plan && <>
-                <div>{t("milestones")} · {count}</div>
+              <div className={css.objective} dir="auto">{m.objective}</div>
+              <Tasks target={target} embedded />
+              {plan && count && <>
+                <div>{t("plan", count)}</div>
                 <progress max={plan.titles.length} value={plan.ends.length} aria-label={t("milestones")} />
                 <ol className={css.plan}>
                   {plan.titles.map((title, i) => {
@@ -117,8 +110,8 @@ function Badge({ meter: m, elapsedMs, at, coverage, plan }: Inspection & { at: n
                     const spent = (plan.ends[i] ?? m.used) - (plan.ends[i - 1] ?? 0);
                     return <li key={i} data-milestone={state} aria-current={state === "current" ? "step" : undefined}>
                       <span role="img" aria-label={t(state)}>{state === "done" ? "✓" : state === "current" ? "◉" : "○"}</span>
-                      <span>{title}</span>
-                      {state !== "pending" && <small title={`${spent.toLocaleString(lang)} tokens`}>{tokens(spent)} tokens</small>}
+                      <span dir="auto">{title}</span>
+                      {state !== "pending" && <small title={t("tokens", number(spent), plurals.select(spent))}>{t("tokens", compact(spent), plurals.select(spent))}</small>}
                     </li>;
                   })}
                 </ol>
@@ -126,11 +119,11 @@ function Badge({ meter: m, elapsedMs, at, coverage, plan }: Inspection & { at: n
               {m.budget !== null && <progress max={m.budget} value={Math.min(m.budget, m.used)} aria-label={usage} />}
               <div>{usage}</div>
               <small>{t("scope")}</small>
-              <div>{t("tools")}: {tokens(coverage.reportedToolTokens)} · {t("unknown")}: {coverage.unreportedTools}</div>
-              <div>{t("missing")}: {coverage.missingAnswers}</div>
-              {coverage.overrun>0 && <div>{t("excess")}: {coverage.overrun}</div>}
+              <div>{t("tools", compact(coverage.reportedToolTokens), number(coverage.unreportedTools))}</div>
+              <div>{t("missing", number(coverage.missingAnswers))}</div>
+              {coverage.overrun>0 && <div>{t("excess", number(coverage.overrun))}</div>}
               {m.warning && <strong role="status">{t(m.warning)}</strong>}
-              <div>{t("more")}: {m.rounds}</div>
+              <div>{t("more", number(m.rounds))}</div>
               <div className={css.help}>{t("help")}</div>
             </section>
           </Popover.Popup>

@@ -18,6 +18,14 @@
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
   font-variant-numeric: tabular-nums;
 }
+.panel[data-todos-panel="goal"] {
+  margin-inline: 0;
+  border-block: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+.panel[data-todos-panel="goal"] li span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .heading {
   display: flex;
   align-items: center;

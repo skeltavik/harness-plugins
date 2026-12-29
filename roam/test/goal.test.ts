@@ -22,8 +22,9 @@ test("footer clock follows active segments, freezes on completion and excludes i
   const resumed = reduce(paused, { kind: "person", id: 3, command: parse("/goal resume"), at: 21000 });
   const done = reduce(resumed, answerEvent({ ...reply("Goal: complete"), timestamp: 22000, durationMs: 1200 }));
   assert.equal(reading(done, 3, 90000)?.elapsedMs, 5200);
-  assert.deepEqual([59000, 60000, 3720000].map(elapsed), ["59s", "1m", "1h 2m"]);
-  assert.deepEqual([42, 50000, 1535830].map(tokens), ["42", "50K", "1.5M"]);
+  assert.match(tokens(1535830, "nl"), /^1,5/);
+  assert.deepEqual([59000, 60000, 3720000].map(ms => elapsed(ms)), ["59s", "1m", "1h 2m"]);
+  assert.deepEqual([42, 50000, 1535830].map(n => tokens(n)), ["42", "50K", "1.5M"]);
 });
 
 function person(log: Log, text: string, id = 1) {
@@ -257,7 +258,7 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
   const {repo}=await catalog(t);
   const server=await testServer({plugins:[repo,TEST_MODEL_PROVIDER]},ctx);
   try{
-    const h=await testHarness(server,{plugins:["goal","codex-compact","todos"].map(name=>join(repo,"roam",name)),settings:"agent thing"},ctx);
+    const h=await testHarness(server,{plugins:["goal","codex-compact"].map(name=>join(repo,"roam",name)),settings:"agent thing"},ctx);
     try {
       const first=await (await h.harness(ctx)).durable.root(ctx);
       await first.commit(async tx=>{

@@ -1,8 +1,22 @@
-# Goal
+# Goal & Todos
+
+One plugin, two independent tools. Track work without starting a goal. When both are in use, open the footer flag to see the live checklist alongside the objective, milestones and usage. Completing tasks never verifies a milestone or starts, resumes or finishes a goal. Clearing one does not clear the other.
+
+**Upgrading:** Update the repository source, not individual folders. The single switch is now **Goal & Todos** (`bram.goal`). If Goal was off, enable it to use checklists. The old `skeltavik.todos` plugin is no longer needed. Existing goal history and per-conversation lists use their original storage keys; no import is needed.
+
+## Checklist
+
+The agent tracks multi-step work directly with the native `todo` tool. The live checklist appears above the message field. Click **Todos (done/total)** to collapse or expand it. Completed tasks are struck through; the current task stays visible when collapsed. Long lists scroll independently. The panel disappears when cleared.
+
+Call it directly or from Code Mode with `await tools.todo({})`. The tool reads the current list with no arguments. Pass `items` to replace it with an ordered list of up to 80 entries (`text`, up to 240 characters, and `status`: `pending`, `in_progress`, or `completed`). An empty array clears the list.
+
+Roam stores one Durable document per conversation. It survives compaction and worker restarts. A fork or subagent starts empty. Installing the [repository root](../../README.md#pi-roam) does not import CLI lists.
+
+## Goal
 
 Ask the main agent in plain language: “Keep working until all tests pass, with a total budget of 50,000 tokens.” Ask it to pause, resume, report progress or clear the goal. **Stop** interrupts immediately. Hover over the footer flag for a live read without sending a message. The flag displays elapsed time or used / total tokens.
 
-## Agent tool
+### Agent tool
 
 The main agent can call `goal` directly or in Code Mode, e.g. `await tools.goal({action: "status"})`. The structured response contains the goal (meter and elapsed milliseconds) or null, and an optional note. For milestone goals, successful start, resume and completion calls show only status and verified/total in the direct transcript.
 
@@ -10,7 +24,7 @@ The main agent can call `goal` directly or in Code Mode, e.g. `await tools.goal(
 - `status` only reads. `pause` stops automatic continuation; `resume` retains usage and optionally sets a new **total** token threshold.
 - `complete` records verified work, `block` records a blocker. Both end automatic continuation. `clear` removes the goal, not the transcript.
 
-## Optional milestones
+### Optional milestones
 
 “Keep working until the release is verified. Use milestones for the build, tests and smoke check, with 50,000 tokens total.”
 

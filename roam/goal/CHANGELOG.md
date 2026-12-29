@@ -1,3 +1,7 @@
+## [0.5.0]
+
+- Combine Goal and Todos under one switch. Open the footer flag to see live tasks alongside milestones and token usage. Both tools still work independently and retain their existing data.
+
 ## [0.4.0]
 
 - Add optional sequential milestones with one shared budget, current-only reminders and per-milestone usage in the footer.

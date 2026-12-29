@@ -57,7 +57,7 @@ const {repo,plugins:paths}=await catalog({after:f=>{finish=f}});
 const t=await testServer({plugins:[repo,TEST_MODEL_PROVIDER]},ctx);
 try {
   for (const profile of ["minimal","no-memory","catalog"]) {
-    const selected=paths.filter(p=>profile==="minimal"?p.endsWith("/todos"):profile==="catalog"||!p.endsWith("/lore"));
+    const selected=paths.filter(p=>profile==="minimal"?p.endsWith("/goal"):profile==="catalog"||!p.endsWith("/lore"));
     const plugins=[...selected,...["environments","prompt","tools","mentions"].map(builtInPlugin)];
     const h=await testHarness(t,{plugins,settings:"agent thing"},ctx);
     try {

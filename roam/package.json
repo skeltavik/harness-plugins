@@ -13,7 +13,6 @@
     "./next-prompt/contract": "./next-prompt/contract.ts",
     "./goal/contract": "./goal/contract.ts",
     "./intelligent-ui/contract": "./intelligent-ui/contract.ts",
-    "./todos/contract": "./todos/contract.ts",
     "./ask-user-question/contract": "./ask-user-question/contract.ts",
     "./inline-screenshots/contract": "./inline-screenshots/contract.ts",
     "./proton-pass/contract": "./proton-pass/contract.ts"

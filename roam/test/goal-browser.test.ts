@@ -21,8 +21,10 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
       workspace: pi, by: principal, script: [
         callAnswer("goal", { action: "start", tokens: 50000, objective: "test the entire application",
           milestones: ["Build succeeds", "Tests pass", "Smoke check"] }),
+        callAnswer("todo", { items: [{ text: "Run regression tests", status: "in_progress" }] }),
         callAnswer("goal", { action: "complete", milestone: 1 }), callAnswer("goal", { action: "pause" }), "Paused.",
         callAnswer("goal", { action: "resume" }), callAnswer("goal", { action: "complete", milestone: 2 }),
+        callAnswer("todo", { items: [{ text: "Run regression tests", status: "completed" }] }),
         callAnswer("goal", { action: "complete", milestone: 3 }), "Verified.", callAnswer("goal", { action: "clear" }), "Cleared.",
       ],
     }, ctx);
@@ -42,6 +44,12 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     assert.match(await browser.evaluate<string>(`${node}.textContent`), /1\/3/);
     await browser.click(badge);
     await browser.wait('document.querySelector("[data-milestone=current]")');
+    const checklist = '[data-todos-panel="goal"]';
+    const tasks = `document.querySelector('${checklist}')`;
+    await browser.wait(`${tasks}?.innerText.includes("Run regression tests")`);
+    assert.match(await browser.evaluate<string>(`${tasks}.innerText`), /Todos \(0\/1\)/);
+    await browser.click(checklist + " button");
+    await browser.wait(`${tasks}.querySelector("li[data-status=in_progress]")?.offsetHeight > 0`);
     assert.deepEqual(await browser.evaluate('Array.from(document.querySelectorAll("[data-milestone]"), e => e.dataset.milestone)'),
       ["done", "current", "pending"]);
     assert.match(await browser.evaluate<string>('document.querySelector("[aria-current=step]").textContent'), /Tests pass.*tokens/);
@@ -63,6 +71,7 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     await browser.wait(`${node}?.offsetWidth > 45`);
     await browser.click(badge);
     await browser.wait('document.body.innerText.includes("Automatic continuations")');
+    await browser.wait(`${tasks}?.innerText.includes("Todos (1/1)")`);
     assert.match(await browser.evaluate<string>('document.querySelector("progress")?.parentElement?.innerText'), /test the entire application/);
     await browser.escape();
     const diagnostics = 'document.querySelector("[data-diagnostics]")';
@@ -73,6 +82,7 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
     await browser.type(field, "Clear my goal.");
     await browser.click("[data-composer-send]");
     await browser.wait(`!${node}`);
+    await browser.wait('document.querySelector("[data-todos-panel=composer]")?.innerText.includes("Todos (1/1)")');
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally {

@@ -23,7 +23,7 @@ test("background shell jobs stay in the worker: list, show output, cancel, wake 
       return (await until(one.thing, (thing) => thing !== "", within("This device", c))) as MachineId;
     }, ctx);
     const h = await testHarness(server, {
-      plugins: [join(repo, "roam/async-workloads"), join(repo, "roam/todos"), builtInPlugin("environments"), builtInPlugin("tools")],
+      plugins: [join(repo, "roam/async-workloads"), join(repo, "roam/goal"), builtInPlugin("environments"), builtInPlugin("tools")],
       settings: "agent thing",
       location: { machine: device, folder: dir } as Location,
     }, ctx);

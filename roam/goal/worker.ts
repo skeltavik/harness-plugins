@@ -11,6 +11,7 @@ import { legacyBoundary, type Boundary } from "../shared/legacy.ts";
 import { GuardMode, GoalStatus, Milestones, Reading } from "./contract.ts";
 import { answerEvent, type Command, event, FOLLOW, GoalEntry, type Log, meter, monitoring, prompt, reading, reduce } from "./engine.ts";
 import { goal } from "./plugin.ts";
+import { serveChecklist, todo } from "./todos.ts";
 
 // Persist the start entry id, not a second copy of the objective. Rehydrate
 // from that exact control (including legacy controls) or replay from the log.
@@ -166,10 +167,11 @@ export default defineFacet(host => {
       },
     });
     self.contribute(HarnessPlugins, [defineExtension({
-      ...{ [sampleKey]: samples.read }, name: goal.id("loop"), tasks:[EndStalled], tools: [tool], hooks: [hook(GenerationTask, handlers(read, main))],
+      ...{ [sampleKey]: samples.read }, name: goal.id("loop"), tasks:[EndStalled], tools: [tool, todo], hooks: [hook(GenerationTask, handlers(read, main))],
     })]);
   });
 
+  serveChecklist(host);
   host.serve(GoalStatus, ({ conversation }, _principal, _admitted, self) => {
     const harness = self.registry(SessionHarness);
     const settings = self.registry(SessionSettings);

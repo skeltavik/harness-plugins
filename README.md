@@ -34,12 +34,11 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Lore](roam/lore/) | The agent compares experiences and consolidates personal memory, workspace skills and references. Undo and Markdown export included. Replaces Roam Auto-Learn; [optional import of approved notes](roam/lore/README.md#migrating-from-roam-auto-learn). | Automatic for Pi owners; optional controls in Home → Lore |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs for main and subagents on built-in Codex OAuth | Agent tool: `codex_compact` (managed from main) |
-| [Todos](roam/todos/) | Live, collapsible checklist above the message field | Agent tool: `todo` |
+| [Goal & Todos](roam/goal/) | Live checklists and optional goals with milestones, automatic continuation and token budgets | Agent tools: `todo` and `goal` (main conversation only for `goal`) |
 | [Intelligent UI](roam/intelligent-ui/) | Streaming interactive answers, saved panels, Workers analytics, Blender previews and native terminal links | Agent tools: `render_ui`, `show_connected_ui` |
 | [XLSX Viewer](roam/xlsx-viewer/) | Read-only Elanor spreadsheet previews with sheet tabs, column search and sorting | Open an `.xlsx` file in Files or from chat |
 | [Inline Screenshots](roam/inline-screenshots/) | Show a screenshot in the chat and open it full screen | Agent tool: `show_screenshot` |
 | [Ask User Question](roam/ask-user-question/) | Interactive questions above the message field; the agent waits for your response | Agent tool: `ask_user_question` |
-| [Goal](roam/goal/) | Automatically continue a session goal, with an optional token budget | Agent tool: `goal` (main conversation) |
 | [Proton Pass](roam/proton-pass/) | Scoped Proton Pass logins, items and SSH keys, with private owner prompts in the browser | Pi data folder: `proton-pass.json` |
 
 If this repository is already a plugin source, update it instead of installing it again.
