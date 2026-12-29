@@ -10,9 +10,6 @@
     "English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies",
     "Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics"
   ],
-  "efficiency-browser.test.ts": [
-    "Efficiency: a local suggestion changes the session only on confirmation and preserves the draft"
-  ],
   "footer-browser.test.ts": [
     "Nerd Footer keeps existing choices across its ID change",
     "Nerd Footer keeps its figures on the model's line and truncates a long picker",
@@ -26,9 +23,6 @@
   ],
   "next-prompt-browser.test.ts": [
     "Next Prompt uses the native placeholder without changing the draft"
-  ],
-  "proton-pass-browser.test.ts": [
-    "Proton Pass prompts: owner input, choose and review above the composer"
   ],
   "questions-browser.test.ts": [
     "Questions survive reload alongside Todos; edit, submit and cancel on desktop and phone"

@@ -72,11 +72,10 @@ try {
         const sections=Object.fromEntries([...h.sections()].map(([key,text])=>[key,Buffer.byteLength(text)]));
         report.catalogs.push({profile,rounds,direct,tools,sections});
         if (profile==="catalog" && rounds===0 && process.argv.includes("--token-sample")) {
-          // Only the synthetic host's plugin tools and two named sections. Never dump a live prompt.
+          // Only the synthetic host's plugin tools and Code Mode index. Never dump a live prompt.
           report.sample = Object.fromEntries(ag.tools
             .filter(t=>!["codemode","read","write","edit","bash"].includes(t.name))
             .map(({name,description,parameters})=>[name,JSON.stringify({name,description,parameters})]));
-          report.sample["proton-pass"] = h.sections().get("proton-pass");
           report.sample.index = h.sections().get("codemode");
         }
       }

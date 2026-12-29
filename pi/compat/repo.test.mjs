@@ -14,12 +14,9 @@ test("lists the same Pi package paths as the CI entry point", () => {
 	const ci = execFileSync(process.execPath, ["pi/compat/plugin-dirs.mjs"], { encoding: "utf8" }).trim().split("\n");
 	const pi = run("list", "pi").trim().split("\n").map(line => line.split("\t")[0]);
 	assert.deepEqual(pi, ci);
-	assert.equal(pi.length, 11);
-	assert(pi.includes("pi/pi-ssh"));
-	assert(pi.includes("pi/proton-pass"));
+	assert.equal(pi.length, 8);
 	assert(pi.includes("pi/async-workloads"));
 	assert(pi.includes("pi/secure-input"));
-	assert(pi.includes("pi/dynamic-context"));
 	assert(pi.includes("pi/pi-guardian"));
 	assert(pi.includes("pi/codex-compact"));
 });
@@ -30,7 +27,7 @@ test("checks both hosts but keeps Roam out of the Pi-only matrix", () => {
 	for (const line of run("list", "pi").trim().split("\n")) {
 		assert.match(line, /^pi\/[^/\t]+\ttypecheck, test$/);
 	}
-	assert.match(run("verify"), /Verified 12 plugin packages/);
+	assert.match(run("verify"), /Verified 9 plugin packages/);
 });
 
 test("supports selecting one Pi package", () => {
@@ -89,7 +86,7 @@ test("rejects unknown filters and malformed calls", () => {
 	assert.notEqual(reject("verify", "pi").status, 0);
 });
 
-test("scoped latest-host preparation leaves the independently locked Proton Pass package unchanged", () => {
+test("scoped latest-host preparation leaves the independently locked Next Prompt package unchanged", () => {
 	const root = mkdtempSync(resolve(tmpdir(), "harness-prepare-"));
 	try {
 		const copy = relative => {
@@ -113,16 +110,16 @@ test("scoped latest-host preparation leaves the independently locked Proton Pass
 			resolve(root, "pi/compat/prepare-latest.mjs"), metadata, ...only,
 		], { encoding: "utf8", cwd: root });
 		const read = file => readFileSync(resolve(root, file), "utf8");
-		const locked = read("pi/proton-pass/package.json"), lockfile = read("pi/proton-pass/bun.lock");
+		const locked = read("pi/next-prompt/package.json"), lockfile = read("pi/next-prompt/bun.lock");
 		const agent = "@earendil-works/pi-coding-agent";
 		assert.notEqual(prepare(["pi/typo"]).status, 0);
 		const result = prepare(["pi/codex-compact"]);
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(result.stdout.trim(), version);
 		assert.equal(JSON.parse(read("pi/codex-compact/package.json")).devDependencies[agent], version);
-		assert.equal(read("pi/proton-pass/package.json"), locked);
-		assert.equal(read("pi/proton-pass/bun.lock"), lockfile);
+		assert.equal(read("pi/next-prompt/package.json"), locked);
+		assert.equal(read("pi/next-prompt/bun.lock"), lockfile);
 		assert.equal(prepare().status, 0);
-		assert.equal(JSON.parse(read("pi/proton-pass/package.json")).devDependencies[agent], version);
+		assert.equal(JSON.parse(read("pi/next-prompt/package.json")).devDependencies[agent], version);
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });

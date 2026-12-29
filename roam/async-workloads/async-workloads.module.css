@@ -6,7 +6,7 @@
 [data-composer]:has(+ [data-composer-below] .panel[data-async-jobs-panel]) {
   order: 2;
 }
-[data-composer-below]:has([data-questionnaire], [data-protonpass]) .panel {
+[data-composer-below]:has([data-questionnaire]) .panel {
   order: 0;
 }
 .panel {

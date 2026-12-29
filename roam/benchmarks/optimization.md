@@ -51,7 +51,7 @@ The tool fixture deliberately uses long repeated arguments. Older pages are stil
 
 ## Reproduce
 
-From `roam/` with the locked development dependencies and a disposable HOME:
+Use the historical checkout at `5d248e2` for these results. From `roam/` with the locked development dependencies and a disposable HOME:
 
 ```sh
 register=@earendil-works/pi-roam/v1/testing/register

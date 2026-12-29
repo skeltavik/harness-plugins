@@ -12,10 +12,7 @@ export const piPluginDirs = Object.freeze([
 	"pi/auto-learn",
 	"pi/codex-web-search",
 	"pi/codex-compact",
-	"pi/dynamic-context",
 	"pi/secure-input",
-	"pi/proton-pass",
-	"pi/pi-ssh",
 	"pi/async-workloads",
 ]);
 

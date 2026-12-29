@@ -12,9 +12,6 @@ See model and quota information in your terminal, or pick up the conversation wi
 | Insert a suggested follow-up without sending it | [Next Prompt](pi/next-prompt/README.md) |
 | Build a local, reviewed knowledge library | [Auto-Learn](pi/auto-learn/README.md) |
 | Compact long Codex conversations using OpenAI checkpoints | [Codex Compact](pi/codex-compact/) |
-| Load skill instructions on demand from a compact index | [Dynamic Context](pi/dynamic-context/) |
-| Run remote commands and edit files over the existing Proton Pass connection | [Pi SSH](pi/pi-ssh/) (Linux and macOS) |
-| Generate and store logins, save secrets and use scoped SSH keys in Proton Pass | [Proton Pass](pi/proton-pass/) (Linux and macOS) |
 | Enter passwords locally for sudo, encrypted archives or fixed CLI presets | [Secure Input](pi/secure-input/) (Linux) |
 | Keep shell commands, Pi tools and agent tasks running after closing Pi | [Async Workloads](pi/async-workloads/) (Linux, optional) |
 | Review tool calls against your request before they run | [Pi Guardian](pi/pi-guardian/README.md) (optional) |
@@ -26,8 +23,6 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 
 | Plugin | What it adds | Where to configure it |
 | --- | --- | --- |
-| [Efficiency](roam/efficiency/) | Reference duplicate results, inspect text ranges together and optionally suggest a lighter model setting | Settings → Agent tools; Your settings → Preferences → Composer |
-| [Dynamic Context](roam/dynamic-context/) | A compact skill index and on-demand `load_skill` | Settings → Agent tools |
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Auto Title](roam/auto-title/) | A short session name after the first reply | Your settings → Preferences → Sessions (off by default) |
@@ -35,11 +30,8 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs for main and subagents on built-in Codex OAuth | Agent tool: `codex_compact` (managed from main) |
 | [Goal & Todos](roam/goal/) | Live checklists and optional goals with milestones, automatic continuation and token budgets | Agent tools: `todo` and `goal` (main conversation only for `goal`) |
-| [Intelligent UI](roam/intelligent-ui/) | Streaming interactive answers, saved panels, Workers analytics, Blender previews and native terminal links | Agent tools: `render_ui`, `show_connected_ui` |
-| [XLSX Viewer](roam/xlsx-viewer/) | Read-only Elanor spreadsheet previews with sheet tabs, column search and sorting | Open an `.xlsx` file in Files or from chat |
 | [Inline Screenshots](roam/inline-screenshots/) | Show a screenshot in the chat and open it full screen | Agent tool: `show_screenshot` |
 | [Ask User Question](roam/ask-user-question/) | Interactive questions above the message field; the agent waits for your response | Agent tool: `ask_user_question` |
-| [Proton Pass](roam/proton-pass/) | Scoped Proton Pass logins, items and SSH keys, with private owner prompts in the browser | Pi data folder: `proton-pass.json` |
 
 If this repository is already a plugin source, update it instead of installing it again.
 
@@ -55,7 +47,7 @@ Codex Web Search sends the query to OpenAI even when chatting with a local model
 
 ## Pi TUI
 
-**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search), Dynamic Context, Secure Input (Linux), [Proton Pass](pi/proton-pass/) and [Pi SSH](pi/pi-ssh/) (Linux and macOS, requires local setup). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
+**Install the catalog** to get Nerd Footer, Next Prompt, Auto-Learn (off by default), Codex Compact, [Codex Web Search](#codex-web-search) and Secure Input (Linux). Use `pi config` to choose which extensions load. Async Workloads and Pi Guardian install separately.
 
 ```sh
 pi install git:github.com/skeltavik/harness-plugins

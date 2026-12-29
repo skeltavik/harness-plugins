@@ -4,7 +4,6 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { hooks } from "../codex-compact/worker.ts";
-import * as skillIndex from "../dynamic-context/skills.ts";
 import { GoalEntry } from "../goal/engine.ts";
 import { history } from "../goal/worker.ts";
 
@@ -63,18 +62,3 @@ for (const guard of ["none","off","pause"]) {
     }
   });
 }
-
-const skills = [
-  "The following skills provide specialized instructions for specific tasks.",
-  "Use the read tool to load a skill's file when the task matches its description.",
-  "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
-  "", "<available_skills>",
-  ...Array.from({ length:200 }, (_,i) =>
-    `  <skill>\n    <name>foo${i}</name>\n    <description>Run the demo. Avoid duplicates.</description>\n    <location>/work/skill${i}/SKILL.md</location>\n  </skill>`),
-  "</available_skills>",
-].join("\n");
-// Same input and assertion on the pre-cache baseline.
-const render = skillIndex.indexRenderer?.() ?? ((_,text) => skillIndex.compact(text));
-await bench("100 renders of 200 skills", () => {
-  for (let i=0; i<100; i++) assert(render(1,skills).includes("foo199:"));
-});

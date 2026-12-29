@@ -4,15 +4,13 @@ The default profile preserves all names and parameters. HARNESS_TOOL_PROFILE=com
 
 | Tool | Scope | Caller / special behavior |
 |---|---|---|
-| load_skill, web_search | inherited | model only, no nested route |
+| web_search | inherited | model only, no nested route |
 | todo | inherited | sequential, replay safe |
 | ask_user_question | main | sequential interactive, replay safe |
 | lore | main | sequential, model only; personal review is app-only |
 | goal, codex_compact | main | sequential; keep direct controls |
 | async_workload | main | job lifecycle, no recursive jobs |
 | show_screenshot | main | replay safe, inline receipt |
-| render_ui, show_connected_ui | main | replay unsafe, preserve streaming / receipts |
-| proton_pass | main | unchanged owner interaction; never scheduled |
 
 No changes to callers, replay, tool grant checks or foreground transactions. The benchmark reports the actual catalog rather than a static token estimate.
 

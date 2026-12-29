@@ -1,7 +1,0 @@
-{
-	"name": "bram.xlsx",
-	"version": "0.1.0",
-	"title": "XLSX Viewer",
-	"description": "Preview spreadsheets, search rows and sort columns in Files.",
-	"requires": ["pi.files"]
-}
