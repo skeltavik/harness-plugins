@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import { tmpdir } from "node:os";
@@ -22,5 +23,7 @@ export async function catalog(testCase: TestContext) {
   ]) {
     await cp(join(source, file), join(repo, file), { recursive: true });
   }
-  return { repo, plugins: manifest.chord.plugins.map((path: string) => join(repo, path)) as string[] };
+  // Stage every facet above, but testHarness accepts only paths that ship a worker script.
+  const dirs: string[] = manifest.chord.plugins.map((path: string) => join(repo, path));
+  return { repo, plugins: dirs.filter(dir => existsSync(join(dir, "worker.ts"))) };
 }

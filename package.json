@@ -13,6 +13,7 @@
       "roam/goal",
       "roam/todos",
       "roam/intelligent-ui",
+      "roam/xlsx-viewer",
       "roam/ask-user-question",
       "roam/inline-screenshots",
       "roam/codex-compact",
