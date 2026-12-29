@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.11.0]
+
+- Turn complete memory markers into interactive superscripts as the answer streams. Hover for a preview or open Facts before the answer finishes. Keep the existing footer renderer for completed answers and views without a composer.
+
 ## [0.10.1]
 
 - Click, tap or activate a superscript with the keyboard to open Facts directly at the selected note. Hover and focus previews no longer contain a sidebar button.

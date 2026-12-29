@@ -1,11 +1,74 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BACKGROUND_CONTEXT as ctx, sessionOf, withTicks } from "@earendil-works/pi-roam/v1";
-import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { cp, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT as ctx, arr, editor, obj, opt, plugin, str, sessionOf, withTicks } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { callAnswer, ids, testModelProvider, TEST_MODEL_PROVIDER, BROWSER_SKIP, DESKTOP, openPage, owner, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
+
+test("Auto-Learn: citations are interactive while Markdown streams and survive completion", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  // Pace the disposable provider's real deltas, not the DOM or the installed SDK.
+  const slow = join(repo, "paced-model");
+  await cp(TEST_MODEL_PROVIDER, slow, { recursive: true });
+  const name = "skeltavik.paced-model";
+  const contract = join(slow, "contract.ts");
+  await writeFile(contract, (await readFile(contract, "utf8")).replaceAll("pi.test-model-provider", name));
+  await writeFile(join(slow, "plugin.json"), JSON.stringify({
+    name, title: "Paced", version: "1.0.0", description: "Test-only paced model", requires: ["pi.providers", "pi.harness"],
+  }));
+  const paced = plugin(name).thing("faux", {
+    implements: ModelProvider, version: 2, make: { atLeast: editor, for: "people" },
+    ticks: {}, input: obj({ script: opt(arr(str({ max: 10_000 }))) }),
+  });
+  const worker = join(slow, "worker.ts");
+  const source = await readFile(worker, "utf8");
+  assert.match(source, /fauxProvider\(\{ provider:/);
+  await writeFile(worker, source.replace("fauxProvider({ provider:", "fauxProvider({ tokensPerSecond: 14, tokenSize: { min: 1, max: 1 }, provider:"));
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, slow] }, ctx);
+  const { server, as: principal, browser } = page;
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      assert.ok(await me.change({ revision: me.snapshot.value.revision, action: "enable" }, c));
+    }, ctx, { principal });
+    const answer = "First [m113] " + "more words ".repeat(11) + "again [m113] [m44].\n\nCode `[m3]` and [[m5]](https://example.org). Done.";
+    const { thing: provider } = await server.host.root(async c => makeThing(await c.get(Things, {}), paced, {
+      workspace: pi, by: { kind: "person", person: principal.person }, name: "Paced", input: { script: [answer] },
+    }, c), ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi, name: "Streaming", by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+    }, c), ctx);
+    await page.open(`/w/${pi}/${workspace}`);
+    await browser.type("[data-composer-field] [data-message][contenteditable=true]", "Stream");
+    await browser.click("[data-composer-send]");
+    const live = "[data-transcript-answer=note] sup [data-citation=m113]";
+    await browser.wait(`document.querySelector('${live}')?.innerText === "1" || document.querySelector('[data-transcript-answer-foot]')`);
+    assert.equal(await browser.evaluate(`document.querySelector('${live}')?.innerText`), "1");
+    await browser.evaluate(`window.firstCitation = document.querySelector('${live}'); true`);
+    const box = await browser.box(live);
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width/2, y: box.y + box.height/2 });
+    await browser.wait("document.querySelector('[data-learn=preview] [data-fact=m113]')");
+    assert.ok(await browser.evaluate("!document.querySelector('[data-transcript-answer-foot]')"));
+    await browser.click(live);
+    await browser.wait("document.querySelector('[data-fact=m113][data-selected=true]')");
+    await browser.wait("document.querySelector('[data-citation=m44]')?.innerText === '2' || document.querySelector('[data-transcript-answer-foot]')");
+    assert.ok(await browser.evaluate("!!document.querySelector('[data-transcript-answer=note] [data-citation=m44]')"));
+    assert.ok(await browser.evaluate("window.firstCitation === document.querySelector('[data-citation=m113]')"));
+    await browser.wait("document.querySelector('[data-transcript-answer-foot]')");
+    assert.deepEqual(await browser.evaluate("Array.from(document.querySelectorAll('sup [data-citation]'), el=>el.innerText)"), ["1","1","2"]);
+    const body = await browser.evaluate("document.querySelector('[data-transcript-markdown]').textContent");
+    assert.equal(body, "First 1 " + "more words ".repeat(11) + "again 1 2.Code [m3] and [m5]. Done.");
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally { await page.close(ctx); }
+});
 
 test("Auto-Learn: superscript previews and sidebar resolve only live approved personal facts", { skip: BROWSER_SKIP }, async t => {
   const { repo } = await catalog(t);

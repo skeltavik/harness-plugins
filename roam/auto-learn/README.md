@@ -4,11 +4,11 @@ One personal knowledge graph across Pi Roam sessions. No project, workspace or f
 
 ## Chat citations
 
-In a finished answer, plain memory markers such as `[m6] [m117]` become numbered superscripts. Hover or focus to preview a fact and dismiss with Escape. Click or tap the superscript itself, or press Enter or Space on it, to open the answer’s distinct facts in the sidebar with that note highlighted. In views without a side area, activation shows the preview instead. Numbers restart per answer. Code and links stay literal. Copy and Quote keep the source Markdown.
+As an answer streams, complete memory markers such as `[m6] [m117]` become numbered superscripts. You can interact with them before the answer finishes. Hover or focus to preview a fact and dismiss with Escape. Click or tap the superscript itself, or press Enter or Space on it, to open the answer’s distinct facts in the sidebar with that note highlighted. In views without a side area, activation shows the preview instead. Numbers restart per answer. Code and links stay literal. Copy and Quote keep the source Markdown.
 
 These are **current matches in your own library**, not an authenticated record of what a model saw. IDs are local to each person: in a shared chat the same ID may mean something else to another reader. The card and sidebar use the viewer's personal library while open; they never send note bodies to the session, route, clipboard or model. They do not change what an agent's own text and tool results already disclose. Missing, paused, pending, archived and forgotten notes have no preview text.
 
-The integration uses Pi Roam’s `AnswerFoot` replacement slot, retaining the built-in footer. Without an inline Markdown extension point, it decorates only the settled answer’s text nodes, reverting on unmount. If the host's transcript markup changes, citations can remain plain text. Up to 32 distinct notes and 96 markers per answer are enhanced.
+Pi Roam has no inline Markdown extension point. In session views with a composer, Auto-Learn watches the matching transcript for changes to the growing answer, reverting its temporary markup on unmount. The `AnswerFoot` replacement takes over when the footer appears and retains the built-in actions. Views without a composer still get citations on completion. If the host's transcript markup changes, citations can remain plain text. Up to 32 distinct notes and 96 markers per answer are enhanced.
 
 ## What reaches a model request (0.9)
 

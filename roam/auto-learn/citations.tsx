@@ -1,6 +1,6 @@
 import { Popover, Stack, Text } from "@earendil-works/elanor-react";
 import { NeurologyIcon, plugin, useHeld, useMessages, type RouteShape } from "@earendil-works/pi-roam/v1/web";
-import { sidePart, useSessionSide, type AnswerFootProps, type SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { sidePart, useSessionSide, type AnswerFootProps, type ComposerButtonProps, type SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Brain, type Snapshot } from "./contract.ts";
@@ -95,68 +95,188 @@ function Citation({ ids, selected }: Selection) {
 }
 
 type Slot = { id: string; host: HTMLElement };
-// Pi exposes the finished answer footer, but no inline Markdown extension point.
-// Work only in this footer's settled answer. Preserve React's Text nodes and the original
-// Markdown (copy/quote); undo inserted siblings on unmount. No global document observer.
+const marker = /\[(m[1-9]\d{0,14})\]/;
+const markdown = "[data-transcript-markdown]";
+const skip = "a, button, code, pre, kbd, sup, svg, math, textarea, [contenteditable], [role=button]";
+type Marks = { ids: string[]; slots: Slot[] };
+type Run = { prefix: string; tail: string; added: Node[] };
+
+// React writes the whole source into the same Text as it streams. Keep that
+// node as the tail; never split it or replace it. A normal delta only needs
+// the already decorated prefix stripped off, without disturbing focus.
 function decorate(body: Element) {
-  const ids: string[] = [];
-  const slots: Slot[] = [];
-  const undo: (() => void)[] = [];
-  const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const nodes: globalThis.Text[] = [];
-  for (let node; (node = walk.nextNode());) {
-    if (!node.parentElement?.closest("a, button, code, pre, kbd, sup, svg, math, textarea, [contenteditable], [role=button]"))
-      nodes.push(node as globalThis.Text);
-  }
-  for (const node of nodes) {
-    if (slots.length >= 96) break;
-    const original = node.data;
-    const added: Node[] = [];
-    let start = 0;
-    for (const match of original.matchAll(/\[(m[1-9]\d{0,14})\]/g)) {
-      if (slots.length === 96) break;
-      const id = match[1]!;
-      if (!ids.includes(id)) {
-        if (ids.length === maxFacts) continue;
-        ids.push(id);
-      }
-      const host = document.createElement("sup");
-      host.className = css.mark!;
-      if (start < match.index) added.push(document.createTextNode(original.slice(start, match.index)));
-      added.push(host);
-      slots.push({ id, host });
-      start = match.index + match[0].length;
-    }
-    if (!added.length) continue;
-    node.data = original.slice(start);
-    node.before(...added);
-    undo.push(() => {
+  const runs = new Map<globalThis.Text, Run>();
+  let current: Marks = { ids: [], slots: [] };
+
+  function restore() {
+    for (const [node, { prefix, tail, added }] of runs) {
       for (const sibling of added) sibling.parentNode?.removeChild(sibling);
-      if (node.data === original.slice(start)) node.data = original;
-    });
+      if (node.data === tail) node.data = prefix + tail;
+    }
+    runs.clear();
   }
-  return { ids, slots, restore: () => undo.forEach(f => f()) };
+
+  function refresh(changes?: MutationRecord[]): Marks {
+    if (changes?.every(change => change.type === "characterData")) {
+      let rescan = false;
+      for (const change of changes) {
+        const node = change.target as globalThis.Text;
+        const run = runs.get(node);
+        if (!run) {
+          if (marker.test(node.data)) rescan = true;
+        } else if (node.data !== run.tail) {
+          if (!node.data.startsWith(run.prefix)) { rescan = true; continue; }
+          run.tail = node.data.slice(run.prefix.length);
+          node.data = run.tail;
+          if (marker.test(run.tail)) rescan = true;
+        }
+      }
+      if (!rescan) return current;
+    }
+
+    // Markdown can move text into a new paragraph, code or a link. Re-read
+    // in document order, reusing portal targets for unchanged citations.
+    restore();
+    const ids: string[] = [];
+    const slots: Slot[] = [];
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let item; slots.length < 96 && (item = walk.nextNode());) {
+      const node = item as globalThis.Text;
+      if (!node.data.includes("[m") || node.parentElement?.closest(skip)) continue;
+      const source = node.data;
+      const added: Node[] = [];
+      let start = 0;
+      for (const match of source.matchAll(/\[(m[1-9]\d{0,14})\]/g)) {
+        if (slots.length === 96) break;
+        const id = match[1]!;
+        if (!ids.includes(id)) {
+          if (ids.length === maxFacts) continue;
+          ids.push(id);
+        }
+        let slot = current.slots[slots.length];
+        if (slot?.id !== id) {
+          const host = document.createElement("sup");
+          host.className = css.mark!;
+          host.dataset.reveal = "whole";
+          slot = { id, host };
+        }
+        if (start < match.index) added.push(document.createTextNode(source.slice(start, match.index)));
+        added.push(slot.host);
+        slots.push(slot);
+        start = match.index + match[0].length;
+      }
+      if (!start) continue;
+      node.data = source.slice(start);
+      node.before(...added);
+      runs.set(node, { prefix: source.slice(0, start), tail: node.data, added });
+    }
+    if (slots.length !== current.slots.length || slots.some((slot, i) => slot !== current.slots[i]))
+      current = { ids, slots };
+    return current;
+  }
+  return { refresh, restore };
+}
+
+function Buttons({ marks }: { marks?: Marks | undefined }) {
+  return <>{marks?.slots.map(({ id, host }, i) =>
+    createPortal(<Citation ids={marks.ids} selected={id} />, host, String(i)))}</>;
+}
+
+// A composer and a finished footer can briefly share an answer. The footer
+// takes over synchronously before reading Markdown, even on a fast completion.
+const release = new WeakMap<Element, () => void>();
+
+export function StreamingCitations({ where }: ComposerButtonProps) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [marks, setMarks] = useState<Marks>();
+  useLayoutEffect(() => {
+    const frame = anchor.current?.closest("[data-coding-session], [data-transcript-session]");
+    if (!frame || !where.conversation) return;
+    const target = '[data-transcript="' + CSS.escape(where.conversation) + '"]';
+    // The row changes from note to final before Elanor finishes revealing it.
+    const selector = target + " [data-transcript-answer]:not(:has([data-transcript-answer-foot])) " + markdown;
+    let active: { body: Element; drawing: ReturnType<typeof decorate> } | undefined;
+    function stop() {
+      if (!active) return;
+      release.delete(active.body);
+      active.drawing.restore();
+      active = undefined;
+      setMarks(undefined);
+    }
+    function update(body: Element, changes?: MutationRecord[]) {
+      if (body !== active?.body) {
+        if (!marker.test(body.textContent ?? "") || release.has(body)) return;
+        changes = undefined;
+        stop();
+        active = { body, drawing: decorate(body) };
+        release.set(body, stop);
+      }
+      setMarks(active.drawing.refresh(changes));
+    }
+    // The transcript can arrive after the composer or be remounted. Listen for
+    // text changes only inside this conversation, not in the editor or sidebar.
+    let transcript: Element | null = null;
+    function bind() {
+      const next = frame?.querySelector(target) ?? null;
+      if (next === transcript) return;
+      observer.disconnect();
+      transcript = next;
+      stop();
+      if (transcript) {
+        const initial = transcript.querySelectorAll(selector);
+        const last = initial[initial.length - 1];
+        if (last) update(last);
+        observer.observe(transcript, { childList: true, subtree: true, characterData: true });
+      }
+    }
+    const observer = new MutationObserver(changes => {
+      if (active && !transcript?.contains(active.body)) stop();
+      let dirty: Element | undefined;
+      const deltas: MutationRecord[] = [];
+      for (const change of changes) {
+        const element = change.target instanceof Element ? change.target : change.target.parentElement;
+        if (!element || element.closest("sup")) continue;
+        const body = element.closest(markdown);
+        if (body && (body === active?.body || body.matches(selector))) {
+          dirty = body;
+          deltas.push(change);
+        } else if (!body) {
+          for (const node of change.addedNodes) {
+            if (node instanceof Element) dirty = (node.matches(selector) ? node : node.querySelector(selector)) ?? dirty;
+          }
+        }
+      }
+      if (dirty) update(dirty, deltas);
+      // Ignore our own prefix splits; the portal buttons are excluded above.
+      observer.takeRecords();
+    });
+    const mount = new MutationObserver(() => {
+      if (!transcript || !frame.contains(transcript)) bind();
+    });
+    bind();
+    mount.observe(frame, { childList: true, subtree: true });
+    return () => { mount.disconnect(); observer.disconnect(); stop(); };
+  }, [where.conversation]);
+  return <><span hidden ref={anchor} /><Buttons marks={marks} /></>;
 }
 
 function Markers() {
   const anchor = useRef<HTMLSpanElement>(null);
-  const [marks, setMarks] = useState<ReturnType<typeof decorate>>();
+  const [marks, setMarks] = useState<Marks>();
   useLayoutEffect(() => {
-    const body = anchor.current?.closest("[data-transcript-answer=final]")?.querySelector("[data-transcript-markdown]");
+    const body = anchor.current?.closest("[data-transcript-answer=final]")?.querySelector(markdown);
     if (!body) return;
+    release.get(body)?.();
     const next = decorate(body);
-    setMarks(next);
+    setMarks(next.refresh());
     return next.restore;
   }, []);
-  return <>
-    <span hidden ref={anchor} />
-    {marks?.slots.map(({ id, host }, i) => createPortal(<Citation ids={marks.ids} selected={id} />, host, String(i)))}
-  </>;
+  return <><span hidden ref={anchor} /><Buttons marks={marks} /></>;
 }
 
 export function CitationFoot(props: AnswerFootProps) {
   return <>
     <props.BuiltIn {...props} />
-    {/\[m[1-9]\d{0,14}\]/.test(props.answer.markdown) && <Markers key={props.answer.key} />}
+    {marker.test(props.answer.markdown) && <Markers key={props.answer.key} />}
   </>;
 }

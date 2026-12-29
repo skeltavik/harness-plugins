@@ -5,7 +5,7 @@ import { homePart, type HomeTileProps, type PixelGlyph } from "@earendil-works/p
 import { AnswerFoot, composerPart, SessionParts, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
 import css from "./brain.module.css";
-import { CitationFoot, factsPart } from "./citations.tsx";
+import { CitationFoot, factsPart, StreamingCitations } from "./citations.tsx";
 import { Brain } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { PermissionPrompt } from "./permission.tsx";
@@ -29,6 +29,7 @@ export default defineFacet((_host, self) => {
   const title = messages.message("title");
   appView(self, { id: app, title, icon: NeurologyIcon, component: App });
   homePart(self, { slot: "tile", part: learn.id("tile"), component: Tile });
+  composerPart(self, { slot: "below", part: learn.id("citations"), component: StreamingCitations });
   composerPart(self, { slot: "below", part: learn.id("permission"), component: PermissionPrompt });
   toolCard(self, "auto_learn", {
     describe: () => ({ kind: "tool", verb: messages.message("used") }),
