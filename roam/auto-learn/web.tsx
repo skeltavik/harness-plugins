@@ -1,10 +1,11 @@
 import { Container, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { appView, ErrorLine, homePath, NeurologyIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { appView, Components, componentOf, ErrorLine, homePath, NeurologyIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { homePart, type HomeTileProps, type PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
-import { composerPart, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
+import { AnswerFoot, composerPart, SessionParts, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
 import css from "./brain.module.css";
+import { CitationFoot, factsPart } from "./citations.tsx";
 import { Brain } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { PermissionPrompt } from "./permission.tsx";
@@ -23,6 +24,8 @@ const glyph: PixelGlyph = {
 
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
+  self.contribute(Components, [componentOf(AnswerFoot, CitationFoot, { replaces: true })]);
+  self.contribute(SessionParts, [factsPart]);
   const title = messages.message("title");
   appView(self, { id: app, title, icon: NeurologyIcon, component: App });
   homePart(self, { slot: "tile", part: learn.id("tile"), component: Tile });

@@ -7,6 +7,100 @@ import { callAnswer, ids, testModelProvider, TEST_MODEL_PROVIDER, BROWSER_SKIP, 
 import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
 
+test("Auto-Learn: superscript previews and sidebar resolve only live approved personal facts", { skip: BROWSER_SKIP }, async t => {
+  const { repo } = await catalog(t);
+  const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const { server, as: principal, browser } = page;
+  const preview = "[data-learn=preview]";
+  const sidebar = "[data-learn=facts]";
+  const waitText = (selector: string, text: string) =>
+    browser.wait(`document.querySelector('${selector}')?.innerText.includes('${text}')`);
+  try {
+    const pi = await server.host.root(async c => (await c.get(Things, {})).pi({}, c), ctx);
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      const write = (action: "enable" | "approve" | "add", data = {}) =>
+        me.change({ revision: me.snapshot.value.revision, action, ...data }, c);
+      assert.ok(await write("enable"));
+      assert.ok(await write("add", { text: "Orion uses JuniperFmt." }));
+      assert.ok(await write("approve", { id: "m2" }));
+      assert.ok(await write("add", { text: "Private unreviewed example." }));
+    }, ctx, { principal });
+    const provider = await testModelProvider(server, {
+      workspace: pi, by: principal,
+      script: ["First [m2] and repeated [m2]. Other [m4] [m999]. Literal `[m3]` and [[m5]](https://example.org)."],
+    }, ctx);
+    const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
+      workspace: pi, name: "Chat", by: { kind: "person", person: principal.person },
+      input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, location: null },
+    }, c), ctx);
+    await page.open(`/w/${pi}/${workspace}`);
+    await browser.type("[data-composer-field] [data-message][contenteditable=true]", "Which format?");
+    await browser.click("[data-composer-send]");
+    const first = "[data-citation=m2]";
+    await browser.wait("document.querySelectorAll('sup [data-citation]').length === 4");
+    assert.deepEqual(await browser.evaluate("Array.from(document.querySelectorAll('[data-citation]'), el=>el.innerText)"), ["1","1","2","3"]);
+    assert.equal(await browser.evaluate("document.querySelector('[data-transcript-markdown] code').textContent"), "[m3]");
+    assert.equal(await browser.evaluate("document.querySelector('[data-transcript-markdown] a').textContent"), "[m5]");
+    assert.equal(await browser.evaluate("document.querySelector('[data-learn=preview]')"), null);
+    assert.ok(await browser.evaluate(`(() => {
+      const button = document.querySelector('${first}');
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--semantic-color-text-information)';
+      button.parentElement.append(probe);
+      const style = getComputedStyle(button);
+      const themed = !!style.getPropertyValue('--semantic-color-text-information') && style.color === getComputedStyle(probe).color;
+      probe.remove();
+      return themed;
+    })()`));
+    await browser.evaluate("document.querySelector('[data-citation=m2]').focus()");
+    for (const type of ["keyDown", "keyUp"])
+      await browser.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    await waitText(preview, "JuniperFmt");
+    await browser.escape();
+    await browser.wait("!document.querySelector('[data-learn=preview]')");
+    const box = await browser.box(first);
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width/2, y: box.y + box.height/2 });
+    await waitText(preview, "JuniperFmt");
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    await browser.wait("!document.querySelector('[data-learn=preview]')");
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width/2, y: box.y + box.height/2 });
+    await waitText(preview, "JuniperFmt");
+    await browser.click(first);
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    // Stay past the hover dismissal delay: the click must keep the card open.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await waitText(preview, "JuniperFmt");
+    await browser.escape();
+    await browser.wait("!document.querySelector('[data-learn=preview]')");
+    await browser.size(PHONE);
+    const tap = await browser.box(first);
+    await browser.call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: tap.x + tap.width/2, y: tap.y + tap.height/2 }] });
+    await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await waitText(preview, "JuniperFmt");
+    await browser.wait("document.querySelector('[data-learn=preview]').getBoundingClientRect().right <= innerWidth");
+    await browser.escape();
+    await browser.wait("!document.querySelector('[data-learn=preview]')");
+    await browser.size(DESKTOP);
+    await browser.click(first);
+    await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    await waitText(preview, "JuniperFmt");
+    await browser.click("[data-learn=open-facts]");
+    await waitText(sidebar, "JuniperFmt");
+    await waitText(sidebar + " [data-fact=m4]", "No active");
+    await waitText(sidebar + " [data-fact=m999]", "No active");
+    assert.equal(await browser.evaluate("document.body.innerText.includes('Private unreviewed')"), false);
+    assert.equal(await browser.evaluate("location.href.includes('JuniperFmt')"), false);
+    await server.host.root(async c => {
+      const me = withTicks(await c.get(Brain, {}), "review")!;
+      assert.ok(await me.change({ action: "forget", id: "m2", revision: me.snapshot.value.revision }, c));
+    }, ctx, { principal });
+    await waitText(sidebar + " [data-fact=m2]", "No active");
+    assert.deepEqual(browser.errors, []);
+    assert.deepEqual(server.errors, []);
+  } finally { await page.close(ctx); }
+});
+
 test("Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion", { skip: BROWSER_SKIP }, async t => {
   const { repo } = await catalog(t);
   const page = await openPage({ as: owner, viewport: DESKTOP, plugins: [repo] }, ctx);

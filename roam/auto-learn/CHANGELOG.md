@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.0]
+
+- Display inline memory citations as numbered superscripts in finished answers. Preview a current fact on hover or keyboard focus, pin the card by clicking or tapping, and open the answer’s facts in a session side pane. No additional inference, stored notes or data migration.
+
 ## [0.9.1]
 
 - Support local Dutch-to-English storage on Linux with an optional isolated translator. Dreaming skips findings that cannot be translated or verified as English.

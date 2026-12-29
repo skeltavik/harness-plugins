@@ -72,7 +72,7 @@ export function serveAgent(host: FacetHost<PiRoamPrincipal>) {
         "Inspect id for evidence; approve grounded notes, leave ambiguity pending, check conflicts. Edit outdated text then reapprove; forget on request. " +
         "Edit/approve/forget need id and live revision. Browse with query/status, offset/limit or zero-based event. " +
         "Check reminders against sources before verdict(id,verdict). Defense exclude applies only to typed numeric credit_card/bsn IDs. " +
-        "Before substantial tasks recall relevant user preferences, decisions and corrections; check them before delivery. Recall ranks, reflect links evidence: query, budget in estimated tokens, optional asOf (Unix ms) or current reflect bank. Cite [id], flag conflicts and separate inference. " +
+        "Before substantial tasks recall relevant user preferences, decisions and corrections; check them before delivery. Recall ranks, reflect links evidence: query, budget in estimated tokens, optional asOf (Unix ms) or current reflect bank. Cite each personal fact inline with its exact [id] (e.g. [m6], plain text, no footnotes), flag conflicts and separate inference. " +
         "Atlas writes need live revision: supersede with pending target; link/unlink by id,target,relation; alias by id,title,text; unalias by id,text; save views by title,query. " +
         "Purge archived id only for explicit deletion, never archive instead of forgetting. References aren't personal evidence. Knowledge by query or id. " +
         "Only on request add documents (bank,title,plain passage) or remove by id. No paths or recycled output.",

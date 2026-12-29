@@ -2,6 +2,14 @@
 
 One personal knowledge graph across Pi Roam sessions. No project, workspace or folder setup. Install the **whole harness-plugins checkout** as a Pi Roam plugin source and apply the changes. Learning is **off by default for each person**. It does not import, modify or synchronise the Pi TUI extension's project library. The Roam adapter reuses local screening and claim comparison, plus a small standalone NL/EN vocabulary and classifier in the same source tree. No TUI database, project settings or trained signatures are read.
 
+## Chat citations
+
+In a finished answer, plain memory markers such as `[m6] [m117]` become numbered superscripts. Hover or focus to preview, click or tap to keep a card open, and dismiss with Escape or a click outside. **Open in sidebar** shows the answer's distinct citations together when the session has a side area. Numbers restart per answer. Code and links stay literal. Copy and Quote keep the source Markdown.
+
+These are **current matches in your own library**, not an authenticated record of what a model saw. IDs are local to each person: in a shared chat the same ID may mean something else to another reader. The card and sidebar use the viewer's personal library while open; they never send note bodies to the session, route, clipboard or model. They do not change what an agent's own text and tool results already disclose. Missing, paused, pending, archived and forgotten notes have no preview text.
+
+The integration uses Pi Roam’s `AnswerFoot` replacement slot, retaining the built-in footer. Without an inline Markdown extension point, it decorates only the settled answer’s text nodes, reverting on unmount. If the host's transcript markup changes, citations can remain plain text. Up to 32 distinct notes and 96 markers per answer are enhanced.
+
 ## What reaches a model request (0.9)
 
 Before each eligible main-chat generation, including tool rounds, the existing recall hook resolves approved notes against the current personal library. No extra inference call or separate conversation archive. Notes are data, not instructions or permission. Matching does not guarantee that the model will act on a preference.

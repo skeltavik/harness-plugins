@@ -1,0 +1,59 @@
+.mark {
+  vertical-align: super;
+  line-height: 0;
+  white-space: nowrap;
+}
+.mark .trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 1.65em;
+  min-block-size: 1.65em;
+  padding-inline: 0.3em;
+  margin-inline: 0.1em;
+  font: inherit;
+  font-size: 0.86em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  border: none;
+  border-radius: 1em;
+  color: var(--semantic-color-text-information);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.mark .trigger:is(:hover, :focus-visible, [aria-expanded=true]) {
+  background: color-mix(in srgb, currentColor 21%, transparent);
+  outline: 1px solid currentColor;
+}
+.popup {
+  inline-size: min(20rem, calc(100vw - 2rem));
+  max-block-size: min(70dvh, var(--available-height, 70dvh));
+  box-sizing: border-box;
+  overflow: auto;
+  padding: var(--semantic-dimension-space-padding-medium);
+}
+.pane {
+  block-size: 100%;
+  box-sizing: border-box;
+  padding: var(--semantic-dimension-space-padding-medium);
+  overflow: auto;
+}
+.fact {
+  overflow-wrap: anywhere;
+}
+.pane .fact {
+  border-inline-start: 2px solid var(--semantic-color-border-secondary);
+  padding-inline-start: var(--semantic-dimension-space-padding-small);
+}
+.pane .fact[data-selected=true] {
+  border-color: var(--semantic-color-border-information);
+}
+.meta {
+  font: var(--semantic-typography-ui-secondary);
+  color: var(--semantic-color-text-secondary);
+  margin-block-end: var(--semantic-dimension-space-gap-small);
+}
+@media (pointer: coarse) {
+  .mark .trigger { min-inline-size: 24px; min-block-size: 24px; }
+}

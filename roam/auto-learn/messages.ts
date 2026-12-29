@@ -5,6 +5,7 @@ const learningNl = "Tot je het leren pauzeert, mag de hoofdagent in alle sessies
 
 export const messages = learn.messages({
   en: {
+    facts: "Facts", myFacts: "My Auto-Learn facts", openFacts: "Open in sidebar", missingFact: "No active, approved memory available.",
     myBrain: "My brain",
     aboutMe: "What Pi knows about me",
     learned: "What Pi has learned",
@@ -190,6 +191,7 @@ export const messages = learn.messages({
     noHistory: "No notes at this point", proposed: "Draft added", edited: "Edited", recalled: "Recalled", forgotten: "Forgotten",
   },
   nl: {
+    facts: "Feiten", myFacts: "Mijn Auto-Learn-feiten", openFacts: "Open in zijbalk", missingFact: "Geen actieve, goedgekeurde herinnering beschikbaar.",
     myBrain: "Mijn brein",
     aboutMe: "Wat Pi over mij weet",
     learned: "Wat Pi geleerd heeft",
