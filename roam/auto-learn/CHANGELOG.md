@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.10.1]
+
+- Click, tap or activate a superscript with the keyboard to open Facts directly at the selected note. Hover and focus previews no longer contain a sidebar button.
+
 ## [0.10.0]
 
 - Display inline memory citations as numbered superscripts in finished answers. Preview a current fact on hover or keyboard focus, pin the card by clicking or tapping, and open the answer’s facts in a session side pane. No additional inference, stored notes or data migration.

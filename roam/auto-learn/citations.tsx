@@ -1,4 +1,4 @@
-import { Button, Popover, Stack, Text } from "@earendil-works/elanor-react";
+import { Popover, Stack, Text } from "@earendil-works/elanor-react";
 import { NeurologyIcon, plugin, useHeld, useMessages, type RouteShape } from "@earendil-works/pi-roam/v1/web";
 import { sidePart, useSessionSide, type AnswerFootProps, type SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -66,18 +66,19 @@ function Citation({ ids, selected }: Selection) {
   const { t } = useMessages(messages);
   const side = useSessionSide();
   const number = ids.indexOf(selected) + 1;
-  const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
-  return <Popover.Root open={mode !== "closed"} onOpenChange={(open, event) => {
-    if (event.reason === "trigger-hover" && mode === "pinned") {
+  const [preview, setPreview] = useState(false);
+  return <Popover.Root open={preview} onOpenChange={(open, event) => {
+    // A press can request either opening or closing, depending on hover timing.
+    if (side && event.reason === "trigger-press") {
       event.cancel();
-      return;
-    }
-    if (event.reason === "trigger-press") setMode(mode === "pinned" ? "closed" : "pinned");
-    else setMode(open ? "preview" : "closed");
+      setPreview(false);
+      side.open(pane, { ids, selected });
+    } else setPreview(open);
   }}>
-    <Popover.Trigger className={css.trigger} data-citation={selected} aria-label={t("myFacts") + " · " + number}
+    <Popover.Trigger className={css.trigger} data-citation={selected}
+      aria-label={t("myFacts") + " · " + number + (side ? " · " + t("openFacts") : "")}
       openOnHover delay={180} closeDelay={180}
-      onFocus={e => { if (e.currentTarget.matches(":focus-visible") && mode === "closed") setMode("preview"); }}>
+      onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setPreview(true); }}>
       {number}
     </Popover.Trigger>
     <Popover.Portal>
@@ -86,10 +87,6 @@ function Citation({ ids, selected }: Selection) {
           <Stack align="stretch" gap="small">
             <Popover.Title>{t("myFacts")} · {number}</Popover.Title>
             <Facts ids={[selected]} selected={selected} />
-            {side && <Button hierarchy="secondary" data-learn="open-facts" onClick={() => {
-              setMode("closed");
-              side.open(pane, { ids, selected });
-            }}>{t("openFacts")}</Button>}
           </Stack>
         </Popover.Popup>
       </Popover.Positioner>
