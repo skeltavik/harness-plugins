@@ -27,7 +27,7 @@
   letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
   overflow-wrap: anywhere;
 }
-.head, .tabs, .tabs button, .actions {
+.head {
   display: flex;
   align-items: center;
   gap: var(--gap);
@@ -39,43 +39,13 @@
   border-radius: var(--semantic-dimension-radius-small);
 }
 .head h3 { max-block-size: 4lh; overflow: auto; }
-.tabs button, .folded, .answer {
-  border: 0;
-  border-radius: var(--semantic-dimension-radius-small);
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  color: var(--muted);
-  padding: var(--gap) var(--semantic-dimension-space-gap-small);
-  text-align: start;
-}
-.tabs button:focus-visible, .folded:focus-visible, .answer:focus-visible {
-  outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
-  outline-offset: -2px;
-}
-.tabs {
-  position: relative;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  white-space: nowrap;
-}
-.tabs button, .fold { flex: none; }
-.tabs svg { display: block; inline-size: 1em; block-size: 1em; }
-.tabs span { font-variant-numeric: tabular-nums; }
-.fold { margin-inline-start: auto; }
-.folded, .tabs button[aria-current] { color: var(--accent); }
-.tabs button:hover, .answer:hover, .choice:hover { background: var(--semantic-color-background-fill-ghost-neutral-hover); }
-.tabs button[aria-current] { background: var(--semantic-color-background-fill-secondary-information); }
+.tabs { min-inline-size: 0; overflow-x: auto; scrollbar-width: thin; white-space: nowrap; }
+.tabs svg { inline-size: 1em; block-size: 1em; }
+.fold { margin-inline-start: auto; flex: none; }
 .body {
   max-block-size: min(22dvh, 13em);
   overflow: auto;
   overscroll-behavior: contain;
-}
-.panel h3 {
-  margin: 0;
-  padding: var(--gap) var(--semantic-dimension-space-gap-small);
-  font: inherit;
-  font-weight: 600;
 }
 .hint { color: var(--muted); font: var(--semantic-typography-ui-secondary); margin-inline-start: var(--gap); }
 .body .choice {
@@ -86,13 +56,6 @@
 }
 .preview { margin-inline-start: calc(var(--semantic-dimension-size-small) + var(--semantic-dimension-space-gap-small) + var(--gap)); overflow: auto; }
 .preview summary { cursor: pointer; color: var(--accent); }
-.answer {
-  display: block;
-  inline-size: 100%;
-  color: inherit;
-  white-space: pre-wrap;
-}
-.answer span { color: var(--muted); }
 .body textarea { display: block; margin-block: var(--gap); }
-.actions { flex-wrap: wrap; justify-content: flex-end; padding-block-start: var(--gap); }
+.actions { justify-content: flex-end; padding-block-start: var(--gap); }
 .actions > :first-child { margin-inline-end: auto; }

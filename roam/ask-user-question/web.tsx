@@ -1,4 +1,4 @@
-import { Button, Checkbox, IconButton, Radio, SelectionControlAndLabel, TextArea } from "@earendil-works/elanor-react";
+import { Button, Checkbox, Heading, IconButton, Radio, SegmentedControl, SelectionControlAndLabel, Stack, TextArea } from "@earendil-works/elanor-react";
 import { Markdown, imageLinks } from "@earendil-works/elanor-markdown/react";
 import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
@@ -28,7 +28,7 @@ function Indicator({ where: { session, conversation } }: ComposerButtonProps) {
 }
 
 type Draft = Response & { writing: boolean; noting: boolean };
-type Form = { task: number; drafts: Draft[]; index: number; collapsed: boolean; globalNote: string };
+type Form = { task: number; drafts: Draft[]; index: number; collapsed: boolean };
 // The host remounts its composer when switching between desktop and phone.
 // Keep drafts on this page only, never in the worker or browser storage.
 const Drafts = plugin(questions.name).pageSlot<Form | null>("drafts", { initial: null });
@@ -43,8 +43,9 @@ function Watch(target: { session: SessionId; conversation: ConversationKey }) {
     if (pending === null && saved) save(null);
   }, [pending, saved, save]);
   if (!sender || !pending) return null;
-  const form = saved?.task === pending.task ? saved : {
-    task: pending.task, collapsed: false, index: 0, globalNote: "",
+  // A page slot from the previous UI can still point at its removed review step.
+  const form = saved?.task === pending.task ? { ...saved, index: Math.min(saved.index, pending.questions.length - 1) } : {
+    task: pending.task, collapsed: false, index: 0,
     drafts: pending.questions.map(() => ({ picks: [], notes: "", custom: "", writing: false, noting: false })),
   };
   return <Panel key={pending.task} {...pending} busy={action.pending} error={action.error}
@@ -58,8 +59,8 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
   busy: boolean; error?: string; send: (input: Submission) => void;
   form: Form; update: (change: Partial<Form>) => void;
 }) {
-  const { t } = useMessages(messages);
-  const { collapsed, index, globalNote, drafts } = form;
+  const { t, locale } = useMessages(messages);
+  const { collapsed, index, drafts } = form;
   const go = (index: number) => update({ index });
   const collapse = (collapsed: boolean) => update({ collapsed });
   const group = useId();
@@ -67,20 +68,20 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
   const tabs = useRef<HTMLDivElement>(null);
   const custom = useRef<HTMLTextAreaElement>(null);
   const notes = useRef<HTMLTextAreaElement>(null);
-  const q = list[index];
-  const d = drafts[index];
-  const review = index === list.length;
+  const q = list[index]!;
+  const d = drafts[index]!;
+  const last = index === list.length - 1;
   const single = list.length === 1;
-  const heading = <h3 id={group}>{q ? q.question : t("review")}
-    {q?.multiSelect && <span className={css.hint}> {t("many")}</span>}
-  </h3>;
-  const ready = drafts.some(hasAnswer) || !!globalNote.trim();
+  const heading = <Heading level={3} size={6} id={group}>{q.question}
+    {q.multiSelect && <span className={css.hint}> {t("many")}</span>}
+  </Heading>;
+  const ready = drafts.some(hasAnswer);
   function patch(change: Partial<Draft>) {
     update({ drafts: drafts.map((item, i) => i === index ? { ...item, ...change } : item) });
   }
   function submit(cancelled: boolean) {
     if (busy || (!cancelled && !ready)) return;
-    send({ task, cancelled, globalNote: cancelled ? "" : globalNote,
+    send({ task, cancelled, globalNote: "",
       responses: cancelled ? [] : drafts.map(row => ({
         picks: row.picks, custom: row.writing ? row.custom : "", notes: row.notes,
       })) });
@@ -88,15 +89,18 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
   useLayoutEffect(() => {
     if (body.current) body.current.scrollTop = 0;
     const strip = tabs.current;
-    const tab = strip?.children[index] as HTMLElement | undefined;
-    if (strip && tab) strip.scrollLeft = tab.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2;
+    const tab = strip?.querySelector<HTMLElement>(`[data-question-tab="${index}"]`);
+    if (strip && tab) {
+      const a = strip.getBoundingClientRect(), b = tab.getBoundingClientRect();
+      strip.scrollLeft += (b.left + b.right - a.left - a.right) / 2;
+    }
   }, [index, collapsed]);
   useLayoutEffect(() => {
-    if (d?.writing) custom.current?.focus();
-  }, [d?.writing]);
+    if (d.writing) custom.current?.focus();
+  }, [d.writing, index]);
   useLayoutEffect(() => {
-    if (d?.noting) notes.current?.focus();
-  }, [d?.noting]);
+    if (d.noting) notes.current?.focus();
+  }, [d.noting, index]);
 
   return (
     <section className={css.panel} data-questionnaire="" aria-label={t("title")}
@@ -105,20 +109,22 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); collapse(true); }
         if (!collapsed && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
-          if (review) submit(false);
+          if (last) submit(false);
           else go(index + 1);
         }
       }}>
       <header className={css.head}>
-        {collapsed ? <button type="button" className={css.folded} onClick={() => collapse(false)}>
-          {t("wait")} · {drafts.filter(hasAnswer).length}/{list.length}
-        </button> : single ? heading : <div className={css.tabs} ref={tabs}>
-          {[...list.map(item => item.header), t("review")].map((label, i) => (
-            <button type="button" key={i} data-question-tab={i} aria-current={index === i ? "step" : undefined}
-              onClick={() => go(i)}>
-              {i < list.length && <span>{hasAnswer(drafts[i]!) ? <CheckIcon /> : i + 1}</span>}{label}
-            </button>
-          ))}
+        {collapsed ? <Button density="compact" hierarchy="tertiary" onClick={() => collapse(false)}>
+          {t("wait", drafts.filter(hasAnswer).length.toLocaleString(locale), list.length.toLocaleString(locale))}
+        </Button> : single ? heading : <div className={css.tabs} ref={tabs}>
+          <SegmentedControl.Root density="compact" aria-label={t("title")} value={[String(index)]}
+            onValueChange={([step]) => { if (step !== undefined) go(Number(step)); }}>
+            {list.map((item, i) => (
+              <SegmentedControl.Item key={i} value={String(i)} data-question-tab={i}>
+                {hasAnswer(drafts[i]!) ? <CheckIcon /> : (i + 1).toLocaleString(locale)} {item.header}
+              </SegmentedControl.Item>
+            ))}
+          </SegmentedControl.Root>
         </div>}
         <IconButton hierarchy="tertiary" className={css.fold} aria-expanded={!collapsed}
           aria-label={collapsed ? t("expand") : t("collapse")} onClick={() => collapse(!collapsed)}>
@@ -127,40 +133,25 @@ function Panel({ task, questions: list, busy, error, send, form, update }: Pendi
       </header>
       {!collapsed && <>
         <div className={css.body} ref={body} key={index}>
-          {q && d ? <>
-            {!single && heading}
-            <Choices question={q} draft={d} patch={patch} labelledBy={group} />
-            {d.writing && <TextArea ref={custom} aria-label={t("custom")} data-custom-text=""
-              rows={2} maxLength={2000} value={d.custom} onValueChange={custom => patch({ custom })} />}
-            {d.noting && <TextArea ref={notes} data-question-notes="" rows={2} maxLength={2000} value={d.notes}
-              aria-label={t("noteHint")} placeholder={t("noteHint")} onValueChange={notes => patch({ notes })} />}
-          </> : <>
-            {list.map((question, i) => {
-              const row = drafts[i]!;
-              const values = row.picks.map(n => question.options[n]!.label);
-              if (row.writing && row.custom.trim()) values.push(row.custom.trim());
-              return <button type="button" className={css.answer} key={i} onClick={() => go(i)}>
-                <span>{question.question}</span>{" "}
-                <strong>{values.join(" · ") || (row.notes.trim() ? t("noteHint") : t("empty"))}</strong>
-                {row.notes.trim() && <span className={css.hint}>{row.notes}</span>}
-              </button>;
-            })}
-            <TextArea data-global-note="" rows={1} maxLength={2000} value={globalNote}
-              aria-label={t("global")} placeholder={t("global")} onValueChange={globalNote => update({ globalNote })} />
-            <div className={css.hint}>{t("shared")}</div>
-          </>}
+          {!single && heading}
+          <Choices question={q} draft={d} patch={patch} labelledBy={group} />
+          {d.writing && <TextArea ref={custom} aria-label={t("custom")} data-custom-text=""
+            rows={2} maxLength={2000} value={d.custom} onValueChange={custom => patch({ custom })} />}
+          {d.noting && <TextArea ref={notes} data-question-notes="" rows={2} maxLength={2000} value={d.notes}
+            aria-label={t("noteHint")} placeholder={t("noteHint")} onValueChange={notes => patch({ notes })} />}
           {error && <div role="alert">{error}</div>}
         </div>
-        <footer className={css.actions}>
+        {last && <div className={css.hint}>{t("shared")}</div>}
+        <Stack direction="row" wrap="wrap" gap="xSmall" align="center" className={css.actions}>
           <Button density="compact" hierarchy="tertiary" disabled={busy} data-question-cancel="" onClick={() => submit(true)}>{t("cancel")}</Button>
-          {d && <Button density="compact" hierarchy="tertiary" data-add-note="" aria-expanded={d.noting}
-            onClick={() => patch({ noting: !d.noting })}>{t("note")}{d.notes.trim() ? " •" : ""}</Button>}
+          <Button density="compact" hierarchy="tertiary" data-add-note="" aria-expanded={d.noting}
+            onClick={() => patch({ noting: !d.noting })}>{t(d.notes.trim() ? "editNote" : "note")}</Button>
           {index > 0 && <Button density="compact" hierarchy="tertiary" onClick={() => go(index - 1)}>{t("back")}</Button>}
-          <Button density="compact" data-question-next="" disabled={busy || (review && !ready)}
-            onClick={() => review ? submit(false) : go(index + 1)}>
-            {review ? t("submit") : d && !hasAnswer(d) ? t("skip") : index === list.length - 1 ? t("review") : t("next")}
+          <Button density="compact" data-question-next="" disabled={busy || (last && !ready)}
+            onClick={() => last ? submit(false) : go(index + 1)}>
+            {last ? t("submit") : hasAnswer(d) ? t("next") : t("skip")}
           </Button>
-        </footer>
+        </Stack>
       </>}
     </section>
   );

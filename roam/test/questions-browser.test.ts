@@ -31,7 +31,7 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
       ] },
     ] });
     const provider = await testModelProvider(server, {
-      workspace: pi, by: principal, script: [callAnswer("todo", { items }), ask, "Thanks.", callAnswer("todo", { items: [] }), single, "Cancelled."],
+      workspace: pi, by: principal, script: [callAnswer("todo", { items }), ask, "Thanks.", callAnswer("todo", { items: [] }), single, "Cancelled.", single, "Sent."],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
       workspace: pi, name: "Test", by: { kind: "person", person: principal.person },
@@ -70,12 +70,15 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     await browser.type("[data-custom-text]", "Tablet\nPortrait");
     await browser.click(fold);
     await browser.wait("!" + node + ".querySelector('textarea')");
+    assert.equal(await browser.evaluate(node + ".innerText.includes('2/2')"), true);
     await browser.click(fold);
     await browser.wait(node + ".querySelector('textarea')?.value.includes('Portrait')");
     assert.equal(await browser.evaluate(aligned), true);
+    await browser.click('[data-question-tab="0"]');
+    await browser.wait(node + ".querySelector('[data-question-notes]')?.value === 'Keyboard first'");
     await browser.click(next);
-    await browser.wait(node + ".innerText.includes('Portrait') && " + node + ".innerText.includes('Keyboard first')");
-    await browser.type("[data-global-note]", "Use existing tests");
+    await browser.wait(node + ".querySelector('[data-custom-text]')?.value.includes('Portrait')");
+    assert.equal(await browser.evaluate(node + ".querySelector('[data-global-note]')"), null);
     await browser.click(next);
     await browser.wait("!" + node + " && document.body.innerText.includes('Thanks.')");
     await browser.type(field, "Ask again.");
@@ -87,12 +90,18 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     await browser.wait(node + ".getBoundingClientRect().height < 48");
     assert.equal(await browser.evaluate(aligned), true);
     await browser.click(fold);
+    assert.equal(await browser.evaluate(node + ".querySelector('[data-question-next]').disabled"), true);
     await browser.click("[data-question-custom]");
     await browser.type("[data-custom-text]", "In between");
-    await browser.click(next);
-    await browser.wait(node + ".innerText.includes('In between')");
+    await browser.wait(node + ".querySelector('[data-question-next]').innerText.includes('Send')");
     await browser.click("[data-question-cancel]");
     await browser.wait("!" + node + " && document.body.innerText.includes('Cancelled.')");
+    await browser.type(field, "One last choice.");
+    await browser.click("[data-composer-send]");
+    await browser.wait(node);
+    await browser.click('[data-question-choice="0"]');
+    await browser.click(next);
+    await browser.wait("!" + node + " && document.body.innerText.includes('Sent.')");
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
   } finally { await page.close(ctx); }
