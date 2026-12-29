@@ -71,6 +71,71 @@ test("Lore: personal consent, draft review, export and undo across desktop and p
     await click("undo");
     await click("confirm");
     await browser.wait(`!document.querySelector('[data-lore=active]')`);
+    // Two accepted skills, then a single review for both sides of a merge.
+    await browser.click("[data-mode=auto]");
+    await click("enable");
+    await browser.wait(`document.querySelector('[data-mode=auto][aria-pressed=true]')`);
+    const pair = await testHarness(
+      server,
+      {
+        plugins: [...plugins, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)],
+        settings: "agent thing",
+      },
+      ctx,
+    );
+    try {
+      const skill = {
+        kind: "skill",
+        action: "save",
+        name: "chart",
+        description: "Chart scales",
+        reason: "Reduce confusion",
+        content: "Check axes.",
+        version: 0,
+      };
+      const round = (...commands: Record<string, string | number>[]) =>
+        reply(
+          commands.map((c) => fauxToolCall("lore", c)),
+          { stopReason: "toolUse" },
+        );
+      pair.respond([round(skill, { ...skill, name: "ticks", content: "Check tick spacing." }), reply("ok")]);
+      await pair.ask("Two checks", ctx);
+      await browser.wait(`document.querySelectorAll('[data-lore=active]').length===2`);
+      const versions = (await browser.evaluate(
+        `Array.from(document.querySelectorAll('[data-lore=active] [data-version]'),el=>Number(el.dataset.version))`,
+      )) as number[];
+      await browser.click("[data-mode=suggest]");
+      await click("enable");
+      await browser.wait(`document.querySelector('[data-mode=suggest][aria-pressed=true]')`);
+      pair.respond([
+        round({ action: "compare", kind: "skill", name: "chart", other: "ticks" }),
+        round({
+          ...skill,
+          action: "merge",
+          other: "ticks",
+          version: versions[1],
+          otherVersion: versions[0],
+          content: "Check both axes and tick spacing.",
+        }),
+        reply("ok"),
+      ]);
+      await pair.ask("Combine", ctx);
+      assert.match(pair.results().at(-1)!.text, /draft/);
+    } finally {
+      await pair.close(ctx);
+    }
+    await browser.click("[data-lore=draft] > summary");
+    await browser.wait(
+      `document.querySelector('[data-lore=draft] [data-version=source]').innerText.includes('Check tick spacing.')`,
+    );
+    await click("accept");
+    await browser.wait(`document.querySelectorAll('[data-lore=active]').length===1`);
+    await browser.click("[data-lore=active] > summary");
+    await browser.wait(`document.body.innerText.includes('Also available under: ticks')`);
+    await click("undo");
+    await browser.wait(`document.body.innerText.includes('Undo the merge')`);
+    await click("confirm");
+    await browser.wait(`document.querySelectorAll('[data-lore=active]').length===2`);
     await browser.click("[data-mode=off]");
     await browser.wait(`document.querySelector('[data-mode=off][aria-pressed=true]')`);
     assert.deepEqual(browser.errors, []);

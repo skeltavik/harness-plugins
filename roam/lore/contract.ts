@@ -21,7 +21,9 @@ const Kind = oneOf("memory", "skill", "reference");
 const Key = str({ min: 1, max: 100 });
 const Text = str({ min: 1, max: 6000 });
 const Revision = int({ min: 0 });
-export const Lesson = obj({
+export const maxAliases = 12;
+export const indexLimit = 16;
+const fields = {
   id: str(),
   original: bool(),
   scope: str(),
@@ -33,7 +35,11 @@ export const Lesson = obj({
   reason: str(),
   version: int(),
   at: int(),
-});
+  aliases: opt(arr(Key, { max: maxAliases })),
+};
+// A pending merge or the pre-merge history record holds one flat source.
+// Its own prior history stays in the same bounded revision list, never nested.
+export const Lesson = obj({ ...fields, absorbed: opt(obj(fields)) });
 export type Lesson = Static<typeof Lesson>;
 export const Library = obj({
   mode: Mode,
@@ -64,7 +70,7 @@ export const Outcome = oneOf(
 );
 export type Outcome = Static<typeof Outcome>;
 export const Personal = learn.remote("personal", {
-  version: 1,
+  version: 2,
   params: {},
   hostAddress: () => Server(),
   admission: obj({ person: PersonId }),
@@ -74,7 +80,9 @@ export const Personal = learn.remote("personal", {
 });
 
 export const Command = obj({
-  action: oneOf("list", "read", "save"),
+  action: oneOf("list", "read", "compare", "save", "merge"),
+  other: opt(Key),
+  otherVersion: opt(Revision),
   name: opt(Key),
   kind: opt(Kind),
   version: opt(Revision),
@@ -85,10 +93,13 @@ export const Command = obj({
 export type Command = Static<typeof Command>;
 export const Result = obj({ status: Outcome, text: opt(str()) });
 export type Result = Static<typeof Result>;
+export const Focus = arr(str({ max: 48 }), { max: 32 });
 export const Turn = learn.remote("turn", {
-  version: 1,
+  version: 2,
   params: { session: SessionId },
   hostAddress: () => Server(),
   admission: obj({}),
-  methods: { apply: method(obj({ author: PresentPerson, input: Command }), Result) },
+  methods: {
+    apply: method(obj({ author: PresentPerson, input: Command, focus: opt(Focus), project: bool() }), Result),
+  },
 });

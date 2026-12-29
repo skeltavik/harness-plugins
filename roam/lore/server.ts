@@ -10,6 +10,7 @@ import {
   method,
   NOT_ASKED,
   obj,
+  opt,
   PersonId,
   str,
   type Static,
@@ -21,27 +22,43 @@ import {
   ServerRuntime,
   SessionAccess,
 } from "@earendil-works/pi-roam/v1/server";
-import { Choice, Command, Library, Outcome, Personal, Result, Turn } from "./contract.ts";
+import { Choice, Command, Focus, Library, Outcome, Personal, Result, Turn } from "./contract.ts";
 import { Legacy, serveLegacy } from "./legacy.ts";
 import { agent, change, eligible, empty } from "./library.ts";
 import { learn } from "./plugin.ts";
 
 const Books = learn.document("books", {
   schema: Library,
-  version: 1,
+  version: 2,
+  // V2 only adds optional fields. Preserve names, choices, drafts and versions.
+  migrate: (old, from) => {
+    if (from !== 1) throw new Error("Unsupported Lore document version");
+    return old as Library;
+  },
   keyed: true,
   persist: true,
   checkpointWhen: () => true,
   initial: empty,
 });
 const Store = learn.local("store", {
-  version: 1,
+  version: 2,
   params: {},
   members: {
     books: keyed(Library),
     remove: method(obj({ person: PersonId })),
     review: method(obj({ person: PersonId, owner: bool(), choice: Choice }), Outcome),
-    command: method(obj({ person: PersonId, owner: bool(), scope: str(), workspace: str(), input: Command }), Result),
+    command: method(
+      obj({
+        person: PersonId,
+        owner: bool(),
+        scope: str(),
+        workspace: str(),
+        input: Command,
+        focus: opt(Focus),
+        project: bool(),
+      }),
+      Result,
+    ),
   },
 });
 const denied: Static<typeof Result> = { status: "denied" };
@@ -78,12 +95,12 @@ export default defineFacet((host) => {
           ctx,
         );
       },
-      async command({ person, owner, scope, workspace, input }, ctx) {
-        const place = { scope, workspace };
-        if (input.action !== "save") {
+      async command({ person, owner, scope, workspace, input, focus, project }, ctx) {
+        const place = { scope, workspace, project };
+        if (input.action !== "save" && input.action !== "merge") {
           // get() has no row yet before the very first write or app visit.
           const book = (await books.get(person, ctx)) ?? empty();
-          return agent(effective(book, owner), place, input, Date.now());
+          return agent(effective(book, owner), place, input, Date.now(), focus);
         }
         return self.tx(
           async (tx) => edit(await tx.draft(books, person), owner, (draft) => agent(draft, place, input, Date.now())),
@@ -126,7 +143,7 @@ export default defineFacet((host) => {
       const runtime = self.registry(ServerRuntime);
       const store = self.get(Store, {});
       return {
-        async apply({ author, input }, ctx) {
+        async apply({ author, input, focus, project }, ctx) {
           const { person } = author;
           const principal = { kind: "person", ...author } as const;
           return runtime.value.host.root(
@@ -144,7 +161,15 @@ export default defineFacet((host) => {
               const here = parent();
               if (!here?.present) return denied;
               const value = await store.command(
-                { person, owner: owner.value, input, scope: `place:${here.workspace}`, workspace: here.name },
+                {
+                  person,
+                  owner: owner.value,
+                  input,
+                  project,
+                  ...(focus ? { focus } : {}),
+                  scope: `place:${here.workspace}`,
+                  workspace: here.name,
+                },
                 root,
               );
               return parent()?.workspace === here.workspace ? value : denied;
@@ -155,6 +180,9 @@ export default defineFacet((host) => {
         },
       };
     },
-    { admit: ({ session }, p) => constant(p.kind === "worker" && p.session === session ? allow({}) : deny("worker")) },
+    {
+      untraced: true,
+      admit: ({ session }, p) => constant(p.kind === "worker" && p.session === session ? allow({}) : deny("worker")),
+    },
   );
 });

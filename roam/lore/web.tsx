@@ -166,7 +166,7 @@ function Library({ held }: { held: Held<typeof Personal, typeof read> }) {
             lesson={lesson}
             {...controls}
             history={history.filter((h) => h.id === lesson.id)}
-            hasDraft={drafts.some((d) => d.id === lesson.id)}
+            hasDraft={drafts.some((d) => d.id === lesson.id || d.absorbed?.id === lesson.id)}
           />
         ))}
       </Stack>
@@ -246,13 +246,17 @@ function Entry({
       <Stack gap="medium" align="stretch">
         <div className={css.compare}>
           {current && <Version lesson={current} label="current" />}
+          {draft && lesson.absorbed && <Version lesson={lesson.absorbed} label="source" />}
           <Version lesson={lesson} label={draft ? "proposed" : undefined} />
         </div>
         {!!history?.length && (
           <details data-lore="history">
             <summary>{t("history")}</summary>
             {history.map((previous) => (
-              <Version key={previous.version} lesson={previous} />
+              <div className={css.compare} key={previous.version}>
+                <Version lesson={previous} />
+                {previous.absorbed && <Version lesson={previous.absorbed} label="source" />}
+              </div>
             ))}
           </details>
         )}
@@ -274,6 +278,7 @@ function Entry({
           <Manage
             key={`${lesson.version}:${controls.hasDraft}:${!!history?.length}`}
             id={id}
+            merged={history?.[0]?.absorbed?.name}
             original={lesson.original}
             previous={!!history?.length}
             {...controls}
@@ -284,13 +289,16 @@ function Entry({
   );
 }
 
-function Version({ lesson, label }: { lesson: Lesson; label?: "current" | "proposed" }) {
+function Version({ lesson, label }: { lesson: Lesson; label?: "current" | "proposed" | "source" }) {
   const { t, locale } = useMessages(messages);
   const { version, at, description, reason, content, kind, name } = lesson;
   const skill = kind === "skill";
   return (
     <Stack align="stretch" gap="small" className={css.version} data-version={label ?? version}>
-      {label && <strong>{t(label)}</strong>}
+      {label && <strong>{label === "source" ? t("source", name) : t(label)}</strong>}
+      {!!lesson.aliases?.length && (
+        <span className={css.meta}>{t("aliases", new Intl.ListFormat(locale).format(lesson.aliases))}</span>
+      )}
       <span className={css.meta}>
         {label === "proposed"
           ? new Date(at).toLocaleString(locale)
@@ -318,18 +326,23 @@ function Version({ lesson, label }: { lesson: Lesson; label?: "current" | "propo
 function Manage({
   id,
   previous,
+  merged,
   original,
   hasDraft,
   pending,
   change,
-}: Controls & { id: string; original: boolean; previous: boolean; hasDraft?: boolean }) {
+}: Controls & { id: string; merged?: string; original: boolean; previous: boolean; hasDraft?: boolean }) {
   const { t } = useMessages(messages);
   const [confirm, setConfirm] = useState<"forget" | "undo">();
   return (
     <Stack direction="row" align="center" gap="small" wrap="wrap">
       {confirm ? (
         <>
-          <Text>{t(confirm === "forget" ? "confirmForget" : previous ? "confirmUndo" : "confirmCreation")}</Text>
+          <Text>
+            {confirm === "undo" && merged
+              ? t("undoMerge", merged)
+              : t(confirm === "forget" ? "confirmForget" : previous ? "confirmUndo" : "confirmCreation")}
+          </Text>
           <Button
             data-lore="confirm"
             semantic={confirm === "forget" || !previous ? "negative" : "neutral"}

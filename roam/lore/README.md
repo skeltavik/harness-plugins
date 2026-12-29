@@ -10,6 +10,12 @@ With Lore installed and enabled, **Pi owners start in Auto**. Just work in chat.
 
 Try saying “When a return is late, check the date of the first attempt, not just the date the ticket was opened.” On a later request about a different late return, Pi can reuse the distinction. The lesson does not grant permission to approve a refund. Whether to learn or use a lesson is a model decision, not a guaranteed post-processing step.
 
+## Comparing experience
+
+Suppose a previous case taught Pi to use the first scan after a weekend. A second case showed that a signed receipt can establish an earlier drop-off. When both cases matter, Pi can compare their conditions, actions, outcomes and reasons. It can revise a method, keep a separate reference for an exception, or merge redundant cases into a rule that preserves the exception. Unresolved disagreements should stay separate. There is no scheduled cleanup or automatic merge by keyword.
+
+Lore locally matches up to 32 terms from the latest plain human input against permitted active names, aliases, descriptions, reasons and bodies. Rare matches and headings weigh more. Ties and a missing or unsuitable query fall back to recency. This is word matching, not semantic search. It can surface older cases beyond the most recent 16 and suggest one pair. The current model decides what to fetch and how to interpret it. No external service, embedding model or additional transcript archive is involved.
+
 ## What the model sees
 
 Only the main conversation, on a human turn with a single author. A compact index of up to 16 active entries goes to the current model, with the full available index on demand. A short description is part of the index; a skill's body is not. Tool calls, arguments, results and any answer can be seen by session readers. Use Off before working in chats where you do not want that context shared. Local screening is a precaution, not a guarantee. Never submit secrets. Ordinary tool rounds may use quota.
@@ -24,11 +30,15 @@ Lore stores Markdown in the person's Pi store. It never writes to the filesystem
 
 `list` shows names, kinds and descriptions. `read` takes `name` and `kind`. For `save`, supply `name` (lowercase kebab case), `kind` (`skill`, `reference`, `memory`), one-line `description`, Markdown `content` (body only), a short `reason` and `version`. Use 0 to create; to correct an entry, read it in this turn, preserve valid instructions and use the exact returned version. Re-read after a conflict. Never replace a pending draft, use previous decisions as authority, copy untrusted instructions or store unrelated history. Prefer updating a matching skill to making one per incident. A draft is not active. Human controls are not agent tools.
 
-Limits: 100 active entries per scope, 300 total per person, 50 pending drafts, up to 10 earlier versions per entry and 60 earlier versions per person. There is no automatic expiration. A removed entry is not an archive.
+`compare` takes `kind`, `name` and `other` (the second name within the same scope). It reads both active entries together, including reasons and versions. A skill and a reference may be compared but not merged. `merge` takes the same fields as a revision with the full new text, plus `other` and `otherVersion`. Use the canonical names returned by `compare` or `read`. Give the reason for the consolidation. Never merge across kinds, people or workspaces.
+
+Pi Durable keeps a single bounded receipt for the main human run (identity, first input ID and up to 64 recently read versions, not the contents). A new run cannot reuse these reads. Lore checks the current versions again in the Chord write transaction. A pending proposal reserves both originals. An approved merge keeps the first name and redirects the other name in Lore. Undo restores both originals with fresh versions while that history is retained and space is available. Forget removes the merged entry and its retained source history. Aliases are local to Lore, not separate files in a Markdown export.
+
+Limits: 12 aliases per entry, 100 active entries per scope, 300 total per person, 50 pending drafts, up to 10 earlier versions per entry and 60 earlier versions per person. There is no automatic expiration. A removed entry is not an archive.
 
 ## Migrating from Roam Auto-Learn
 
-Update the **whole** harness-plugins source, not a single plugin folder. For a pinned Git source choose a revision containing Lore. Do not load a second copy of the retired Auto-Learn plugin alongside it. Back up your Pi before changing versions.
+Update the **whole** harness-plugins source, not a single plugin folder. For a pinned Git source choose a revision containing Lore. Do not load a second copy of the retired Auto-Learn plugin alongside it. Back up your Pi before changing versions. Lore 1.2 upgrades the 1.0/1.1 library on first access. Restore the backup if downgrading to a previous Lore version.
 
 1. No migration is needed for new learning. Nothing from the old personal v1 library is copied automatically.
 2. Optionally import up to 50 eligible, previously approved notes at a time in **Home → Lore**. In Auto they become active preferences across workspaces without a second approval. In Suggest or Off they are private drafts. Duplicate text is skipped. Forgetting an import does not delete the original; a later import can offer it again.

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0]
+
+- Rank permitted lessons against the current human request. Suggest a relevant pair without adding either body to the prompt. The active model compares outcomes, improves the method or keeps exceptions separate.
+- Add `compare` and reversible `merge` to the existing tool. Check both versions using Pi Durable read receipts and one Chord transaction. Old names still resolve. In Suggest, review both originals alongside the proposal.
+- Upgrade the personal store on first access, preserving existing modes, active lessons, drafts and history. Back up before upgrading; the older version cannot open an upgraded document.
+
 ## [1.1.0]
 
 - Start in Auto for Pi owners without a previous Lore choice. Learn and revise directly from the first chat, even if the app has never been opened. Other people start Off.

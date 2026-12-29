@@ -256,3 +256,105 @@ test("Lore: optional batch import of previously approved notes without a second 
     await server.close(ctx);
   }
 });
+
+test("Lore: retrieve two older cases, compare and consolidate in a fresh session; restart and undo", async (t) => {
+  const { repo, plugins: paths } = await catalog(t);
+  const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
+  let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  const start = () => testHarness(server, { plugins, settings: "agent thing" }, ctx);
+  const create = (name: string, description: string, content: string) =>
+    fauxToolCall("lore", {
+      action: "save",
+      kind: "reference",
+      name,
+      description,
+      content,
+      version: 0,
+      reason: "Observed in testing.",
+    });
+  const compare = { action: "compare", kind: "reference", name: "sorting", other: "labels" };
+  const merge = {
+    ...compare,
+    action: "merge",
+    version: 1,
+    otherVersion: 2,
+    description: "Sorteer pakketjes met voorrang voor het etiket",
+    content: "Sorteer op het vak, behalve bij een leesbaar etiket. Dan gaat het etiket voor.",
+    reason: "Het etiket lost twijfel bij sorteren op.",
+  };
+  const call = (cmd: Record<string, string | number>) => answer([fauxToolCall("lore", cmd)], { stopReason: "toolUse" });
+  try {
+    const principal = await owner(server, ctx);
+    const first = await start();
+    try {
+      first.respond([
+        answer(
+          [
+            create("sorting", "Sorteer pakketjes", "Controleer het vak."),
+            create("labels", "Etiket voor pakketjes", "Bij twijfel gaat het etiket voor."),
+            ...Array.from({ length: 17 }, (_, i) => create(`data-${i}`, `Tabel ${i}`, `Gebruik kolom ${i}.`)),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        answer("ok"),
+      ]);
+      await first.ask("Bewaar deze werkwijzen.", ctx);
+      assert.equal(first.results().filter((r) => r.text.includes("saved")).length, 19);
+    } finally {
+      await first.close(ctx);
+    }
+    const h = await start();
+    try {
+      let prompt = "";
+      h.respond([
+        (input) => {
+          prompt = JSON.stringify(input.messages.at(-1));
+          return call(compare);
+        },
+        answer("ok"),
+      ]);
+      await h.ask("Hoe sorteer ik pakketjes?", ctx);
+      assert.match(prompt, /Sorteer pakketjes/);
+      assert.match(prompt, /Etiket voor pakketjes/);
+      assert.match(prompt, /\\"compare\\":/);
+      assert.doesNotMatch(prompt, /Controleer het vak|Bij twijfel gaat/);
+      assert.match(h.results().at(-1)!.text, /Bij twijfel gaat/);
+      // A receipt from the preceding human run does not permit this merge.
+      h.respond([call(merge), answer("ok")]);
+      await h.ask("Combineer ze.", ctx);
+      assert.match(h.results().at(-1)!.text, /conflict/);
+      h.respond([call(compare), call(merge), answer("ok")]);
+      await h.ask("Vergelijk en combineer.", ctx);
+      assert.match(h.results().at(-1)!.text, /saved/);
+      h.respond([call({ action: "read", kind: "reference", name: "labels" }), answer("ok")]);
+      await h.ask("Volg de oude verwijzing.", ctx);
+      assert.match(h.results().at(-1)!.text, /behalve bij een leesbaar etiket/);
+      assert.deepEqual(h.errors, []);
+    } finally {
+      await h.close(ctx);
+    }
+    server = await server.restart(ctx);
+    await server.host.root(
+      async (root) => {
+        const me = withTicks(await root.get(Personal, {}), "review")!;
+        const book = me.library.value;
+        assert.equal(book.active.length, 18);
+        assert.equal(book.history[0].absorbed?.name, "labels");
+        assert.equal(
+          await me.change({ revision: book.revision, id: book.active[0].id, action: "undo" }, root),
+          "saved",
+        );
+        await until(me.library, (b) => b.active.length === 19, within("both sources restored", root));
+        assert.deepEqual(
+          me.library.value.active.slice(0, 2).map((row) => row.name),
+          ["sorting", "labels"],
+        );
+      },
+      ctx,
+      { principal },
+    );
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await server.close(ctx);
+  }
+});
