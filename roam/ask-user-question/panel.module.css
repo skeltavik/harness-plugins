@@ -1,61 +1,54 @@
-/* Roam's full-width slot follows the composer. Leave Todos in normal
-   order, then join the questions to the field across the dock's gap. */
+/* Place the card above the input, without changing the native field or its footer. */
 [data-composer-below]:has(.panel) { display: contents; }
-[data-composer]:has(+ [data-composer-below] .panel[data-questionnaire]) {
-  order: 2;
-  padding-block-start: 0;
-}
-[data-composer]:has(+ [data-composer-below] .panel) > :empty + [data-composer-field] {
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
-}
+[data-composer]:has(+ [data-composer-below] .panel[data-questionnaire]) { order: 2; }
 .panel {
-  --gap: var(--semantic-dimension-space-gap-x-small);
-  --muted: var(--semantic-color-text-secondary);
-  --accent: var(--semantic-color-text-information);
   order: 1;
   min-inline-size: 0;
   margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px));
-  margin-block-end: calc(-1 * var(--semantic-dimension-space-gap-small));
-  padding: var(--gap) var(--semantic-dimension-space-gap-small);
-  border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
-  border-block-end: 0;
-  border-radius: var(--semantic-dimension-radius-small) var(--semantic-dimension-radius-small) 0 0;
-  background: var(--semantic-color-background-fill-secondary);
-  color: var(--semantic-color-text-primary);
-  font: var(--semantic-typography-ui-secondary);
-  letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
-  overflow-wrap: anywhere;
+  padding: var(--semantic-dimension-space-gap-x-small);
+  container-type: inline-size;
+  --space: var(--semantic-dimension-space-gap-small);
+  --muted: var(--semantic-color-text-secondary);
 }
 .head {
   display: flex;
   align-items: center;
-  gap: var(--gap);
+  gap: var(--space);
+  padding-inline-start: var(--space);
 }
-/* A native composer notice (e.g. an upload error) needs its own row. */
-[data-composer]:has(> :not(:empty) + [data-composer-field]) + [data-composer-below] .panel {
-  margin-block-end: 0;
-  border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
-  border-radius: var(--semantic-dimension-radius-small);
-}
-.head h3 { max-block-size: 4lh; overflow: auto; }
-.tabs { min-inline-size: 0; overflow-x: auto; scrollbar-width: thin; white-space: nowrap; }
-.tabs svg { inline-size: 1em; block-size: 1em; }
-.fold { margin-inline-start: auto; flex: none; }
-.body {
-  max-block-size: min(22dvh, 13em);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.hint { color: var(--muted); font: var(--semantic-typography-ui-secondary); margin-inline-start: var(--gap); }
+.head > :first-child { margin-inline-end: auto; }
+.head h3 { max-block-size: 4lh; overflow: auto; overflow-wrap: anywhere; }
+.pages { flex: none; font: var(--semantic-typography-ui-secondary); color: var(--muted); }
+.pages:dir(rtl) svg { transform: scaleX(-1); }
+.body { max-block-size: min(33dvh, 20rem); overflow: auto; overscroll-behavior: contain; }
 .body .choice {
+  color: var(--semantic-color-text-primary);
   display: flex;
-  align-items: flex-start;
-  padding: var(--semantic-dimension-space-gap-xx-small) var(--gap);
-  border-radius: var(--semantic-dimension-radius-small);
+  inline-size: 100%;
+  block-size: auto;
+  min-block-size: 2.25rem;
+  padding-block: var(--semantic-dimension-space-gap-x-small);
+  align-items: center;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: start;
+  gap: var(--space);
 }
-.preview { margin-inline-start: calc(var(--semantic-dimension-size-small) + var(--semantic-dimension-space-gap-small) + var(--gap)); overflow: auto; }
-.preview summary { cursor: pointer; color: var(--accent); }
-.body textarea { display: block; margin-block: var(--gap); }
-.actions { justify-content: flex-end; padding-block-start: var(--gap); }
+.choice kbd, .choice svg { flex: none; }
+.choice svg { inline-size: 1.15em; block-size: 1.15em; }
+.body .choice[aria-pressed=true] { background: var(--semantic-color-background-fill-secondary-information); color: var(--semantic-color-text-on-secondary-fill-information); }
+.body .choice:focus-visible { outline-offset: -2px; }
+.choice .copy { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.description, .hint, .preview { font: var(--semantic-typography-ui-secondary); color: var(--muted); }
+.description { margin-inline-start: var(--space); }
+.hint { padding-inline: var(--space); }
+.preview { margin-inline-start: 2.5rem; overflow: auto; }
+.preview summary { cursor: pointer; }
+.body textarea { display: block; margin-block: var(--space); }
+.actions { padding-block-start: var(--semantic-dimension-space-gap-x-small); }
 .actions > :first-child { margin-inline-end: auto; }
+.enter { opacity: .7; }
+@container (max-width: 32rem) {
+  .description { display: block; margin-inline-start: 0; }
+  .enter { display: none; }
+}

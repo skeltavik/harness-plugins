@@ -45,10 +45,16 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
       const field = document.querySelector("[data-composer-field]").getBoundingClientRect();
       const p = ${node}.getBoundingClientRect();
       const todos = document.querySelector("[data-todos-panel]")?.getBoundingClientRect();
-      return (!todos || todos.bottom <= p.top) && p.top >= 0 && Math.abs(p.bottom-field.top) < 1 &&
-        p.height < innerHeight * 0.32 && Math.abs(p.left-field.left) < 1 &&
+      return (!todos || todos.bottom <= p.top) && p.top >= 0 && p.bottom <= field.top && field.top - p.bottom < 32 &&
+        p.height < innerHeight * 0.52 && Math.abs(p.left-field.left) < 1 &&
         Math.abs(p.right-field.right) < 1 && ${node}.scrollWidth <= ${node}.clientWidth;
     })()`;
+    async function key(key: string, code: string, windowsVirtualKeyCode: number) {
+      for (const type of ["keyDown", "keyUp"]) {
+        await browser.call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode,
+          ...(type === "keyDown" && key.length === 1 ? { text: key } : {}) });
+      }
+    }
     const next = "[data-question-next]";
     const fold = "[data-questionnaire] header button[aria-expanded]";
     await browser.type(field, "Choose platforms.");
@@ -93,6 +99,8 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     assert.equal(await browser.evaluate(node + ".querySelector('[data-question-next]').disabled"), true);
     await browser.click("[data-question-custom]");
     await browser.type("[data-custom-text]", "In between");
+    await key("2", "Digit2", 50);
+    await browser.wait(node + ".querySelector('[data-custom-text]')?.value.includes('2')");
     await browser.wait(node + ".querySelector('[data-question-next]').innerText.includes('Send')");
     await browser.click("[data-question-cancel]");
     await browser.wait("!" + node + " && document.body.innerText.includes('Cancelled.')");
@@ -100,7 +108,11 @@ test("Questions survive reload alongside Todos; edit, submit and cancel on deskt
     await browser.click("[data-composer-send]");
     await browser.wait(node);
     await browser.click('[data-question-choice="0"]');
-    await browser.click(next);
+    await key("ArrowDown", "ArrowDown", 40);
+    await browser.wait(node + ".querySelector('[data-row=\"1\"][aria-pressed=true]')");
+    await key("1", "Digit1", 49);
+    await browser.wait(node + ".querySelector('[data-row=\"0\"][aria-pressed=true]')");
+    await browser.enter();
     await browser.wait("!" + node + " && document.body.innerText.includes('Sent.')");
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(server.errors, []);
