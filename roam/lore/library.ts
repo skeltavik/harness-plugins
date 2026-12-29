@@ -129,13 +129,21 @@ export function change(book: Library, input: Choice, now: number, legacy: readon
   } else if (action === "import") {
     const pending = eligible(legacy, book);
     if (!pending.length) return "unchanged";
-    if (book.drafts.length >= maxDrafts) return "limit";
+    const direct = book.mode === "auto";
+    const capacity = direct
+      ? Math.min(
+          maxDrafts,
+          maxEntries - book.active.length,
+          maxLessons - book.active.filter((l) => l.kind === "memory").length,
+        )
+      : maxDrafts - book.drafts.length;
+    if (capacity <= 0) return "limit";
     const taken = new Set([...book.active, ...book.drafts].map((row) => row.name));
     let next = book.revision + 1;
-    for (const n of pending.slice(0, maxDrafts - book.drafts.length)) {
+    for (const n of pending.slice(0, capacity)) {
       while (taken.has(`import-${next}`)) next++;
       const name = `import-${next++}`;
-      book.drafts.push({
+      const lesson: Lesson = {
         ...privateNotes,
         original: true,
         name,
@@ -144,11 +152,16 @@ export function change(book: Library, input: Choice, now: number, legacy: readon
         reason: "Auto-Learn",
         content: n.text,
         at: now,
-        id: String(++book.revision),
+        id: String(book.revision + 1),
         version: 0,
-      });
+      };
+      if (direct) publish(book, lesson, now);
+      else {
+        book.drafts.push(lesson);
+        book.revision++;
+      }
     }
-    return "draft";
+    return direct ? "saved" : "draft";
   } else {
     const draft = book.drafts.find((l) => l.id === id);
     const current = book.active.find((l) => l.id === id);

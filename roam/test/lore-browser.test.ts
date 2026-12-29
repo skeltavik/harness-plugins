@@ -23,7 +23,7 @@ test("Lore: personal consent, draft review, export and undo across desktop and p
   const click = (part: string) => browser.click(`[data-lore=${part}]`);
   try {
     await page.open("/?app=skeltavik.lore.app");
-    await browser.wait(`document.querySelector('[data-mode=off][aria-pressed=true]')`);
+    await browser.wait(`document.querySelector('[data-mode=auto][aria-pressed=true]')`);
     await browser.click("[data-mode=suggest]");
     await click("enable");
     await browser.wait(`document.querySelector('[data-mode=suggest][aria-pressed=true]')`);

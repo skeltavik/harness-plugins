@@ -13,7 +13,7 @@ export const messages = learn.messages({
     auto: "Auto",
     offHint: "Pi won’t use or update your library. You can still review, export and remove entries.",
     suggestHint: "Pi can use active entries and propose drafts in chat. You decide what to save.",
-    autoHint: "Pi can use, add and update active entries in chat without asking you first.",
+    autoHint: "Pi decides what to remember, reuse and improve during your chats. No approval needed.",
     consent:
       "Active entries may be sent to the model. Tool calls and results are visible to everyone in the chat. Preferences follow you across workspaces. Skills and references stay in the chat’s parent workspace. No model runs in the background.",
     enableSuggest: "Enable suggestions",
@@ -21,13 +21,16 @@ export const messages = learn.messages({
     cancel: "Cancel",
     legacy: (count: string) => `Approved Auto-Learn notes: ${count}`,
     migration: "Copy up to 50 eligible notes at a time to private drafts. The originals won’t change.",
+    migrationAuto:
+      "Import up to 50 approved notes as active preferences across workspaces. The originals won’t change.",
+    importAuto: "Import and use approved notes",
+    activated: "Imported preferences are active.",
     import: "Import drafts",
     imported: "Imported notes are ready to review.",
     noImport: "No new notes were eligible to import.",
     drafts: (count: string) => `Drafts (${count})`,
     active: (count: string) => `Active (${count})`,
-    empty:
-      "No active entries yet. To get started, turn on suggestions and ask Pi to remember a preference or a way of working.",
+    empty: "No active entries yet. Turn on automatic learning to let Pi remember preferences and useful methods.",
     emptyActive: "No active entries yet.",
     memory: "Memory",
     skill: "Skill",
@@ -70,7 +73,8 @@ export const messages = learn.messages({
     offHint:
       "Pi gebruikt je bibliotheek niet en werkt die niet bij. Je kunt nog steeds items beoordelen, exporteren en verwijderen.",
     suggestHint: "Pi kan actieve items gebruiken en in de chat concepten voorstellen. Jij beslist wat je bewaart.",
-    autoHint: "Pi kan in de chat actieve items gebruiken, toevoegen en wijzigen zonder eerst toestemming te vragen.",
+    autoHint:
+      "Pi beslist tijdens je gesprekken zelf wat het onthoudt, hergebruikt en verbetert. Je hoeft niets goed te keuren.",
     consent:
       "Actieve items kunnen naar het model worden gestuurd. Iedereen in de chat kan toolaanroepen en resultaten zien. Je voorkeuren gelden in alle werkruimtes. Vaardigheden en naslagmateriaal blijven in de bovenliggende werkruimte van de chat. Er draait geen model op de achtergrond.",
     enableSuggest: "Voorstellen inschakelen",
@@ -79,12 +83,17 @@ export const messages = learn.messages({
     legacy: (count: string) => `Goedgekeurde Auto-Learn-notities: ${count}`,
     migration:
       "Kopieer maximaal 50 geschikte notities per keer naar privéconcepten. De originelen blijven ongewijzigd.",
+    migrationAuto:
+      "Importeer maximaal 50 goedgekeurde notities als actieve voorkeuren voor alle werkruimtes. De originelen blijven ongewijzigd.",
+    importAuto: "Goedgekeurde notities importeren en gebruiken",
+    activated: "De geïmporteerde voorkeuren zijn actief.",
     import: "Concepten importeren",
     imported: "De geïmporteerde notities staan klaar voor beoordeling.",
     noImport: "Er zijn geen nieuwe notities om te importeren.",
     drafts: (count: string) => `Concepten (${count})`,
     active: (count: string) => `Actief (${count})`,
-    empty: "Nog geen actieve items. Schakel voorstellen in en vraag Pi om een voorkeur of werkwijze te onthouden.",
+    empty:
+      "Nog geen actieve items. Schakel automatisch leren in om Pi voorkeuren en nuttige werkwijzen te laten onthouden.",
     emptyActive: "Nog geen actieve items.",
     memory: "Herinnering",
     skill: "Vaardigheid",

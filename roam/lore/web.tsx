@@ -100,7 +100,7 @@ function Library({ held }: { held: Held<typeof Personal, typeof read> }) {
   const { library, legacy } = held.data;
   const { mode, active, drafts, history, revision } = library;
   const action = useAction(held);
-  const [notice, setNotice] = useState<(typeof errors)[keyof typeof errors] | "imported" | "noImport">();
+  const [notice, setNotice] = useState<(typeof errors)[keyof typeof errors] | "imported" | "activated" | "noImport">();
   const change: Controls["change"] = async (choice) => {
     const review = held.can.review;
     if (!review) return;
@@ -109,11 +109,12 @@ function Library({ held }: { held: Held<typeof Personal, typeof read> }) {
     if (result.kind !== "done") return;
     const outcome = result.value;
     if (outcome === "saved" || outcome === "draft" || outcome === "ok" || outcome === "unchanged") {
-      if (choice.action === "import") setNotice(outcome === "unchanged" ? "noImport" : "imported");
+      if (choice.action === "import")
+        setNotice(outcome === "unchanged" ? "noImport" : outcome === "saved" ? "activated" : "imported");
     } else setNotice(errors[outcome]);
   };
   const controls = { pending: action.pending, change };
-  const imported = notice === "imported" || notice === "noImport";
+  const imported = notice === "imported" || notice === "activated" || notice === "noImport";
   const error = notice && !imported ? t(notice) : action.error;
   return (
     <Stack className={css.library} gap="large" align="stretch">
@@ -127,7 +128,7 @@ function Library({ held }: { held: Held<typeof Personal, typeof read> }) {
         <Card>
           <Stack align="stretch" gap="small">
             <Text>{t("legacy", legacy.toLocaleString(locale))}</Text>
-            <Text className={css.meta}>{t("migration")}</Text>
+            <Text className={css.meta}>{t(mode === "auto" ? "migrationAuto" : "migration")}</Text>
             <Stack direction="row" wrap="wrap" align="center" gap="small">
               <Button
                 data-lore="import"
@@ -135,7 +136,7 @@ function Library({ held }: { held: Held<typeof Personal, typeof read> }) {
                 disabled={action.pending}
                 onClick={() => change({ action: "import" })}
               >
-                {t("import")}
+                {t(mode === "auto" ? "importAuto" : "import")}
               </Button>
             </Stack>
           </Stack>

@@ -1,5 +1,6 @@
 import {
   allow,
+  bool,
   constant,
   contribute,
   defineFacet,
@@ -13,7 +14,13 @@ import {
   str,
   type Static,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey, PersonsRemoved, ServerRuntime, SessionAccess } from "@earendil-works/pi-roam/v1/server";
+import {
+  callerKey,
+  OwnerAccess,
+  PersonsRemoved,
+  ServerRuntime,
+  SessionAccess,
+} from "@earendil-works/pi-roam/v1/server";
 import { Choice, Command, Library, Outcome, Personal, Result, Turn } from "./contract.ts";
 import { Legacy, serveLegacy } from "./legacy.ts";
 import { agent, change, eligible, empty } from "./library.ts";
@@ -33,11 +40,25 @@ const Store = learn.local("store", {
   members: {
     books: keyed(Library),
     remove: method(obj({ person: PersonId })),
-    review: method(obj({ person: PersonId, choice: Choice }), Outcome),
-    command: method(obj({ person: PersonId, scope: str(), workspace: str(), input: Command }), Result),
+    review: method(obj({ person: PersonId, owner: bool(), choice: Choice }), Outcome),
+    command: method(obj({ person: PersonId, owner: bool(), scope: str(), workspace: str(), input: Command }), Result),
   },
 });
 const denied: Static<typeof Result> = { status: "denied" };
+
+// Only revision zero has no personal choice yet. Resolve the default using the
+// server's owner flag, never a tool argument. Reading the index makes no writes.
+function effective(book: Library, owner: boolean): Library {
+  return owner && book.revision === 0 ? { ...book, mode: "auto" } : book;
+}
+
+function edit<T>(book: Library, owner: boolean, update: (draft: Library) => T): T {
+  const initialMode = book.mode;
+  if (book.revision === 0) book.mode = effective(book, owner).mode;
+  const result = update(book);
+  if (book.revision === 0) book.mode = initialMode;
+  return result;
+}
 
 export default defineFacet((host) => {
   serveLegacy(host);
@@ -50,16 +71,24 @@ export default defineFacet((host) => {
         await books.retire(person, ctx);
         return null;
       },
-      async review({ person, choice }, ctx) {
+      async review({ person, owner, choice }, ctx) {
         const notes = choice.action === "import" ? (await prior.libraries.get(person, ctx))?.graph.nodes : undefined;
-        return self.tx(async (tx) => change(await tx.draft(books, person), choice, Date.now(), notes), ctx);
+        return self.tx(
+          async (tx) => edit(await tx.draft(books, person), owner, (book) => change(book, choice, Date.now(), notes)),
+          ctx,
+        );
       },
-      async command({ person, scope, workspace, input }, ctx) {
-        const book = await books.get(person, ctx);
-        if (!book || book.mode === "off") return { status: "off" as const };
+      async command({ person, owner, scope, workspace, input }, ctx) {
         const place = { scope, workspace };
-        if (input.action !== "save") return agent(book, place, input, Date.now());
-        return self.tx(async (tx) => agent(await tx.draft(books, person), place, input, Date.now()), ctx);
+        if (input.action !== "save") {
+          // get() has no row yet before the very first write or app visit.
+          const book = (await books.get(person, ctx)) ?? empty();
+          return agent(effective(book, owner), place, input, Date.now());
+        }
+        return self.tx(
+          async (tx) => edit(await tx.draft(books, person), owner, (draft) => agent(draft, place, input, Date.now())),
+          ctx,
+        );
       },
     };
   });
@@ -71,17 +100,18 @@ export default defineFacet((host) => {
   });
   host.serve(
     Personal,
-    (_params, _principal, { person }, self) => {
+    (_params, principal, { person }, self) => {
       const store = self.get(Store, {});
       const legacy = self.get(Legacy, {});
+      const { owner } = self.get(OwnerAccess, { callerKey: callerKey(principal) });
       return {
-        library: () => store.books.at(person),
+        library: () => self.derive([store.books.at(person), owner], ([book, isOwner]) => effective(book, isOwner)),
         legacy: () =>
           self.derive(
             [legacy.libraries.at(person), store.books.at(person)],
             ([value, book]) => eligible(value.graph.nodes, book).length,
           ),
-        change: (choice, ctx) => store.review({ person, choice }, ctx),
+        change: (choice, ctx) => store.review({ person, owner: owner.value, choice }, ctx),
       };
     },
     {
@@ -98,12 +128,12 @@ export default defineFacet((host) => {
       return {
         async apply({ author, input }, ctx) {
           const { person } = author;
-          const book = await store.books.get(person, ctx);
-          if (!book || book.mode === "off") return { status: "off" as const };
           const principal = { kind: "person", ...author } as const;
           return runtime.value.host.root(
             async (root) => {
-              const access = await root.get(SessionAccess, { session, callerKey: callerKey(principal) });
+              const key = callerKey(principal);
+              const { owner } = await root.get(OwnerAccess, { callerKey: key });
+              const access = await root.get(SessionAccess, { session, callerKey: key });
               const place = await root.get(Locate, { ...NOT_ASKED, workspace: session });
               const parent = () => {
                 const ticks = access.answer.value?.ticks;
@@ -114,7 +144,7 @@ export default defineFacet((host) => {
               const here = parent();
               if (!here?.present) return denied;
               const value = await store.command(
-                { person, input, scope: `place:${here.workspace}`, workspace: here.name },
+                { person, owner: owner.value, input, scope: `place:${here.workspace}`, workspace: here.name },
                 root,
               );
               return parent()?.workspace === here.workspace ? value : denied;

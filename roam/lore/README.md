@@ -4,7 +4,9 @@ Lore lets your main Pi Roam agent learn personal preferences and reusable Markdo
 
 ## Start
 
-Open **Home → Lore**. Each person starts **Off**. Choose **Suggest** to inspect drafts before accepting them, or **Auto** to allow the model to create and revise its own entries. Switching modes does not approve old drafts. Off stops this plugin's recall and agent writes, not your ability to export, review or forget items in the app.
+With Lore installed and enabled, **Pi owners start in Auto**. Just work in chat. The current model decides what is worth keeping, saves it directly and improves it when you correct it. No app visit, approval queue or separate model call is required to activate learning. Tool use can take extra rounds.
+
+**Home → Lore** is optional: inspect, export or undo changes after the fact. Choose **Suggest** only if you want to review drafts yourself. **Off** stops recall and agent writes. Other people start Off. Existing Lore choices, including Off, survive an upgrade. Switching modes does not approve old drafts.
 
 Try saying “When a return is late, check the date of the first attempt, not just the date the ticket was opened.” On a later request about a different late return, Pi can reuse the distinction. The lesson does not grant permission to approve a refund. Whether to learn or use a lesson is a model decision, not a guaranteed post-processing step.
 
@@ -28,8 +30,8 @@ Limits: 100 active entries per scope, 300 total per person, 50 pending drafts, u
 
 Update the **whole** harness-plugins source, not a single plugin folder. For a pinned Git source choose a revision containing Lore. Do not load a second copy of the retired Auto-Learn plugin alongside it. Back up your Pi before changing versions.
 
-1. Open Lore. It can count eligible approved notes in your old personal v1 library. No activation, permission or note is copied automatically.
-2. **Import drafts** copies previously approved notes that pass screening, up to the available draft capacity per click. Review before accepting; approved memory may reach other workspaces. Duplicate text is skipped. Dismissing or forgetting an import does not delete the original, so a later manual import can offer it again.
-3. Choose a learning mode separately. The original graph, archived notes, pending notes, documents, settings and receipts remain in the old store, not in Lore. To return to that app, switch back to the old source revision; the stores are separate and do not sync.
+1. No migration is needed for new learning. Nothing from the old personal v1 library is copied automatically.
+2. Optionally import up to 50 eligible, previously approved notes at a time in **Home → Lore**. In Auto they become active preferences across workspaces without a second approval. In Suggest or Off they are private drafts. Duplicate text is skipped. Forgetting an import does not delete the original; a later import can offer it again.
+3. The original graph, archived notes, pending notes, documents, settings and receipts remain in the old store, not in Lore. To return to that app, switch back to the old source revision; the stores are separate and do not sync.
 
 The retired manifest is staged only in disposable compatibility tests. To test: from the root run `npm run deps -- roam`, `npm run check -- roam`, and `CHROMIUM_BIN=chromium npm --prefix roam run test:browser`. Never use an active Pi for integration tests.

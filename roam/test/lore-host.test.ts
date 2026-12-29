@@ -19,7 +19,7 @@ import { SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
 import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
 
-test("Lore: opt in, learn, recall with a fresh worker, review privately and stop", async (t) => {
+test("Lore: learn without opening the app, recall with a fresh worker, review privately and stop", async (t) => {
   const { repo, plugins: paths } = await catalog(t);
   const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
   const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
@@ -30,17 +30,14 @@ test("Lore: opt in, learn, recall with a fresh worker, review privately and stop
     try {
       await server.host.root(
         async (scope) => {
-          const me = withTicks(await scope.get(Personal, {}), "review")!;
           await assert.rejects(scope.get(Turn, { session: h.session }));
-          const current = () => me.library.value;
-          assert.equal(current().mode, "off");
+
           const command = async (input: Record<string, string | number>) => {
             h.respond([answer([fauxToolCall("lore", input)], { stopReason: "toolUse" }), answer("ok")]);
             assert.equal((await h.ask("Help with delivery", ctx)).status, "done");
             return h.results().at(-1)!.text;
           };
-          assert.match(await command({ action: "list" }), /off/);
-          assert.equal(await me.change({ revision: 0, action: "mode", mode: "auto" }, scope), "saved");
+
           const sample = {
             action: "save",
             name: "returns",
@@ -50,14 +47,31 @@ test("Lore: opt in, learn, recall with a fresh worker, review privately and stop
             reason: "Timing matters",
             version: 0,
           };
-          assert.match(await command(sample), /saved/);
+          // First turn, before even holding the app's Personal endpoint.
+          let prompt = "";
+          h.respond([
+            (input) => {
+              prompt = JSON.stringify(input.messages.at(-1));
+              return answer([fauxToolCall("lore", sample)], { stopReason: "toolUse" });
+            },
+            answer("ok"),
+          ]);
+          await h.ask("For future deliveries, check the first attempt.", ctx);
+          assert.match(prompt, /without asking for approval/);
+          assert.ok(prompt.includes('\\"mode\\":\\"auto\\"'));
+          assert.match(h.results().at(-1)!.text, /saved/);
+          const me = withTicks(await scope.get(Personal, {}), "review")!;
+          const current = () => me.library.value;
+          assert.equal(current().mode, "auto");
+          assert.equal(current().revision, 1);
+          assert.equal(current().drafts.length, 0);
           await until(me.library, (v) => !!v.active.length, within("first lesson", scope));
           const other = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
           try {
             let prompt = "";
             other.respond([
               (input) => {
-                prompt = JSON.stringify(input.messages);
+                prompt = JSON.stringify(input.messages.at(-1));
                 return answer([fauxToolCall("lore", { action: "read", name: "returns", kind: "skill" })], {
                   stopReason: "toolUse",
                 });
@@ -129,7 +143,58 @@ test("Lore: opt in, learn, recall with a fresh worker, review privately and stop
   }
 });
 
-test("Lore: explicit import of approved Auto-Learn notes as private drafts after upgrade", async (t) => {
+test("Lore: an explicit opt-out survives restart without visiting the app again", async (t) => {
+  const { repo, plugins: paths } = await catalog(t);
+  const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
+  let server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const principal = await owner(server, ctx);
+    await server.host.root(
+      async (root) => {
+        const me = withTicks(await root.get(Personal, {}), "review")!;
+        assert.equal(me.library.value.mode, "auto");
+        assert.equal(await me.change({ action: "mode", mode: "off", revision: 0 }, root), "saved");
+      },
+      ctx,
+      { principal },
+    );
+    server = await server.restart(ctx);
+    const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+    try {
+      let prompt = "";
+      h.respond([
+        (input) => {
+          prompt = JSON.stringify(input.messages.at(-1));
+          return answer(
+            [
+              fauxToolCall("lore", {
+                action: "save",
+                kind: "memory",
+                name: "charts",
+                description: "Chart layout",
+                version: 0,
+                content: "Use compact charts.",
+                reason: "Preference",
+              }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        },
+        answer("ok"),
+      ]);
+      await h.ask("Use compact charts.", ctx);
+      assert.doesNotMatch(prompt, /Use relevant Lore lessons/);
+      assert.match(h.results().at(-1)!.text, /off/);
+    } finally {
+      await h.close(ctx);
+    }
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await server.close(ctx);
+  }
+});
+
+test("Lore: optional batch import of previously approved notes without a second approval", async (t) => {
   const legacy = await catalog(t, true);
   const current = await catalog(t);
   const repo = legacy.repo;
@@ -164,13 +229,14 @@ test("Lore: explicit import of approved Auto-Learn notes as private drafts after
         const me = withTicks(await root.get(Personal, {}), "review")!;
         assert.equal(me.legacy.value, 1);
         assert.equal(me.library.value.active.length, 0);
-        assert.equal(await me.change({ action: "import", revision: 0 }, root), "draft");
-        await until(me.library, (v) => !!v.drafts.length, within("review import", root));
+        assert.equal(me.library.value.mode, "auto");
+        assert.equal(await me.change({ action: "import", revision: 0 }, root), "saved");
+        await until(me.library, (v) => !!v.active.length, within("active import", root));
         assert.deepEqual(
-          me.library.value.drafts.map((d) => d.content),
+          me.library.value.active.map((d) => d.content),
           ["I prefer short examples."],
         );
-        assert.equal(me.library.value.mode, "off");
+        assert.equal(me.library.value.drafts.length, 0);
         assert.equal(await me.change({ action: "import", revision: me.library.value.revision }, root), "unchanged");
       },
       ctx,

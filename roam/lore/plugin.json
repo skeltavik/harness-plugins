@@ -1,8 +1,8 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "skeltavik.lore",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "Lore",
-  "description": "Learn reusable Markdown skills, references and personal preferences from the active conversation. Review, export or undo changes.",
+  "description": "Automatically learn Markdown skills, references and preferences in chat for Pi owners. Review, export or undo changes.",
   "requires": ["pi.harness", "pi.sessions", "pi.home", "pi.transcript", "pi.prompt"]
 }
