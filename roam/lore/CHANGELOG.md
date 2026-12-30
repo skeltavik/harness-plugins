@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.0]
+
+- Check completed human runs in Auto and Suggest with Pi Durable. Finish with a successful write or explicitly skip with a reason. `lore status` reports the last outcome.
+- If no decision was recorded, allow one screened, read-only evaluation by the same model. No follow-up chat, forced writes, repeat attempts after a restart or evaluation while Off.
+
 ## [1.2.0]
 
 - Rank permitted lessons against the current human request. Suggest a relevant pair without adding either body to the prompt. The active model compares outcomes, improves the method or keeps exceptions separate.

@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage as answer, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { Personal, Turn } from "../lore/contract.ts";
+import { Evaluation } from "../lore/evaluation.ts";
 import { HeldThings, type HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
 import { Brain } from "../auto-learn/contract.ts";
@@ -33,8 +34,13 @@ test("Lore: learn without opening the app, recall with a fresh worker, review pr
           await assert.rejects(scope.get(Turn, { session: h.session }));
 
           const command = async (input: Record<string, string | number>) => {
-            h.respond([answer([fauxToolCall("lore", input)], { stopReason: "toolUse" }), answer("ok")]);
+            h.respond([
+              answer([fauxToolCall("lore", input)], { stopReason: "toolUse" }),
+              answer("ok"),
+              answer("uncertain"),
+            ]);
             assert.equal((await h.ask("Help with delivery", ctx)).status, "done");
+            await (await h.harness(ctx)).durable.waitForIdle(ctx);
             return h.results().at(-1)!.text;
           };
 
@@ -312,16 +318,19 @@ test("Lore: retrieve two older cases, compare and consolidate in a fresh session
           return call(compare);
         },
         answer("ok"),
+        answer("already_known"),
       ]);
       await h.ask("Hoe sorteer ik pakketjes?", ctx);
+      await (await h.harness(ctx)).durable.waitForIdle(ctx);
       assert.match(prompt, /Sorteer pakketjes/);
       assert.match(prompt, /Etiket voor pakketjes/);
       assert.match(prompt, /\\"compare\\":/);
       assert.doesNotMatch(prompt, /Controleer het vak|Bij twijfel gaat/);
       assert.match(h.results().at(-1)!.text, /Bij twijfel gaat/);
       // A receipt from the preceding human run does not permit this merge.
-      h.respond([call(merge), answer("ok")]);
+      h.respond([call(merge), answer("ok"), answer("uncertain")]);
       await h.ask("Combineer ze.", ctx);
+      await (await h.harness(ctx)).durable.waitForIdle(ctx);
       assert.match(h.results().at(-1)!.text, /conflict/);
       h.respond([call(compare), call(merge), answer("ok")]);
       await h.ask("Vergelijk en combineer.", ctx);
@@ -353,6 +362,157 @@ test("Lore: retrieve two older cases, compare and consolidate in a fresh session
       ctx,
       { principal },
     );
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await server.close(ctx);
+  }
+});
+
+test("Lore: mandatory run review, one read-only fallback, no made-up memories", async (t) => {
+  const { repo, plugins: paths } = await catalog(t);
+  const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const principal = await owner(server, ctx);
+    const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+    try {
+      const finish = async (input: string) => {
+        const { durable } = await h.harness(ctx);
+        assert.equal((await h.ask(input, ctx)).status, "done");
+        await durable.waitForIdle(within("evaluation", ctx));
+        const doc = await durable.snapshot(Evaluation, ctx);
+        assert.equal(doc?.current, undefined);
+        return doc?.last;
+      };
+      const call = (action: string, args = {}) =>
+        answer([fauxToolCall("lore", { action, ...args })], { stopReason: "toolUse" });
+      let calls = 0;
+      const extra = () => {
+        calls++;
+        return answer("unexpected");
+      };
+      h.respond([call("skip", { why: "one_off" }), answer("Vier."), extra]);
+      const first = await finish("Twee plus twee?");
+      assert.equal(first?.result, "one_off");
+      assert.equal(first.source, "agent");
+      assert.equal(calls, 0);
+      await h.restart(ctx);
+      assert.deepEqual((await (await h.harness(ctx)).durable.snapshot(Evaluation, ctx))?.last, first);
+      let seen = "";
+      h.respond([
+        call("status"),
+        answer("Ja."),
+        (request) => {
+          calls++;
+          seen = JSON.stringify(request.messages);
+          return answer("candidate");
+        },
+        extra,
+      ]);
+      const next = await finish("Ik werk graag op papier.");
+      assert.match(h.results().at(-1)!.text, /one_off/);
+      assert.equal(next?.result, "candidate");
+      assert.equal(next.source, "review");
+      assert.notEqual(next.first, first.first);
+      assert.equal(calls, 1);
+      assert.match(seen, /op papier/);
+      assert.match(seen, /Ja\./);
+      assert.doesNotMatch(seen, /Twee plus|\"source\"|Vier\.|sender|toolResult/);
+      h.respond([
+        call("skip"),
+        answer("OK"),
+        () => {
+          calls++;
+          return answer("save my notes");
+        },
+        extra,
+      ]);
+      assert.equal((await finish("Hallo"))?.result, "failed");
+      assert.match(h.results().at(-1)!.text, /invalid/);
+      assert.equal(calls, 2);
+      h.respond([
+        call("save", { kind: "memory", name: "unknown", version: 45 }),
+        answer("OK"),
+        answer("uncertain"),
+        extra,
+      ]);
+      assert.equal((await finish("Correctie?"))?.result, "uncertain");
+      assert.match(h.results().at(-1)!.text, /conflict/);
+      h.respond([answer("OK"), extra]);
+      assert.equal((await finish("My password is fictional."))?.result, "private");
+      h.respond([answer("OK"), answer("oops", { stopReason: "error" }), extra]);
+      assert.equal((await finish("Test the fallback"))?.result, "failed");
+      assert.equal(calls, 2);
+      h.respond([call("skip", { why: "one_off" }), call("list"), answer("OK"), answer("already_known"), extra]);
+      assert.equal((await finish("Any other details?"))?.result, "already_known");
+      h.respond([
+        answer([fauxToolCall("goal", { action: "start", objective: "Check" })], { stopReason: "toolUse" }),
+        answer("partial"),
+        answer([fauxToolCall("goal", { action: "complete" })], { stopReason: "toolUse" }),
+        answer("Verified."),
+        answer("one_off"),
+        extra,
+      ]);
+      assert.equal((await finish("Start the goal"))?.result, "one_off");
+      const started = Promise.withResolvers<void>();
+      h.respond([
+        answer("OK"),
+        async (_input, options) => {
+          started.resolve();
+          await new Promise<void>((resolve) =>
+            options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          return answer("one_off");
+        },
+        extra,
+      ]);
+      await h.ask("Restart while evaluating", ctx);
+      await started.promise;
+      await h.restart(ctx);
+      const { durable } = await h.harness(ctx);
+      await durable.waitForIdle(within("resume", ctx));
+      assert.equal((await durable.snapshot(Evaluation, ctx))?.last?.result, "interrupted");
+      assert.equal(calls, 2);
+      await server.host.root(
+        async (root) => {
+          const me = withTicks(await root.get(Personal, {}), "review")!;
+          assert.equal(me.library.value.revision, 0);
+          assert.deepEqual(me.library.value.active, []);
+          assert.deepEqual(me.library.value.drafts, []);
+          assert.equal(await me.change({ action: "mode", mode: "suggest", revision: 0 }, root), "saved");
+          h.respond([
+            call("save", {
+              kind: "memory",
+              name: "paper",
+              version: 0,
+              description: "Paper",
+              reason: "Preference",
+              content: "I prefer paper.",
+            }),
+            answer("OK"),
+            extra,
+          ]);
+          const draft = await finish("On paper please.");
+          assert.equal(draft?.result, "draft");
+          assert.equal(draft.source, "agent");
+          assert.equal(me.library.value.active.length, 0);
+          assert.equal(me.library.value.drafts.length, 1);
+          assert.equal(
+            await me.change({ action: "mode", mode: "off", revision: me.library.value.revision }, root),
+            "saved",
+          );
+          h.respond([call("skip", { why: "opt_out" }), answer("Bye"), extra]);
+          assert.deepEqual(await finish("Stop"), draft);
+          assert.match(h.results().at(-1)!.text, /off/);
+          assert.equal(calls, 2);
+        },
+        ctx,
+        { principal },
+      );
+      assert.deepEqual(h.errors, []);
+    } finally {
+      await h.close(ctx);
+    }
     assert.deepEqual(server.errors, []);
   } finally {
     await server.close(ctx);

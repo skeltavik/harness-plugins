@@ -62,8 +62,9 @@ try {
     const h=await testHarness(t,{plugins,settings:"agent thing"},ctx);
     try {
       for (const rounds of [0,1,3]) {
-        h.respond([...Array.from({length:rounds},()=>fauxAssistantMessage([fauxToolCall("todo",{})],{stopReason:"toolUse"})),fauxAssistantMessage("Ready.")]);
+        h.respond([...Array.from({length:rounds},()=>fauxAssistantMessage([fauxToolCall("todo",{})],{stopReason:"toolUse"})),fauxAssistantMessage("Ready."),fauxAssistantMessage("one_off")]);
         assert.equal((await h.ask("Hello",ctx)).status,"done");
+        await (await h.harness(ctx)).durable.waitForIdle(ctx);
         assert(!h.results().some(r=>r.isError));
         const root=await (await h.harness(ctx)).durable.root(ctx);
         const ag=await root.agent(ctx);

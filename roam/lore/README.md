@@ -1,14 +1,22 @@
 # Lore
 
-Lore lets your main Pi Roam agent learn personal preferences and reusable Markdown skills during ordinary work. It replaces the Roam Auto-Learn app. No background model, transcript mining, embeddings or scheduled reviews. The Pi TUI extension is separate and unchanged.
+Lore lets your main Pi Roam agent learn personal preferences and reusable Markdown skills during ordinary work. It replaces the Roam Auto-Learn app. No separate model, transcript mining, embeddings or scheduled reviews. The Pi TUI extension is separate and unchanged.
 
 ## Start
 
 With Lore installed and enabled, **Pi owners start in Auto**. Just work in chat. The current model decides what is worth keeping, saves it directly and improves it when you correct it. No app visit, approval queue or separate model call is required to activate learning. Tool use can take extra rounds.
 
-**Home → Lore** is optional: inspect, export or undo changes after the fact. Choose **Suggest** only if you want to review drafts yourself. **Off** stops recall and agent writes. Other people start Off. Existing Lore choices, including Off, survive an upgrade. Switching modes does not approve old drafts.
+**Home → Lore** is optional: inspect, export or undo changes after the fact. Choose **Suggest** only if you want to review drafts yourself. **Off** stops recall, evaluation and agent writes. Other people start Off. Existing Lore choices, including Off, survive an upgrade. Switching modes does not approve old drafts.
 
 Try saying “When a return is late, check the date of the first attempt, not just the date the ticket was opened.” On a later request about a different late return, Pi can reuse the distinction. The lesson does not grant permission to approve a refund. Whether to learn or use a lesson is a model decision, not a guaranteed post-processing step.
+
+## Required evaluation, optional learning
+
+In Auto and Suggest, Pi Durable checks each completed main run from a single person. This is a run, not every tool call, Goal continuation or partial answer. Aborted or failed runs, subagents and mixed authors are excluded. The answer can already be visible; the run stays busy until its `afterRun` task finishes. Queued messages wait. A provider failure never suppresses your answer.
+
+- Finish with `lore skip` and `why` (`one_off`, `already_known`, `uncertain`, `private`, `opt_out`) to decide against learning. This does not touch the library. Successful `save` or `merge` (including drafts and unchanged duplicates) also count. Reads, rejected writes and an earlier decision followed by more tool work do not count.
+- If missing, Lore makes **at most one** read-only request to the very same provider and model, with a 12-second deadline and no retries. This can spend tokens. It uses only screened plain text from the latest human input and final reply (up to 4096 characters each), never prior history, tool messages, attachments or reasoning. Unsuitable text is withheld. The request has no tools and cannot add or change a lesson. `candidate` flags a possible lesson, not a save or a queue item.
+- `lore status` reports the last completed evaluation for this person in this session if still available. A bounded Durable receipt holds IDs, a source and an outcome code, not conversation text. `private` may be a local screening decision. `failed`, `unavailable` and `interrupted` are not successful decisions. A durable request marker prevents double billing on restart. The check is mandatory; neither provider success nor judgment quality is guaranteed.
 
 ## Comparing experience
 

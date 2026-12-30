@@ -79,8 +79,7 @@ export const Personal = learn.remote("personal", {
   ticks: { review: { gives: ["library", "legacy", "change"] } },
 });
 
-export const Command = obj({
-  action: oneOf("list", "read", "compare", "save", "merge"),
+export const commandFields = {
   other: opt(Key),
   otherVersion: opt(Revision),
   name: opt(Key),
@@ -89,6 +88,10 @@ export const Command = obj({
   description: opt(str({ max: 160 })),
   content: opt(Text),
   reason: opt(str({ min: 1, max: 240 })),
+};
+export const Command = obj({
+  action: oneOf("list", "read", "compare", "save", "merge"),
+  ...commandFields,
 });
 export type Command = Static<typeof Command>;
 export const Result = obj({ status: Outcome, text: opt(str()) });
