@@ -26,7 +26,7 @@ Install the **whole checkout**, not the individual folders. Roam loads the nativ
 | [Nerd Footer](roam/nerd-footer/) | A composer footer with context, cache and provider limits, optional Git and MCP | Your settings → Nerd Footer |
 | [Codex Web Search](roam/codex-web-search/) | A `web_search` tool for public queries using a personal Codex account | Settings → Agent tools |
 | [Auto Title](roam/auto-title/) | A short session name after the first reply | Your settings → Preferences → Sessions (off by default) |
-| [Lore](roam/lore/) | The agent compares experiences and consolidates personal memory, workspace skills and references. Undo and Markdown export included. Replaces Roam Auto-Learn; [optional import of approved notes](roam/lore/README.md#migrating-from-roam-auto-learn). | Automatic for Pi owners; optional controls in Home → Lore |
+| [Lore](roam/lore/) | The agent compares experiences and consolidates personal memory, workspace skills and references. Undo and Markdown export included. | Automatic for Pi owners; optional controls in Home → Lore |
 | [Next Prompt](roam/next-prompt/) | An editable follow-up suggestion, never sent automatically | Your settings → Preferences → Composer (off by default) |
 | [Codex Compact](roam/codex-compact/) | Remote V2 checkpoints and automatic handoffs for main and subagents on built-in Codex OAuth | Agent tool: `codex_compact` (managed from main) |
 | [Goal & Todos](roam/goal/) | Live checklists and optional goals with milestones, automatic continuation and token budgets | Agent tools: `todo` and `goal` (main conversation only for `goal`) |

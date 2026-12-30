@@ -35,13 +35,3 @@ Lore stores Markdown in the person's Pi store. It never writes to the filesystem
 Pi Durable keeps a single bounded receipt for the main human run (identity, first input ID and up to 64 recently read versions, not the contents). A new run cannot reuse these reads. Lore checks the current versions again in the Chord write transaction. A pending proposal reserves both originals. An approved merge keeps the first name and redirects the other name in Lore. Undo restores both originals with fresh versions while that history is retained and space is available. Forget removes the merged entry and its retained source history. Aliases are local to Lore, not separate files in a Markdown export.
 
 Limits: 12 aliases per entry, 100 active entries per scope, 300 total per person, 50 pending drafts, up to 10 earlier versions per entry and 60 earlier versions per person. There is no automatic expiration. A removed entry is not an archive.
-
-## Migrating from Roam Auto-Learn
-
-Update the **whole** harness-plugins source, not a single plugin folder. For a pinned Git source choose a revision containing Lore. Do not load a second copy of the retired Auto-Learn plugin alongside it. Back up your Pi before changing versions. Lore 1.2 upgrades the 1.0/1.1 library on first access. Restore the backup if downgrading to a previous Lore version.
-
-1. No migration is needed for new learning. Nothing from the old personal v1 library is copied automatically.
-2. Optionally import up to 50 eligible, previously approved notes at a time in **Home → Lore**. In Auto they become active preferences across workspaces without a second approval. In Suggest or Off they are private drafts. Duplicate text is skipped. Forgetting an import does not delete the original; a later import can offer it again.
-3. The original graph, archived notes, pending notes, documents, settings and receipts remain in the old store, not in Lore. To return to that app, switch back to the old source revision; the stores are separate and do not sync.
-
-The retired manifest is staged only in disposable compatibility tests. To test: from the root run `npm run deps -- roam`, `npm run check -- roam`, and `CHROMIUM_BIN=chromium npm --prefix roam run test:browser`. Never use an active Pi for integration tests.
