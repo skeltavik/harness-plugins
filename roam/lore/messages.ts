@@ -15,7 +15,7 @@ export const messages = learn.messages({
     suggestHint: "Pi can use active entries and propose drafts in chat. You decide what to save.",
     autoHint: "Pi decides what to remember, reuse and improve during your chats. No approval needed.",
     consent:
-      "Active entries may be sent to the model. Tool calls and results are visible to everyone in the chat. Preferences follow you across workspaces. Skills and references stay in the chat’s parent workspace. Pi checks each eligible turn. A missing decision may use one extra request to the same model. It cannot save anything.",
+      "Active entries may be sent to the model. Tool calls and results are visible to everyone in the chat. Preferences follow you across workspaces. Skills and references stay in the chat’s parent workspace. Pi checks each eligible turn. Without a decision, the same model may review the turn in the background. This can cost tokens but cannot save anything.",
     enableSuggest: "Enable suggestions",
     enableAuto: "Allow automatic changes",
     cancel: "Cancel",
@@ -79,7 +79,7 @@ export const messages = learn.messages({
     autoHint:
       "Pi beslist tijdens je gesprekken zelf wat het onthoudt, hergebruikt en verbetert. Je hoeft niets goed te keuren.",
     consent:
-      "Actieve items kunnen naar het model worden gestuurd. Iedereen in de chat kan toolaanroepen en resultaten zien. Je voorkeuren gelden in alle werkruimtes. Vaardigheden en naslagmateriaal blijven in de bovenliggende werkruimte van de chat. Pi controleert elke beurt die in aanmerking komt. Als de beslissing ontbreekt, kan hetzelfde model één extra aanvraag krijgen. Die kan niets opslaan.",
+      "Actieve items kunnen naar het model worden gestuurd. Iedereen in de chat kan toolaanroepen en resultaten zien. Je voorkeuren gelden in alle werkruimtes. Vaardigheden en naslagmateriaal blijven in de bovenliggende werkruimte van de chat. Pi controleert elke beurt die in aanmerking komt. Zonder beslissing kan hetzelfde model de beurt op de achtergrond beoordelen. Dat kan tokens kosten, maar de beoordeling kan niets opslaan.",
     enableSuggest: "Voorstellen inschakelen",
     enableAuto: "Automatische wijzigingen toestaan",
     cancel: "Annuleren",

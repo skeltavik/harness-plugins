@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.4.0]
+
+- Queue mandatory evaluations in Pi Durable without blocking the next message. No standalone skip call required. Keep automatic writes in the main turn; reviews are read-only and can consume tokens.
+- Shorten instructions, index only changed lessons, and reuse validated prompt results. Preserve access checks, ranking and full manual lists.
+
 ## [1.3.0]
 
 - Check completed human runs in Auto and Suggest with Pi Durable. Finish with a successful write or explicitly skip with a reason. `lore status` reports the last outcome.

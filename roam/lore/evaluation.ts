@@ -10,6 +10,8 @@ import {
   type GenerationHooks,
   hookTask,
   type Models,
+  type TaskId,
+  type Tx,
   recordUsage,
   type Usage,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -30,14 +32,28 @@ export type Decision = Reason | "saved" | "draft" | "unchanged";
 type Result = Decision | "candidate" | "failed" | "interrupted" | "unavailable";
 type Run = { first: EntryId; latest: EntryId; person: string };
 type Receipt = Run & { result: Result; source: "agent" | "review" };
-// One current slot, one completed slot; no model prose or copies of the input.
-export const Evaluation = defineDoc<{ current?: Run & { decision?: Decision; decidedBy?: number }; last?: Receipt }>({
+type Job = Run & { answer: EntryId; previous?: TaskId };
+// One live slot, the tail of the background queue and the newest receipt.
+// IDs only; an older, slower review must not replace a newer decision.
+export const Evaluation = defineDoc<{
+  current?: Run & { decision?: Decision; decidedBy?: number };
+  last?: Receipt;
+  pending?: Run & { task: TaskId };
+}>({
   kind: learn.id("evaluation"),
   scope: "session",
   version: 1,
   initial: () => ({}),
   checkpointWhen: () => true,
 });
+
+async function finish(tx: Tx, input: Job, task: TaskId, result: Result | undefined, source: Receipt["source"]) {
+  const doc = await tx.doc(Evaluation);
+  const { first, latest, person } = input;
+  if (doc.pending?.task === task) delete doc.pending;
+  if (result && (!doc.last || doc.last.first <= first)) doc.last = { first, latest, person, result, source };
+  return { status: "terminal", outcome: { status: "completed", result: null } } as const;
+}
 
 export function plain(entry: EntryRecord) {
   const msg = entry.model?.[0];
@@ -92,26 +108,32 @@ export function evaluations(
   target: () => ModelChoice | null | undefined,
   enabled: Check,
 ) {
-  // afterRun is reached only once the final answer stands, including terminate rounds.
-  // It doesn't compete with Goal's onYield, and Durable waits before placing queued turns.
-  const evaluate = defineTask<Run & { answer: EntryId }, { phase: "review" }, null>({
-    name: learn.id("evaluate"),
+  // Conversation-owned work survives the generation, but never keeps it busy.
+  // Queue reviews per session, not per model, so rapid input cannot fan out calls.
+  const background = defineTask<Job, { phase: "queue" } | { phase: "review" }, null>({
+    name: learn.id("background-review"),
     version: 1,
-    initial: () => ({ phase: "review" }),
+    initial: (input) => (input.previous ? { phase: "queue" } : { phase: "review" }),
     phases: {
+      queue: (task, runtime, ctx) =>
+        runtime.commit(
+          () => ({
+            status: "waiting",
+            on: [task.input.previous!],
+            policy: "allSettled",
+            checkpoint: { phase: "review" },
+          }),
+          ctx,
+        ),
       async review(task, runtime, ctx) {
-        const { answer, first, latest, person } = task.input;
+        const { answer, latest, person } = task.input;
         const id = runtime.conversationId;
-        const doc = await runtime.snapshot(Evaluation, ctx);
-        const current = doc?.current;
-        if (!current || current.first !== first || current.person !== person || current.latest !== latest || !main(id))
-          return runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
         const signal = AbortSignal.any([runtime.signal, AbortSignal.timeout(12000)]);
         const call = withAbortSignal(signal, ctx);
         let usage: Usage | undefined;
         let key = "";
         async function decide(): Promise<Result | undefined> {
-          if (current?.decision) return current.decision;
+          if (!main(id)) return "unavailable";
           // Never spend twice if the host stopped during the model request.
           if (await runtime.memo<boolean>("requested", call)) return "interrupted";
           const entry = await runtime.entry(latest, call);
@@ -149,12 +171,43 @@ export function evaluations(
         }
         const result = await decide().catch(() => "failed" as const);
         await runtime.commit(async (tx) => {
-          const receipt = await tx.doc(Evaluation);
           if (usage) await recordUsage(tx, id, "models", key, usage);
-          if (receipt.current?.first === first) {
-            if (result) receipt.last = { first, latest, person, result, source: current.decision ? "agent" : "review" };
-            delete receipt.current;
-          }
+          return finish(tx, task.input, runtime.taskId, result, "review");
+        }, ctx);
+      },
+    },
+    abort: (task, runtime, ctx) =>
+      runtime.commit(async (tx) => {
+        await finish(tx, task.input, runtime.taskId, "interrupted", "review");
+        return { status: "terminal", outcome: { status: "aborted" } };
+      }, ctx),
+  });
+
+  // Keep the 1.3 task name/checkpoint. Enqueue and clear the foreground slot
+  // atomically. No network I/O on this path, even if a review is still running.
+  const evaluate = defineTask<Job, { phase: "review" }, null>({
+    name: learn.id("evaluate"),
+    version: 1,
+    initial: () => ({ phase: "review" }),
+    phases: {
+      async review(task, runtime, ctx) {
+        const sent = await runtime.memo<boolean>("requested", ctx);
+        await runtime.commit(async (tx) => {
+          const doc = await tx.doc(Evaluation);
+          const { first, latest, person } = task.input;
+          const current = doc.current;
+          if (!current || current.first !== first || current.latest !== latest || current.person !== person)
+            return { status: "terminal", outcome: { status: "completed", result: null } };
+          delete doc.current;
+          if (current.decision) return finish(tx, task.input, runtime.taskId, current.decision, "agent");
+          if (sent) return finish(tx, task.input, runtime.taskId, "interrupted", "review");
+          const previous = doc.pending?.task;
+          const job = await tx.createTask(
+            background,
+            { ...task.input, ...(previous ? { previous } : {}) },
+            { ownership: { kind: "conversation" }, background: true },
+          );
+          doc.pending = { first, latest, person, task: job };
           return { status: "terminal", outcome: { status: "completed", result: null } };
         }, ctx);
       },
@@ -162,11 +215,8 @@ export function evaluations(
     abort: (task, runtime, ctx) =>
       runtime.commit(async (tx) => {
         const doc = await tx.doc(Evaluation);
-        const { first, latest, person } = task.input;
-        if (doc.current?.first === first) {
-          doc.last = { first, latest, person, result: "interrupted", source: "review" };
-          delete doc.current;
-        }
+        if (doc.current?.first === task.input.first) delete doc.current;
+        await finish(tx, task.input, runtime.taskId, "interrupted", "review");
         return { status: "terminal", outcome: { status: "aborted" } };
       }, ctx),
   });
@@ -176,5 +226,5 @@ export function evaluations(
     if (run?.first !== first) return;
     return { tasks: [hookTask(evaluate, { first, latest: run.latest, person: run.person, answer })] };
   };
-  return { evaluate, afterRun };
+  return { evaluate, background, afterRun };
 }

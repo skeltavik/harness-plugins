@@ -90,19 +90,24 @@ export const commandFields = {
   reason: opt(str({ min: 1, max: 240 })),
 };
 export const Command = obj({
-  action: oneOf("list", "read", "compare", "save", "merge"),
+  action: oneOf("list", "read", "compare", "save", "merge", "check"),
   ...commandFields,
 });
 export type Command = Static<typeof Command>;
 export const Result = obj({ status: Outcome, text: opt(str()) });
 export type Result = Static<typeof Result>;
+// Only worker/server prompt traffic carries a validator. It is not a tool parameter.
+export const PromptResult = obj({ status: Outcome, text: opt(str()), token: opt(str()) });
 export const Focus = arr(str({ max: 48 }), { max: 32 });
 export const Turn = learn.remote("turn", {
-  version: 2,
+  version: 3,
   params: { session: SessionId },
   hostAddress: () => Server(),
   admission: obj({}),
   methods: {
-    apply: method(obj({ author: PresentPerson, input: Command, focus: opt(Focus), project: bool() }), Result),
+    apply: method(
+      obj({ author: PresentPerson, input: Command, focus: opt(Focus), known: opt(str()), project: bool() }),
+      PromptResult,
+    ),
   },
 });

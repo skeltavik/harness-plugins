@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { Evaluation } from "../lore/evaluation.ts";
 import { history } from "../goal/worker.ts";
 import { controls } from "../codex-compact/settings.ts";
 import { catalog } from "../test/catalog.ts";
@@ -64,7 +65,10 @@ try {
       for (const rounds of [0,1,3]) {
         h.respond([...Array.from({length:rounds},()=>fauxAssistantMessage([fauxToolCall("todo",{})],{stopReason:"toolUse"})),fauxAssistantMessage("Ready."),fauxAssistantMessage("one_off")]);
         assert.equal((await h.ask("Hello",ctx)).status,"done");
-        await (await h.harness(ctx)).durable.waitForIdle(ctx);
+        const {durable}=await h.harness(ctx);
+        await durable.waitForIdle(ctx);
+        const review=(await durable.snapshot(Evaluation,ctx))?.pending;
+        if(review) await durable.waitForTask(review.task,ctx);
         assert(!h.results().some(r=>r.isError));
         const root=await (await h.harness(ctx)).durable.root(ctx);
         const ag=await root.agent(ctx);

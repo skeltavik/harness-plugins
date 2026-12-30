@@ -9,7 +9,7 @@ import {
   type Outcome,
   type Result,
 } from "./contract.ts";
-import { recall } from "./recall.ts";
+import { recall, type RecallIndex } from "./recall.ts";
 import { markdown } from "./markdown.ts";
 
 export const empty = (): Library => ({ mode: "off", revision: 0, active: [], drafts: [], history: [] });
@@ -143,8 +143,19 @@ function save(book: Library, place: Place, cmd: Command, now: number): Outcome {
   return "saved";
 }
 
-export function agent(book: Library, place: Place, cmd: Command, now: number, focus: readonly string[] = []): Result {
+export function agent(
+  book: Library,
+  place: Place,
+  cmd: Command,
+  now: number,
+  focus: readonly string[] = [],
+  cache?: RecallIndex,
+  known?: string,
+): Result & { token?: string } {
   if (book.mode === "off") return { status: "off" };
+  if (cmd.action === "check") return { status: "ok" };
+  if (cmd.action === "list" && cache)
+    return { status: "ok", ...cache.prompt(book, place.scope, place.project !== false, focus, known) };
   if (place.project === false && cmd.action !== "list" && cmd.kind !== "memory") return { status: "denied" };
   if (cmd.action === "save" || cmd.action === "merge") return { status: save(book, place, cmd, now) };
   const available = book.active.filter((l) => l.scope === "" || (place.project !== false && l.scope === place.scope));

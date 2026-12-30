@@ -20,6 +20,18 @@ import { SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
 import { Brain } from "../auto-learn/contract.ts";
 import { catalog } from "./catalog.ts";
 
+// A scripted provider has one response queue. Drain background work before
+// replacing that queue, except in explicit concurrency tests below.
+async function drain(h: Awaited<ReturnType<typeof testHarness>>) {
+  const { durable } = await h.harness(ctx);
+  await durable.waitForIdle(within("foreground", ctx));
+  const pending = (await durable.snapshot(Evaluation, ctx))?.pending;
+  if (pending) await durable.waitForTask(pending.task, within("review", ctx));
+  const doc = await durable.snapshot(Evaluation, ctx);
+  assert.equal(doc?.pending, undefined);
+  return doc;
+}
+
 test("Lore: learn without opening the app, recall with a fresh worker, review privately and stop", async (t) => {
   const { repo, plugins: paths } = await catalog(t);
   const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
@@ -40,7 +52,7 @@ test("Lore: learn without opening the app, recall with a fresh worker, review pr
               answer("uncertain"),
             ]);
             assert.equal((await h.ask("Help with delivery", ctx)).status, "done");
-            await (await h.harness(ctx)).durable.waitForIdle(ctx);
+            await drain(h);
             return h.results().at(-1)!.text;
           };
 
@@ -321,7 +333,7 @@ test("Lore: retrieve two older cases, compare and consolidate in a fresh session
         answer("already_known"),
       ]);
       await h.ask("Hoe sorteer ik pakketjes?", ctx);
-      await (await h.harness(ctx)).durable.waitForIdle(ctx);
+      await drain(h);
       assert.match(prompt, /Sorteer pakketjes/);
       assert.match(prompt, /Etiket voor pakketjes/);
       assert.match(prompt, /\\"compare\\":/);
@@ -330,7 +342,7 @@ test("Lore: retrieve two older cases, compare and consolidate in a fresh session
       // A receipt from the preceding human run does not permit this merge.
       h.respond([call(merge), answer("ok"), answer("uncertain")]);
       await h.ask("Combineer ze.", ctx);
-      await (await h.harness(ctx)).durable.waitForIdle(ctx);
+      await drain(h);
       assert.match(h.results().at(-1)!.text, /conflict/);
       h.respond([call(compare), call(merge), answer("ok")]);
       await h.ask("Vergelijk en combineer.", ctx);
@@ -377,10 +389,8 @@ test("Lore: mandatory run review, one read-only fallback, no made-up memories", 
     const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
     try {
       const finish = async (input: string) => {
-        const { durable } = await h.harness(ctx);
         assert.equal((await h.ask(input, ctx)).status, "done");
-        await durable.waitForIdle(within("evaluation", ctx));
-        const doc = await durable.snapshot(Evaluation, ctx);
+        const doc = await drain(h);
         assert.equal(doc?.current, undefined);
         return doc?.last;
       };
@@ -470,7 +480,7 @@ test("Lore: mandatory run review, one read-only fallback, no made-up memories", 
       await started.promise;
       await h.restart(ctx);
       const { durable } = await h.harness(ctx);
-      await durable.waitForIdle(within("resume", ctx));
+      await drain(h);
       assert.equal((await durable.snapshot(Evaluation, ctx))?.last?.result, "interrupted");
       assert.equal(calls, 2);
       await server.host.root(
@@ -514,6 +524,116 @@ test("Lore: mandatory run review, one read-only fallback, no made-up memories", 
       await h.close(ctx);
     }
     assert.deepEqual(server.errors, []);
+  } finally {
+    await server.close(ctx);
+  }
+});
+
+test("Lore: pending reviews do not block later turns, run serially and cannot overwrite a newer decision", async (t) => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+    const release = Promise.withResolvers<void>();
+    try {
+      const { durable } = await h.harness(ctx);
+      const started = Promise.withResolvers<void>();
+      const reviews: string[] = [];
+      const first = async () => {
+        reviews.push("first");
+        started.resolve();
+        await release.promise;
+        return answer("candidate");
+      };
+      const second = () => {
+        reviews.push("second");
+        return answer("one_off");
+      };
+      h.respond([
+        answer("A"),
+        first,
+        answer("B"),
+        answer(
+          [fauxToolCall("lore", { action: "status" }), fauxToolCall("lore", { action: "skip", why: "uncertain" })],
+          { stopReason: "toolUse" },
+        ),
+        answer("C"),
+        second,
+      ]);
+      assert.equal((await h.ask("First task", ctx)).status, "done");
+      await started.promise;
+      await durable.waitForIdle(within("not blocked", ctx));
+      const a = (await durable.snapshot(Evaluation, ctx))?.pending;
+      assert.ok(a);
+      assert.equal((await h.ask("Second task", within("next input", ctx))).status, "done");
+      await durable.waitForIdle(within("second ready", ctx));
+      const b = (await durable.snapshot(Evaluation, ctx))?.pending;
+      assert.ok(b && b.first > a.first);
+      await h.ask("Third task", ctx);
+      await durable.waitForIdle(within("third ready", ctx));
+      assert.match(h.results().at(-2)!.text, /pending/);
+      const newest = (await durable.snapshot(Evaluation, ctx))?.last;
+      assert.equal(newest?.result, "uncertain");
+      assert.deepEqual(reviews, ["first"]);
+      release.resolve();
+      const doc = await drain(h);
+      assert.deepEqual(reviews, ["first", "second"]);
+      assert.deepEqual(doc?.last, newest);
+      assert.deepEqual(h.errors, []);
+    } finally {
+      release.resolve();
+      await h.close(ctx);
+    }
+  } finally {
+    await server.close(ctx);
+  }
+});
+
+test("Lore: queued reviews recheck consent and never send a second request after Off", async (t) => {
+  const { repo, plugins } = await catalog(t);
+  const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+  try {
+    const principal = await owner(server, ctx);
+    const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    try {
+      const { durable } = await h.harness(ctx);
+      let calls = 0;
+      h.respond([
+        answer("A"),
+        async () => {
+          calls++;
+          started.resolve();
+          await release.promise;
+          return answer("one_off");
+        },
+        answer("B"),
+        () => {
+          calls++;
+          return answer("candidate");
+        },
+      ]);
+      await h.ask("First", ctx);
+      await started.promise;
+      await h.ask("Second", ctx);
+      await durable.waitForIdle(within("both answered", ctx));
+      await server.host.root(
+        async (root) => {
+          const me = withTicks(await root.get(Personal, {}), "review")!;
+          assert.equal(await me.change({ action: "mode", mode: "off", revision: 0 }, root), "saved");
+        },
+        ctx,
+        { principal },
+      );
+      release.resolve();
+      await drain(h);
+      assert.equal(calls, 1);
+      assert.deepEqual(h.errors, []);
+    } finally {
+      release.resolve();
+      await h.close(ctx);
+    }
   } finally {
     await server.close(ctx);
   }

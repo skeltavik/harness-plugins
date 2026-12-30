@@ -274,3 +274,41 @@ test("Lore: retention expires a merge without orphaned source revisions or delet
   assert.deepEqual(b.active[0].aliases, ["locker"]);
   assert.equal(b.active[0].content, merge.content);
 });
+
+import { RecallIndex } from "../lore/recall.ts";
+import { terms } from "../auto-learn/words.ts";
+test("Lore: conditional prompt hits, incremental vocabulary, scope changes and undo", () => {
+  const b = examples();
+  const built: number[] = [];
+  const cache = new RecallIndex((l) => {
+    built.push(l.version);
+    return { heading: terms(l.description), body: terms(l.content) };
+  });
+  const get = (known?: string, place: typeof here & { project?: boolean } = here, focus = ["parcel"]) =>
+    agent(b, place, { action: "list" }, 4, focus, cache, known);
+  const a = get();
+  assert.ok(a.token && a.text);
+  assert.equal(get(a.token).text, undefined);
+  assert.deepEqual(built, [2, 1]);
+  const next = get(a.token, here, ["monday"]);
+  assert.equal(JSON.parse(next.text!).lessons[0].name, "cutoff");
+  assert.deepEqual(built, [2, 1]);
+  assert.deepEqual(JSON.parse(get(next.token, elsewhere).text!).lessons, []);
+  assert.deepEqual(JSON.parse(get(a.token, { ...here, project: false }).text!).lessons, []);
+  assert.equal(
+    agent(b, here, { ...caseA, version: 1, description: "New policy", content: "Check collection." }, 5).status,
+    "saved",
+  );
+  const changed = get(a.token);
+  assert.match(changed.text!, /New policy/);
+  assert.deepEqual(built, [2, 1, 3]);
+  assert.equal(change(b, { action: "undo", revision: b.revision, id: b.active[0].id }, 6), "saved");
+  const restored = get(changed.token);
+  assert.doesNotMatch(restored.text!, /New policy/);
+  assert.deepEqual(built, [2, 1, 3, 4]);
+  assert.equal(change(b, { action: "forget", revision: b.revision, id: b.active[0].id }, 7), "saved");
+  assert.doesNotMatch(get(restored.token).text!, /cutoff/);
+  assert.equal(agent(b, here, { action: "check" }, 8).text, undefined);
+  assert.equal(change(b, { action: "mode", mode: "off", revision: b.revision }, 8), "saved");
+  assert.deepEqual(get(restored.token), { status: "off" });
+});

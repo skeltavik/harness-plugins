@@ -22,9 +22,10 @@ import {
   ServerRuntime,
   SessionAccess,
 } from "@earendil-works/pi-roam/v1/server";
-import { Choice, Command, Focus, Library, Outcome, Personal, Result, Turn } from "./contract.ts";
+import { Choice, Command, Focus, Library, Outcome, Personal, PromptResult, Result, Turn } from "./contract.ts";
 import { Legacy, serveLegacy } from "./legacy.ts";
 import { agent, change, eligible, empty } from "./library.ts";
+import { RecallIndex } from "./recall.ts";
 import { learn } from "./plugin.ts";
 
 const Books = learn.document("books", {
@@ -41,7 +42,7 @@ const Books = learn.document("books", {
   initial: empty,
 });
 const Store = learn.local("store", {
-  version: 2,
+  version: 3,
   params: {},
   members: {
     books: keyed(Library),
@@ -55,9 +56,10 @@ const Store = learn.local("store", {
         workspace: str(),
         input: Command,
         focus: opt(Focus),
+        known: opt(str()),
         project: bool(),
       }),
-      Result,
+      PromptResult,
     ),
   },
 });
@@ -82,25 +84,41 @@ export default defineFacet((host) => {
   host.serve(Store, (_params, self) => {
     const books = self.document(Books);
     const prior = self.get(Legacy, {});
+    // Bound retention across users; never share token maps or prompt data.
+    const indexes = new Map<string, RecallIndex>();
+    function index(person: string) {
+      const cached = indexes.get(person) ?? new RecallIndex();
+      indexes.delete(person);
+      if (indexes.size >= 8) indexes.delete(indexes.keys().next().value!);
+      indexes.set(person, cached);
+      return cached;
+    }
     return {
       books,
       async remove({ person }, ctx) {
         await books.retire(person, ctx);
+        indexes.delete(person);
         return null;
       },
       async review({ person, owner, choice }, ctx) {
         const notes = choice.action === "import" ? (await prior.libraries.get(person, ctx))?.graph.nodes : undefined;
-        return self.tx(
+        const result = await self.tx(
           async (tx) => edit(await tx.draft(books, person), owner, (book) => change(book, choice, Date.now(), notes)),
           ctx,
         );
+        if (choice.action === "forget" || choice.action === "undo" || choice.action === "mode") indexes.delete(person);
+        return result;
       },
-      async command({ person, owner, scope, workspace, input, focus, project }, ctx) {
+      async command({ person, owner, scope, workspace, input, focus, known, project }, ctx) {
         const place = { scope, workspace, project };
         if (input.action !== "save" && input.action !== "merge") {
           // get() has no row yet before the very first write or app visit.
           const book = (await books.get(person, ctx)) ?? empty();
-          return agent(effective(book, owner), place, input, Date.now(), focus);
+          // An explicit list has no focus field. Prompt requests always supply
+          // one (including []); return only their bounded head over Chord.
+          const current = effective(book, owner);
+          const cache = current.mode !== "off" && input.action === "list" && focus ? index(person) : undefined;
+          return agent(current, place, input, Date.now(), focus, cache, known);
         }
         return self.tx(
           async (tx) => edit(await tx.draft(books, person), owner, (draft) => agent(draft, place, input, Date.now())),
@@ -143,7 +161,7 @@ export default defineFacet((host) => {
       const runtime = self.registry(ServerRuntime);
       const store = self.get(Store, {});
       return {
-        async apply({ author, input, focus, project }, ctx) {
+        async apply({ author, input, focus, known, project }, ctx) {
           const { person } = author;
           const principal = { kind: "person", ...author } as const;
           return runtime.value.host.root(
@@ -166,6 +184,7 @@ export default defineFacet((host) => {
                   owner: owner.value,
                   input,
                   project,
+                  ...(known ? { known } : {}),
                   ...(focus ? { focus } : {}),
                   scope: `place:${here.workspace}`,
                   workspace: here.name,
