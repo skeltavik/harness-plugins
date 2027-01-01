@@ -24,14 +24,18 @@ type ToolJobState =
   | { readonly phase: "start" }
   | { readonly phase: "wait"; readonly task: TaskId; readonly key: string };
 
+const OUTPUT_TAIL = 65536;
+
+function blockText(block: unknown): string {
+  if (block && typeof block === "object" && "text" in block && typeof block.text === "string") return block.text;
+  return "[non-text output omitted]";
+}
+
 export function nestedText(result: NestedToolExecutionResult) {
   if (!result.structured && typeof result.structuredOutput === "object" && result.structuredOutput !== null) {
     // Unstructured media can contain megabytes of base64. Only the text belongs in a job tail.
     const blocks = Array.isArray(result.structuredOutput) ? result.structuredOutput : [result.structuredOutput];
-    return blocks.map(block => {
-      if (block && typeof block === "object" && "text" in block && typeof block.text === "string") return block.text;
-      return "[non-text output omitted]";
-    }).join("\n");
+    return blocks.map(blockText).join("\n");
   }
   if (result.structuredOutput !== undefined) {
     return typeof result.structuredOutput === "string"
@@ -43,6 +47,33 @@ export function nestedText(result: NestedToolExecutionResult) {
     .filter(Boolean);
   if (diagnostics?.length) return diagnostics.join("\n");
   return result.isError ? "The tool job failed." : "";
+}
+
+function nestedTail(result: NestedToolExecutionResult) {
+  const blocks = result.structuredOutput;
+  if (result.structured || !Array.isArray(blocks) || blocks.length < 2)
+    return nestedText(result).slice(-OUTPUT_TAIL);
+
+  // Traverse from the end rather than concatenate potentially large blocks
+  // before truncating. At most one part per retained code unit, plus an
+  // empty boundary part for a leading separator, can survive the cut.
+  const parts = new Array<string>(Math.min(blocks.length, OUTPUT_TAIL + 1));
+  let start = parts.length;
+  let remaining = OUTPUT_TAIL;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const part = i in blocks ? blockText(blocks[i]) : "";
+    if (part.length >= remaining) {
+      parts[--start] = part.slice(-remaining);
+      break;
+    }
+    parts[--start] = part;
+    remaining -= part.length;
+    if (i > 0 && --remaining === 0) {
+      parts[--start] = "";
+      break;
+    }
+  }
+  return (start === 0 ? parts : parts.slice(start)).join("\n");
 }
 
 export const ToolJobTask = defineTask<ToolJobInput, ToolJobState, ToolJobResult>({
@@ -91,7 +122,7 @@ export const ToolJobTask = defineTask<ToolJobInput, ToolJobState, ToolJobResult>
         const nested = stored as unknown as NestedToolExecutionResult;
         result = {
           isError: nested.isError === true,
-          text: nestedText(nested).slice(-65536),
+          text: nestedTail(nested),
         };
       } else {
         const outcome = settled.state.outcome;
