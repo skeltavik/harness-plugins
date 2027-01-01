@@ -17,8 +17,6 @@ const version = spawnSync(chromium, ["--version"], { encoding: "utf8", timeout: 
 assert.equal(version.status, 0, "Chromium unavailable: set CHROMIUM_BIN");
 console.log(version.stdout.trim());
 process.env.PI_ROAM_BROWSER_TESTS = "1";
-const translation = "English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies";
-const translationDisabled = process.env.PI_ROAM_LOCAL_TRANSLATION !== "1";
 const tests = run({
   files: files.map(f => join(folder,f)), concurrency: 3, timeout: 120000,
   execArgv: ["--import","@earendil-works/pi-roam/v1/testing/register"],
@@ -27,7 +25,7 @@ for await (const { type, data } of tests) {
   if (type === "test:fail") { console.error(data.name, data.details.error); process.exitCode = 1; }
   if (type !== "test:pass" || data.details.type !== "test") continue;
   assert(pending.delete(data.name), "unlisted or duplicate case: " + data.name);
-  assert(!data.todo && (!data.skip || (translationDisabled && data.name === translation)), "unexpected skip: " + data.name);
-  console.log(data.skip ? "LOCAL TRANSLATION DISABLED" : "PASS", data.name);
+  assert(!data.todo && !data.skip, "unexpected skip: " + data.name);
+  console.log("PASS", data.name);
 }
 assert.deepEqual([...pending], [], "browser cases missing");
