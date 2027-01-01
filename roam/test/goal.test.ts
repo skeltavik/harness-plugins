@@ -278,11 +278,12 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       h.respond([call("goal",{action:"start",objective:"release",guard:"warn",milestones:[" Build ","Test"]}),
         call("todo",{items:[{text:"check",status:"in_progress"}]}),
         call("goal",{action:"start",objective:" "}),
-        call("todo",{items:[{text:"check",status:"completed"}]}),
+        call("todo",{updates:[{text:"check",status:"completed"}]}),
         call("goal",{action:"complete",milestone:1}),call("goal",{action:"pause"}),reply("Waiting.")]);
       assert.equal((await h.ask("Work until pause",ctx)).status,"done");
       assert.deepEqual(h.results().slice(-6).map(r=>!!r.isError),[false,false,true,false,false,false]);
       assert.equal(h.results().at(-2)!.text,"active · 1/2");
+      assert.deepEqual(JSON.parse(h.results().at(-3)!.text), {updated:[{text:"check",status:"completed"}],completed:1,total:1});
       const state=(await history()(root.id,root,ctx)).state!;
       const receipts=async (source:typeof root,after:number)=>{
         const rows=(await source.entries({order:"descending"},64,undefined,ctx)).items;
@@ -313,6 +314,8 @@ test("release: no-goal restart, checklist, error recovery, native compaction, re
       },reply("Verified.")]);
       assert.equal((await h.ask("Resume",ctx)).status,"done");
       const fresh=await (await h.harness(ctx)).durable.root(ctx);
+      const { ListDoc } = await import("../goal/todos.ts");
+      assert.deepEqual((await (await h.harness(ctx)).durable.snapshot(ListDoc,fresh.id,ctx))?.items,[{text:"check",status:"completed"}]);
       const end=(await history()(fresh.id,fresh,ctx)).state!;
       assert.equal(end.status,"complete");
       const after=await receipts(fresh,end.armed);

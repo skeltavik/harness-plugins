@@ -24,7 +24,7 @@ test("Goal flag lives in the footer and keeps the objective in a popover", { ski
         callAnswer("todo", { items: [{ text: "Run regression tests", status: "in_progress" }] }),
         callAnswer("goal", { action: "complete", milestone: 1 }), callAnswer("goal", { action: "pause" }), "Paused.",
         callAnswer("goal", { action: "resume" }), callAnswer("goal", { action: "complete", milestone: 2 }),
-        callAnswer("todo", { items: [{ text: "Run regression tests", status: "completed" }] }),
+        callAnswer("todo", { updates: [{ text: "Run regression tests", status: "completed" }] }),
         callAnswer("goal", { action: "complete", milestone: 3 }), "Verified.", callAnswer("goal", { action: "clear" }), "Cleared.",
       ],
     }, ctx);
