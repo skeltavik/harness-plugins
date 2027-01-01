@@ -66,7 +66,8 @@ function selectExcerpt<Entry extends ConversationEntry>(
 			if (message.role === "user" && !user) {
 				user = { index, role: message.role, text: headAndTail(redact(text), MAX_MESSAGE_CHARS) };
 			} else if (older.length < MAX_MESSAGES - 2) {
-				older.push({ index, role: message.role, text: headAndTail(redact(text), MAX_MESSAGE_CHARS) });
+				// Only redact older context that actually fits the final budget.
+				older.push({ index, role: message.role, text });
 			}
 		}
 		if (user && older.length >= MAX_MESSAGES - 2) break;
@@ -76,7 +77,8 @@ function selectExcerpt<Entry extends ConversationEntry>(
 	let remaining = MAX_CONTEXT_CHARS - assistant.text.length - user.text.length;
 	for (const message of older) {
 		if (remaining <= 0) break;
-		const text = headAndTail(message.text, remaining);
+		// Redact the complete selected message before any clipping.
+		const text = headAndTail(headAndTail(redact(message.text), MAX_MESSAGE_CHARS), remaining);
 		messages.push({ ...message, text });
 		remaining -= text.length;
 	}
