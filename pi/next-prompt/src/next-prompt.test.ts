@@ -156,6 +156,35 @@ test("keeps both ends of a long request and reply within the excerpt budget", ()
 	expect(excerpt.map((item: { text: string }) => item.text.length)).toEqual([1000, 1000]);
 });
 
+test("older messages only consume the remaining excerpt budget, with full redaction before clipping", () => {
+	const messages = [
+		{ role: "user", content: "Excluded oldest " + "old ".repeat(250_000) },
+		{ role: "assistant", content: "Excluded second " + "old ".repeat(250_000) },
+		{ role: "user", content: "Older selected " + "z".repeat(2000) + " token=syntheticCredential tail" },
+		{ role: "assistant", content: "Middle " + "x".repeat(1200) },
+		{ role: "user", content: "Newest request " + "y".repeat(1200) },
+		{ role: "assistant", content: "Final reply " + "q".repeat(420) },
+	].map(message => ({ type: "message", message: { ...message, stopReason: "stop" } }));
+	const excerpt = conversationExcerpt(messages)!;
+	const parsed = JSON.parse(excerpt) as { role: string; text: string }[];
+	// The latest two and the next two older messages fit; the next older
+	// message uses the remaining budget. The oldest message remains excluded.
+	expect(parsed.map(({role}) => role)).toEqual(["assistant", "user", "assistant", "user", "assistant"]);
+	expect(parsed.map(({text}) => text.length).reduce((a,b) => a+b,0)).toBe(4000);
+	expect(parsed[0]!.text).toMatch(/^Excluded second/);
+	expect(parsed[1]!.text).toContain("[redacted] tail");
+	expect(excerpt).not.toContain("syntheticCredential");
+	expect(excerpt).not.toContain("Excluded oldest");
+	const linked = indexedPath(() => messages);
+	expect(sessionExcerpt(linked)).toBe(excerpt);
+	// At exactly 4000, neither unused older message appears at all.
+	messages[5]!.message.content += "q".repeat(1200);
+	const full = conversationExcerpt(messages)!;
+	expect(JSON.parse(full).length).toBe(4);
+	expect(full).not.toContain("Excluded second");
+	expect(full).not.toContain("syntheticCredential");
+});
+
 test("a real Pi editor keeps its cursor and borders; accepting inserts without sending", () => {
 	const editor = createEditor();
 	const initial = editor.render(40);
