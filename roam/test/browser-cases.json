@@ -2,14 +2,6 @@
   "async-workloads-browser.test.ts": [
     "Jobs hides after 10 seconds and restores recent output with the next job"
   ],
-  "auto-learn-browser.test.ts": [
-    "Auto-Learn: citations are interactive while Markdown streams and survive completion",
-    "Auto-Learn: superscript previews and sidebar resolve only live approved personal facts",
-    "Auto-Learn: the Elanor app follows live personal notes, real edges, history and deletion",
-    "Auto-Learn: agent manages notes across requests after one activation",
-    "English storage on a disposable profile: migrate, capture, edit, sweep and approve two technologies",
-    "Auto-Learn atlas: live questions, evidence, reference isolation, archive, phone and analytics"
-  ],
   "footer-browser.test.ts": [
     "Nerd Footer keeps existing choices across its ID change",
     "Nerd Footer keeps its figures on the model's line and truncates a long picker",
