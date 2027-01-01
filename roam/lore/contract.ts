@@ -100,13 +100,21 @@ export type Result = Static<typeof Result>;
 export const PromptResult = obj({ status: Outcome, text: opt(str()), token: opt(str()) });
 export const Focus = arr(str({ max: 48 }), { max: 32 });
 export const Turn = learn.remote("turn", {
-  version: 3,
+  version: 4,
   params: { session: SessionId },
   hostAddress: () => Server(),
   admission: obj({}),
+  state: { semantic: bool() },
   methods: {
     apply: method(
-      obj({ author: PresentPerson, input: Command, focus: opt(Focus), known: opt(str()), project: bool() }),
+      obj({
+        author: PresentPerson,
+        input: Command,
+        focus: opt(Focus),
+        query: opt(str({ max: 512 })),
+        known: opt(str()),
+        project: bool(),
+      }),
       PromptResult,
     ),
   },

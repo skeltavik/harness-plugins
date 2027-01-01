@@ -1,3 +1,4 @@
+import { installed } from "../lore/encoder.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { cp, readFile, writeFile } from "node:fs/promises";
@@ -655,3 +656,58 @@ test("Lore: queued reviews recheck consent and never send a second request after
     await server.close(ctx);
   }
 });
+
+if (installed())
+  test("Lore: installed model connects screened cross-language questions to descriptions via the worker", async (t) => {
+    const { repo, plugins: paths } = await catalog(t);
+    const plugins = [...paths, ...["environments", "prompt", "tools", "mentions"].map(builtInPlugin)];
+    const server = await testServer({ plugins: [repo, TEST_MODEL_PROVIDER] }, ctx);
+    try {
+      const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+      try {
+        const description = "Book train tickets with a window seat.";
+        h.respond([
+          answer(
+            [
+              fauxToolCall("lore", {
+                action: "save",
+                name: "seat",
+                kind: "memory",
+                version: 0,
+                description,
+                content: "Pick a window when booking rail travel.",
+                reason: "Explicit preference.",
+              }),
+            ],
+            { stopReason: "toolUse" },
+          ),
+          answer("OK"),
+        ]);
+        await h.ask("Remember my seating preference.", ctx);
+        await drain(h);
+        assert.match(h.results().at(-1)!.text, /saved/);
+        for (const [question, expected] of [
+          ["Waar zit ik graag als ik met de spoorwegen reis?", true],
+          ["My password is fictional.", false],
+        ] as const) {
+          let prompt = "";
+          h.respond([
+            (input) => {
+              prompt = JSON.stringify(input.messages.at(-1));
+              return answer([fauxToolCall("lore", { action: "skip", why: "one_off" })], { stopReason: "toolUse" });
+            },
+            answer("OK"),
+          ]);
+          await h.ask(question, ctx);
+          await drain(h);
+          assert.equal(prompt.includes(description), expected);
+          assert.doesNotMatch(prompt, /Pick a window/);
+        }
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close(ctx);
+      }
+    } finally {
+      await server.close(ctx);
+    }
+  });

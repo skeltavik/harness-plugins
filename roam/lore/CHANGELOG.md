@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.6.0]
+
+- Optionally combine local Bekko A25M embeddings with word search. Use screened queries and permitted descriptions, with per-person in-memory caching and a three-entry limit. No model download at runtime.
+- Fall back to word search without the optional installation or when inference is unavailable. No change to stored lessons or review policy.
+
 ## [1.5.0]
 
 - Send at most three relevant descriptions and no recall prompt on a miss. Keep full manual lists and independent turn reviews.

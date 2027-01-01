@@ -51,16 +51,21 @@ export default defineFacet((host) => {
     const held = self.registry(HeldThings);
     // One screened topic from a successful match, in this worker only.
     let previous: ReturnType<typeof focus> | undefined;
-    let query: { id: number; topic: ReturnType<typeof focus> } | undefined;
-    function words(entry: EntryRecord, person: string) {
+    let query: { id: number; continuation: boolean; topic: ReturnType<typeof focus> } | undefined;
+    function search(entry: EntryRecord, person: string, semantic: boolean) {
+      const text = plain(entry);
       if (query?.id !== entry.id) {
-        query = {
-          id: entry.id,
-          topic: focus(plain(entry), person, conversationKey(entry.conversationId), Date.now(), previous),
-        };
+        const topic = focus(text, person, conversationKey(entry.conversationId), Date.now(), previous);
+        query = { id: entry.id, topic, continuation: topic === previous };
         previous = undefined;
       }
-      return query.topic.words;
+      const words = query.topic.words;
+      // Never embed "go ahead" as the subject or retain the prior message.
+      const subject = query.continuation ? words.join(" ") : text;
+      return {
+        focus: words,
+        ...(semantic && words.length && subject ? { query: subject.slice(-512).toWellFormed() } : {}),
+      };
     }
     let prompt: { id: number; person: string; project: boolean; token: string; text: string } | undefined;
     function main(id: ConversationId) {
@@ -81,20 +86,19 @@ export default defineFacet((host) => {
         entry && prompt?.id === entry.id && prompt.person === author.person && prompt.project === project
           ? prompt
           : undefined;
-      const result = await host.root(
-        async (root) =>
-          (await root.get(Turn, { session })).apply(
-            {
-              author,
-              input,
-              project,
-              ...(entry ? { focus: words(entry, author.person) } : {}),
-              ...(cached ? { known: cached.token } : {}),
-            },
-            root,
-          ),
-        ctx,
-      );
+      const result = await host.root(async (root) => {
+        const turn = await root.get(Turn, { session });
+        return turn.apply(
+          {
+            author,
+            input,
+            project,
+            ...(entry ? search(entry, author.person, turn.semantic.value) : {}),
+            ...(cached ? { known: cached.token } : {}),
+          },
+          root,
+        );
+      }, ctx);
       if (project && !allowsSkills() && (result.text || result.token)) return { status: "denied" };
       if (entry) {
         if (result.status === "ok" && result.token && cached?.token === result.token)

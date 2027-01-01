@@ -25,6 +25,8 @@ import {
 import { Choice, Command, Focus, Library, Outcome, Personal, PromptResult, Result, Turn } from "./contract.ts";
 import { Legacy, serveLegacy } from "./legacy.ts";
 import { agent, change, eligible, empty } from "./library.ts";
+import { installed, LocalEncoder } from "./encoder.ts";
+import { SemanticIndex } from "./semantic.ts";
 import { RecallIndex } from "./recall.ts";
 import { learn } from "./plugin.ts";
 
@@ -42,7 +44,7 @@ const Books = learn.document("books", {
   initial: empty,
 });
 const Store = learn.local("store", {
-  version: 3,
+  version: 4,
   params: {},
   members: {
     books: keyed(Library),
@@ -56,6 +58,7 @@ const Store = learn.local("store", {
         workspace: str(),
         input: Command,
         focus: opt(Focus),
+        query: opt(str({ max: 512 })),
         known: opt(str()),
         project: bool(),
       }),
@@ -85,9 +88,13 @@ export default defineFacet((host) => {
     const books = self.document(Books);
     const prior = self.get(Legacy, {});
     // Bound retention across users; never share token maps or prompt data.
-    const indexes = new Map<string, RecallIndex>();
+    const encoder = self.open(
+      async () => new LocalEncoder(),
+      (e) => e.close(),
+    );
+    const indexes = new Map<string, { lexical: RecallIndex; semantic: SemanticIndex }>();
     function index(person: string) {
-      const cached = indexes.get(person) ?? new RecallIndex();
+      const cached = indexes.get(person) ?? { lexical: new RecallIndex(), semantic: new SemanticIndex() };
       indexes.delete(person);
       if (indexes.size >= 8) indexes.delete(indexes.keys().next().value!);
       indexes.set(person, cached);
@@ -109,7 +116,7 @@ export default defineFacet((host) => {
         if (choice.action === "forget" || choice.action === "undo" || choice.action === "mode") indexes.delete(person);
         return result;
       },
-      async command({ person, owner, scope, workspace, input, focus, known, project }, ctx) {
+      async command({ person, owner, scope, workspace, input, focus, query, known, project }, ctx) {
         const place = { scope, workspace, project };
         if (input.action !== "save" && input.action !== "merge") {
           // get() has no row yet before the very first write or app visit.
@@ -118,7 +125,20 @@ export default defineFacet((host) => {
           // one (including []); return only their bounded head over Chord.
           const current = effective(book, owner);
           const cache = current.mode !== "off" && input.action === "list" && focus ? index(person) : undefined;
-          return agent(current, place, input, Date.now(), focus, cache, known);
+          if (cache && current.active.length && focus?.length && query && installed()) {
+            const similarity = await cache.semantic
+              .search(current, scope, project, query, encoder.value.encode, ctx.abortSignal)
+              .catch(() => undefined);
+            // Forget, Off, removal or a revision change during inference must
+            // never return a result from the old book.
+            if ((await books.get(person, ctx))?.revision !== current.revision || indexes.get(person) !== cache)
+              return denied;
+            return {
+              status: "ok" as const,
+              ...cache.lexical.prompt(current, scope, project, focus, known, similarity),
+            };
+          }
+          return agent(current, place, input, Date.now(), focus, cache?.lexical, known);
         }
         return self.tx(
           async (tx) => edit(await tx.draft(books, person), owner, (draft) => agent(draft, place, input, Date.now())),
@@ -161,7 +181,8 @@ export default defineFacet((host) => {
       const runtime = self.registry(ServerRuntime);
       const store = self.get(Store, {});
       return {
-        async apply({ author, input, focus, known, project }, ctx) {
+        semantic: constant(installed()),
+        async apply({ author, input, focus, query, known, project }, ctx) {
           const { person } = author;
           const principal = { kind: "person", ...author } as const;
           return runtime.value.host.root(
@@ -186,6 +207,7 @@ export default defineFacet((host) => {
                   project,
                   ...(known ? { known } : {}),
                   ...(focus ? { focus } : {}),
+                  ...(query ? { query } : {}),
                   scope: `place:${here.workspace}`,
                   workspace: here.name,
                 },

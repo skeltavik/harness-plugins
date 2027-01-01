@@ -1,6 +1,6 @@
 # Lore
 
-Lore lets your main Pi Roam agent learn personal preferences and reusable Markdown skills during ordinary work. It replaces the Roam Auto-Learn app. No separate model, transcript mining, embeddings or scheduled reviews. The Pi TUI extension is separate and unchanged.
+Lore lets your main Pi Roam agent learn personal preferences and reusable Markdown skills during ordinary work. It replaces the Roam Auto-Learn app. Optional local embeddings improve multilingual recall. No transcript mining or scheduled reviews. The Pi TUI extension is separate and unchanged.
 
 ## Start
 
@@ -22,11 +22,28 @@ In Auto and Suggest, Pi Durable checks each completed main run from a single per
 
 Suppose a previous case taught Pi to use the first scan after a weekend. A second case showed that a signed receipt can establish an earlier drop-off. When both cases matter, Pi can compare their conditions, actions, outcomes and reasons. It can revise a method, keep a separate reference for an exception, or merge redundant cases into a rule that preserves the exception. Unresolved disagreements should stay separate. There is no scheduled cleanup or automatic merge by keyword.
 
-Lore locally matches up to 32 terms from the latest plain human input against permitted active names, aliases, descriptions, reasons and bodies. A shared offline English/Dutch vocabulary groups known synonyms. Rare words and headings weigh more. A match needs a minimum score and either a heading hit or at least two distinct matching concepts. Recency breaks ties only. No match means no index or recall instructions, not even for an empty or unsuitable query. Manual lookup, learning and evaluation remain available. This is word matching, not semantic search.
+Lore locally matches up to 32 terms from the latest plain human input against permitted active names, aliases, descriptions, reasons and bodies. A shared offline English/Dutch vocabulary groups known synonyms. Rare words and headings weigh more. In word-only mode, a match needs a minimum score and either a heading hit or at least two distinct matching concepts. Recency breaks ties only. No match means no index or recall instructions, not even for an empty or unsuitable query. Manual lookup, learning and evaluation remain available.
 
 For explicit continuations like “Doe dat maar” or “Go ahead”, the worker can reuse the last matched query’s terms for up to 15 minutes, only for the same person in the same conversation. The worker keeps no prior messages, does not extend the window on follow-ups, and checks the current library and permissions again. A new subject or worker restart drops that context.
 
 The server caches vocabulary per person and active version in memory (up to eight recent libraries). It reuses the most recent ranked prompt only for the same revision, mode, workspace, project access and focus terms. Workers revalidate access and the cached prompt each round, and discard their copy at run end. A manual `list` still returns the complete permitted index.
+
+### Optional offline search (Linux x86-64)
+
+Install [Bekko A25M](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m) on the **Pi server** for hybrid ranking. The pinned encoder and tokenizer are local data files, not downloaded or updated by Lore. This is server-wide for people with Lore enabled. With `uv` and `hf` installed, use a fresh directory owned by the server user:
+
+```sh
+root="$HOME/.local/share/lore/bekko-a25m-v1"
+( set -e; umask 077
+  uv venv --python 3.13 "$root/venv"
+  uv pip install --only-binary=:all: --python "$root/venv/bin/python" onnxruntime==1.29.0 tokenizers==0.22.2 numpy==2.4.6
+  hf download hotchpotch/bekko-embedding-v1-a25m --revision 44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c --local-dir "$root" tokenizer.json onnx/model.onnx
+)
+```
+
+Reload Lore after setup. Move this directory away and reload to return to word-only search. No database changes. If the model is missing, busy, invalid, timed out or still indexing a large import, Lore uses word search. Off disables both paths. No embeddings are used by manual `list`, `read`, writes or evaluation.
+
+When installed, the worker sends the Pi server up to 512 characters from the screened input (terms instead for a continuation) in addition to the focus words. Only this query and permitted active descriptions enter the encoder, truncated to 128 tokens each. The server runs one isolated CPU child on demand with fixed code, checks model hashes, uses pipes rather than a listening service, and stops it after five idle minutes. No cloud embedding calls. The server caches only the last query digest/vector and versioned description vectors in memory per indexed person, not a second text archive. A first lookup can be slower. At most 32 new descriptions are encoded per lookup. Similarity can surface paraphrases without shared terms; keyword evidence helps rank close results. The three-entry limit and permission checks still apply. Semantic matches can be wrong.
 
 ## What the model sees
 
