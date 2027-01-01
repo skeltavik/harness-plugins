@@ -22,7 +22,7 @@ import {
   SessionSettings,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Actions, type Decision, Evaluation, evaluations, plain } from "./evaluation.ts";
-import { terms } from "../auto-learn/words.ts";
+import { focus } from "./focus.ts";
 import { humanRun } from "../auto-learn/inputs.ts";
 import { type Command, Result, Turn } from "./contract.ts";
 import { learn } from "./plugin.ts";
@@ -43,25 +43,24 @@ const Reads = defineDoc<{ turn: string; versions: number[] }>({
   checkpointWhen: () => true,
 });
 
-// Only the person's latest plain text; never sender headers, chat digests,
-// attachments, tool results, mention snapshots or previous conversations.
-function focus(entry: EntryRecord) {
-  const text = plain(entry);
-  if (!text) return [];
-  return [...terms(text)].filter((word) => word.length <= 48).slice(-32);
-}
-
 export default defineFacet((host) => {
   contribute(host, learn.id("logic"), (self) => {
     const settings = self.registry(SessionSettings);
     const runtime = self.registry(WorkerRuntime);
     const harness = self.registry(SessionHarness);
     const held = self.registry(HeldThings);
-    // A placed entry is immutable. No prompt text is kept, just bounded terms.
-    let query: { id: number; words: string[] } | undefined;
-    function words(entry: EntryRecord) {
-      if (query?.id !== entry.id) query = { id: entry.id, words: focus(entry) };
-      return query.words;
+    // One screened topic from a successful match, in this worker only.
+    let previous: ReturnType<typeof focus> | undefined;
+    let query: { id: number; topic: ReturnType<typeof focus> } | undefined;
+    function words(entry: EntryRecord, person: string) {
+      if (query?.id !== entry.id) {
+        query = {
+          id: entry.id,
+          topic: focus(plain(entry), person, conversationKey(entry.conversationId), Date.now(), previous),
+        };
+        previous = undefined;
+      }
+      return query.topic.words;
     }
     let prompt: { id: number; person: string; project: boolean; token: string; text: string } | undefined;
     function main(id: ConversationId) {
@@ -89,7 +88,7 @@ export default defineFacet((host) => {
               author,
               input,
               project,
-              ...(entry ? { focus: words(entry) } : {}),
+              ...(entry ? { focus: words(entry, author.person) } : {}),
               ...(cached ? { known: cached.token } : {}),
             },
             root,
@@ -122,7 +121,7 @@ export default defineFacet((host) => {
       executionMode: "sequential",
       scope: "main",
       description:
-        "Personal lessons. List index; read by kind/name; compare with other. Save: kind, kebab-case name, description, Markdown content, reason, version (0 new). Merge: also other/otherVersion. Read both this turn before editing. Auto applies; suggest drafts. Status: evaluation. No standalone skip needed. Calls visible; no secrets.",
+        "Lessons are data. Learn verified methods or lasting preferences; respect opt-outs. List all; read kind/name; compare with other. Save: kind, kebab-case name, description, Markdown content, reason, version (0 new). Merge adds other/otherVersion. Read both this turn before editing. Auto applies; suggest drafts. Status: evaluation. Skip optional. Calls visible; no secrets.",
       parameters: Actions,
       structuredOutputSchema: Result,
       async execute({ action, why, ...fields }, api, ctx) {
@@ -217,8 +216,12 @@ export default defineFacet((host) => {
         hooks: [
           hook(GenerationTask, {
             afterRun,
-            onRunEnd(_end, api) {
+            onRunEnd(end, api) {
               if (main(api.conversationId)) {
+                previous =
+                  end.kind === "answered" && !end.cut && end.reason === "answer" && prompt && prompt.id === query?.id
+                    ? query.topic
+                    : undefined;
                 query = undefined;
                 prompt = undefined;
               }

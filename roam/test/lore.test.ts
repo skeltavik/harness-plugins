@@ -290,21 +290,23 @@ test("Lore: conditional prompt hits, incremental vocabulary, scope changes and u
   assert.ok(a.token && a.text);
   assert.equal(get(a.token).text, undefined);
   assert.deepEqual(built, [2, 1]);
-  const next = get(a.token, here, ["monday"]);
+  const next = get(a.token, here, ["monday", "collection"]);
   assert.equal(JSON.parse(next.text!).lessons[0].name, "cutoff");
   assert.deepEqual(built, [2, 1]);
-  assert.deepEqual(JSON.parse(get(next.token, elsewhere).text!).lessons, []);
-  assert.deepEqual(JSON.parse(get(a.token, { ...here, project: false }).text!).lessons, []);
+  assert.equal(get(next.token, elsewhere).text, "");
+  assert.equal(get(a.token, { ...here, project: false }).text, "");
   assert.equal(
     agent(b, here, { ...caseA, version: 1, description: "New policy", content: "Check collection." }, 5).status,
     "saved",
   );
   const changed = get(a.token);
-  assert.match(changed.text!, /New policy/);
+  assert.doesNotMatch(changed.text!, /New policy|cutoff/);
+  assert.match(changed.text!, /locker/);
   assert.deepEqual(built, [2, 1, 3]);
   assert.equal(change(b, { action: "undo", revision: b.revision, id: b.active[0].id }, 6), "saved");
   const restored = get(changed.token);
   assert.doesNotMatch(restored.text!, /New policy/);
+  assert.match(restored.text!, /cutoff/);
   assert.deepEqual(built, [2, 1, 3, 4]);
   assert.equal(change(b, { action: "forget", revision: b.revision, id: b.active[0].id }, 7), "saved");
   assert.doesNotMatch(get(restored.token).text!, /cutoff/);

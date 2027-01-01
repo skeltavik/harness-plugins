@@ -22,7 +22,7 @@ const Key = str({ min: 1, max: 100 });
 const Text = str({ min: 1, max: 6000 });
 const Revision = int({ min: 0 });
 export const maxAliases = 12;
-export const indexLimit = 16;
+export const indexLimit = 3;
 const fields = {
   id: str(),
   original: bool(),

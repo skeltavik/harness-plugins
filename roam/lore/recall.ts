@@ -1,10 +1,16 @@
 import { uuidv7 } from "@earendil-works/pi-roam/v1";
+import { concept } from "../../pi/auto-learn/src/concepts.ts";
 import { terms } from "../auto-learn/words.ts";
 import { indexLimit, type Lesson, type Library } from "./contract.ts";
 
 type Vocabulary = { heading: Set<string>; body: Set<string> };
+const minimumScore = 3;
+const concepts = (words: Iterable<string>) => new Set(Array.from(words, concept));
 function tokenize({ name, description, aliases, reason, content }: Lesson): Vocabulary {
-  return { heading: terms([name, ...(aliases ?? []), description].join(" ")), body: terms(`${reason} ${content}`) };
+  return {
+    heading: concepts(terms([name, ...(aliases ?? []), description].join(" "))),
+    body: concepts(terms(`${reason} ${content}`)),
+  };
 }
 
 // One instance per person. Only published versions (unique within the book)
@@ -32,18 +38,23 @@ export class RecallIndex {
       return token === known ? { token } : { token, text };
     }
     const allowed = book.active.filter((l) => l.scope === "" || (project && l.scope === scope));
-    const ranked = recall(allowed, focus, (lesson) => {
-      let value = this.words.get(lesson.version);
-      if (!value) this.words.set(lesson.version, (value = this.build(lesson)));
-      return value;
-    });
-    const text = JSON.stringify({
-      mode: book.mode,
-      ...(!project ? { skills: false } : {}),
-      ...ranked,
-      lessons: ranked.lessons.slice(0, indexLimit),
-      ...(allowed.length > indexLimit ? { more: "Use lore list for the complete index." } : {}),
-    });
+    const ranked = recall(
+      allowed,
+      focus,
+      (lesson) => {
+        let value = this.words.get(lesson.version);
+        if (!value) this.words.set(lesson.version, (value = this.build(lesson)));
+        return value;
+      },
+      true,
+    );
+    const text = ranked.lessons.length
+      ? JSON.stringify({
+          mode: book.mode,
+          ...(!project ? { skills: false } : {}),
+          ...ranked,
+        })
+      : "";
     const token = uuidv7();
     this.last = { key, text, token };
     return { text, token };
@@ -52,11 +63,11 @@ export class RecallIndex {
 
 // Only active, permitted lessons enter this ranking. Words route attention; even
 // a perfect match is never evidence that two conclusions are interchangeable.
-export function recall(lessons: readonly Lesson[], focus: readonly string[], vocabulary = tokenize) {
+export function recall(lessons: readonly Lesson[], focus: readonly string[], vocabulary = tokenize, automatic = false) {
   const item = ({ name, kind, description }: Lesson) => ({ name, kind, description });
-  if (!focus.length) return { lessons: lessons.map(item) };
+  if (!focus.length) return { lessons: automatic ? [] : lessons.map(item) };
   // Each focus word contributes once per lesson, in its original query order.
-  const words = [...new Set(focus)];
+  const words = [...concepts(focus)];
   const counts = words.map(() => 0);
   const rows = lessons.map((lesson) => {
     // Store matching word indices in query order, with the heading bit in
@@ -73,25 +84,33 @@ export function recall(lessons: readonly Lesson[], focus: readonly string[], voc
     return { lesson, item: item(lesson), hits, score: 0 };
   });
   // A term's inverse frequency is identical for every lesson in this query.
-  const inverse = counts.map((count) => count ? Math.log1p(rows.length / count) : 0);
-  for (const row of rows)
-    for (const hit of row.hits) row.score += (hit % 2 ? 3 : 1) * inverse[Math.floor(hit / 2)];
-  // Stable ties and unmatched entries retain recency order.
-  rows.sort((a, b) => b.score - a.score);
-  const index = rows.map((r) => r.item);
+  // Smooth small libraries: a single heading can qualify even in a book of one.
+  const size = rows.length + (automatic ? 2 : 0);
+  const inverse = counts.map((count) => (count ? Math.log1p(size / count) : 0));
+  for (const row of rows) for (const hit of row.hits) row.score += (hit % 2 ? 3 : 1) * inverse[Math.floor(hit / 2)];
+  // A stray word in a long body is insufficient. Never pad with recent
+  // entries or suggest a comparison with an entry outside the selection.
+  const selected = automatic
+    ? rows.filter(({ score, hits }) => score >= minimumScore && (hits.length >= 2 || hits.some((hit) => hit % 2)))
+    : rows;
+  selected.sort((a, b) => b.score - a.score);
+  if (automatic && selected.length > indexLimit) selected.length = indexLimit;
+  const index = selected.map((r) => r.item);
   const common = Math.max(3, rows.length / 2);
-  const limit = Math.min(rows.length, indexLimit);
+  const limit = Math.min(selected.length, indexLimit);
   for (let i = 0; i < limit; i++) {
-    const a = rows[i];
+    const a = selected[i];
     if (!a.score) break;
     for (let j = i + 1; j < limit; j++) {
-      const b = rows[j];
+      const b = selected[j];
       if (b.lesson.scope !== a.lesson.scope) continue;
       // Both hit lists are sorted by word index. Compare them without
       // materializing arrays of keys or losing the first matching pair.
-      let ai = 0, bi = 0;
+      let ai = 0,
+        bi = 0;
       while (ai < a.hits.length && bi < b.hits.length) {
-        const aw = Math.floor(a.hits[ai] / 2), bw = Math.floor(b.hits[bi] / 2);
+        const aw = Math.floor(a.hits[ai] / 2),
+          bw = Math.floor(b.hits[bi] / 2);
         if (aw === bw) {
           if (counts[aw] <= common)
             return { lessons: index, compare: { kind: a.item.kind, name: a.item.name, other: b.item.name } };

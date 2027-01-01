@@ -75,8 +75,7 @@ test("Lore: learn without opening the app, recall with a fresh worker, review pr
             answer("ok"),
           ]);
           await h.ask("For future deliveries, check the first attempt.", ctx);
-          assert.match(prompt, /without asking for approval/);
-          assert.ok(prompt.includes('\\"mode\\":\\"auto\\"'));
+          assert.doesNotMatch(prompt, /Use relevant Lore lessons|"lessons"/);
           assert.match(h.results().at(-1)!.text, /saved/);
           const me = withTicks(await scope.get(Personal, {}), "review")!;
           const current = () => me.library.value;
@@ -96,7 +95,7 @@ test("Lore: learn without opening the app, recall with a fresh worker, review pr
               },
               answer("ok"),
             ]);
-            await other.ask("Help me", ctx);
+            await other.ask("What is the return deadline?", ctx);
             assert.match(prompt, /Investigate a return deadline/);
             assert.doesNotMatch(prompt, /first attempt/);
             assert.match(other.results().at(-1)!.text, /first attempt/);
@@ -339,6 +338,24 @@ test("Lore: retrieve two older cases, compare and consolidate in a fresh session
       assert.match(prompt, /\\"compare\\":/);
       assert.doesNotMatch(prompt, /Controleer het vak|Bij twijfel gaat/);
       assert.match(h.results().at(-1)!.text, /Bij twijfel gaat/);
+      assert.doesNotMatch(prompt, /Tabel/);
+      for (const [question, matched] of [
+        ["Doe dat maar.", true],
+        ["What is the weather?", false],
+        ["Go ahead.", false],
+      ] as const) {
+        h.respond([
+          (input) => {
+            prompt = JSON.stringify(input.messages.at(-1));
+            return answer("OK");
+          },
+          answer("one_off"),
+        ]);
+        await h.ask(question, ctx);
+        await drain(h);
+        assert.equal(prompt.includes("Use relevant Lore lessons"), matched);
+        assert.equal(prompt.includes("Sorteer pakketjes"), matched);
+      }
       // A receipt from the preceding human run does not permit this merge.
       h.respond([call(merge), answer("ok"), answer("uncertain")]);
       await h.ask("Combineer ze.", ctx);

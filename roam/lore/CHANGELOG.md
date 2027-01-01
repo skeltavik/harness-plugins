@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.0]
+
+- Send at most three relevant descriptions and no recall prompt on a miss. Keep full manual lists and independent turn reviews.
+- Reuse the local Dutch/English vocabulary and support short, explicit continuations in the same conversation.
+
 ## [1.4.0]
 
 - Queue mandatory evaluations in Pi Durable without blocking the next message. No standalone skip call required. Keep automatic writes in the main turn; reviews are read-only and can consume tokens.

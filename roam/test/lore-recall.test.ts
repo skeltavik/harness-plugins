@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { indexLimit, type Lesson } from "../lore/contract.ts";
 import { recall, RecallIndex } from "../lore/recall.ts";
+import { focus } from "../lore/focus.ts";
 import { terms } from "../auto-learn/words.ts";
 
 // Reference implementation using the original word maps, frequency weighting,
@@ -78,10 +79,49 @@ test("Lore rank: empty focus does not tokenize; aliases and mixed scopes retain 
     lessons: lessons.map(({ name, kind, description }) => ({ name, kind, description })),
   });
   const book = { mode: "suggest" as const, revision: 1, active: lessons, drafts: [], history: [] };
-  for (const focus of [[], ["needle", "needle"], ["topic0", "context"], ["needle"]]) {
+  for (const focus of [[], ["needle", "needle"], ["context"], ["needle"]]) {
     const actual = index.prompt(book, "scope0", true, focus);
-    const expected = reference(lessons.filter(l => l.scope === "scope0"), focus, vocabulary);
-    assert.deepEqual(JSON.parse(actual.text!), { mode: book.mode, ...expected, lessons: expected.lessons.slice(0,indexLimit) });
+    if (!focus.includes("needle")) assert.equal(actual.text, "");
+    else {
+      const expected = reference([lessons[0], lessons[3]], focus, vocabulary);
+      assert.deepEqual(JSON.parse(actual.text!), { mode: book.mode, ...expected });
+    }
     assert.deepEqual(index.prompt(book, "scope0", true, focus, actual.token), { token: actual.token });
+  }
+});
+
+test("Lore prompt: strong matches only, bilingual in both directions, no padding, complete manual list", () => {
+  const active = fixture(24, 0, 1);
+  active[23].description = "Investigate network problems";
+  active[22].description = "Opslag en bestanden";
+  active[21].content = "Validate backup integrity";
+  for (const lesson of active.slice(0, 6)) lesson.description = "Shared hotel booking";
+  const book = { mode: "auto" as const, revision: 1, active, drafts: [], history: [] };
+  const index = new RecallIndex();
+  const prompt = (...words: string[]) => index.prompt(book, "scope0", true, words).text!;
+  for (const query of [["unrelated"], ["context"], ["backup", "reservekopie"], []]) assert.equal(prompt(...query), "");
+  for (const [query, expected] of [
+    [["netwerk"], [23]], [["files"], [22]], [["reservekopie", "integrity"], [21]], [["hotel"], [0, 1, 2]],
+  ] as const) {
+    const data = JSON.parse(prompt(...query));
+    assert.deepEqual(data.lessons.map((l: Lesson) => l.name), expected.map(i => active[i].name));
+    assert.doesNotMatch(JSON.stringify(data), /Validate backup/);
+    if (expected.length === 1) assert.equal(data.compare, undefined);
+  }
+  assert.equal(recall(active, []).lessons.length, 24);
+  assert.equal(indexLimit, 3);
+});
+
+test("Lore focus: only explicit continuations within a short, same-person conversation window", () => {
+  const start = focus("Check the network", "a", "here", 1);
+  const next = (text?: string, who = "a", where = "here", time = 2) => focus(text, who, where, time, start);
+  assert.deepEqual(next("Ja, doe dat maar."), start);
+  assert.deepEqual(next("Go ahead!"), start);
+  assert.deepEqual(next("Do it", "b").words, []);
+  assert.deepEqual(next("Do it", "a", "elsewhere").words, []);
+  assert.deepEqual(next("Do it", "a", "here", 900001).words, []);
+  assert.deepEqual(next().words, []);
+  for (const text of ["Ja", "Do it for billing instead", "Doe dat met de factuur", "", "Okay"]) {
+    assert.ok(!next(text).words.includes("network"));
   }
 });
