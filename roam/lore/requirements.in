@@ -1,0 +1,4 @@
+# Optional Bekko encoder, Linux x86-64 / CPython 3.13.
+onnxruntime==1.29.0
+tokenizers==0.22.2
+numpy==2.4.6

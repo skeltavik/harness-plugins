@@ -30,16 +30,29 @@ The server caches vocabulary per person and active version in memory (up to eigh
 
 ### Optional offline search (Linux x86-64)
 
-Install [Bekko A25M](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m) on the **Pi server** for hybrid ranking. The pinned encoder and tokenizer are local data files, not downloaded or updated by Lore. This is server-wide for people with Lore enabled. With `uv` and `hf` installed, use a fresh directory owned by the server user:
+Install [Bekko A25M](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m) on the **Pi server** for hybrid ranking. The pinned encoder and tokenizer are local data files, not downloaded or updated by Lore. This is server-wide for people with Lore enabled. With `uv` and CPython 3.13 already installed, run this from the same **harness-plugins checkout root** as the Roam plugin install. This lock is for standard CPython 3.13 on Linux x86-64 with glibc 2.28 or newer. Use a fresh directory owned by the server user:
 
 ```sh
 root="$HOME/.local/share/lore/bekko-a25m-v1"
 ( set -e; umask 077
-  uv venv --python 3.13 "$root/venv"
-  uv pip install --only-binary=:all: --python "$root/venv/bin/python" onnxruntime==1.29.0 tokenizers==0.22.2 numpy==2.4.6
-  hf download hotchpotch/bekko-embedding-v1-a25m --revision 44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c --local-dir "$root" tokenizer.json onnx/model.onnx
+  uv venv --no-python-downloads --python 3.13 "$root/venv"
+  uv pip install --only-binary=:all: --require-hashes --exclude-newer '48 hours' \
+    --default-index https://pypi.org/simple --python "$root/venv/bin/python" \
+    -r roam/lore/requirements-linux-x86_64-py313.txt
+  uv pip check --python "$root/venv/bin/python"
+  "$root/venv/bin/hf" download hotchpotch/bekko-embedding-v1-a25m --revision 44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c --local-dir "$root" tokenizer.json onnx/model.onnx
 )
 ```
+
+The [wheel lock](requirements-linux-x86_64-py313.txt) pins the full Python dependency graph to SHA-256 hashes and excludes source builds. The download uses the same locked environment's Hugging Face CLI, so no separate global `hf` install is needed. The model revision and runtime file-hash checks are separate from the wheel lock. To update the lock, resolve [requirements.in](requirements.in) for CPython 3.13 and `x86_64-manylinux_2_28` using the [official PyPI index](https://pypi.org/simple/) and the 48-hour age gate, for example:
+
+```sh
+uv pip compile --python-version 3.13 --python-platform x86_64-manylinux_2_28 \
+  --generate-hashes --only-binary=:all: --exclude-newer '48 hours' \
+  --default-index https://pypi.org/simple roam/lore/requirements.in -o /tmp/lore-resolved.txt
+```
+
+Keep only compatible, non-yanked PyPI wheel hashes in the checked-in lock, then verify a fresh hash-enforced installation before publishing.
 
 Reload Lore after setup. Move this directory away and reload to return to word-only search. No database changes. If the model is missing, busy, invalid, timed out or still indexing a large import, Lore uses word search. Off disables both paths. No embeddings are used by manual `list`, `read`, writes or evaluation.
 
