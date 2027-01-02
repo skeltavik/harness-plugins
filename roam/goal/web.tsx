@@ -5,7 +5,7 @@ import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { composerPart, type ComposerButtonProps, toolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useState } from "react";
 import { GoalStatus, type Inspection } from "./contract.ts";
-import { elapsed, tokens } from "./format.ts";
+import { elapsed, tokens, todoCardKind } from "./format.ts";
 import css from "./goal.module.css";
 import { goal } from "./plugin.ts";
 import { messages } from "./messages.ts";
@@ -17,8 +17,8 @@ export default defineFacet((_host, self) => {
   composerPart(self, { slot: "below", part: goal.id("panel"), component: ChecklistLine });
   toolCard(self, "todo", {
     describe({ args }) {
-      const read = args.kind === "object" && args.value.items === undefined;
-      return { kind: read ? "read" : "edit", verb: read ? messages.message("read") : messages.message("edit") };
+      const kind = todoCardKind(args);
+      return { kind, verb: messages.message(kind) };
     },
     summary: count => ({ message: messages.message("todos"), count }),
   });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { todo, ListDoc } from "../goal/todos.ts";
+import { todoCardKind } from "../goal/format.ts";
 import type { List } from "../goal/contract.ts";
 
 // Exercise the real tool's entry point against a transactional document stub.
@@ -94,4 +95,27 @@ test("status-only delta scales with changed tasks, not the size of the checklist
   assert.deepEqual(delta.structuredOutput, full.structuredOutput);
   assert.ok(JSON.stringify({updates}).length < JSON.stringify({items: expected}).length / 10);
   assert.ok(outputText(delta).length < outputText(full).length / 10);
+});
+
+// Check the classification the actual transcript callback uses, against
+// the same read/update/replace/clear requests sent to the real tool.
+test("todo transcript distinguishes reads from status updates and other writes", async () => {
+  const { call, writes } = fixture();
+  const steps = [
+    { args: {}, kind: "read", writes: 0 },
+    { args: { items: [item("Build")] }, kind: "edit", writes: 1 },
+    { args: { updates: [item("Build", "completed")] }, kind: "edit", writes: 2 },
+    { args: {}, kind: "read", writes: 2 },
+    { args: { items: [] }, kind: "edit", writes: 3 },
+  ] as const;
+  for (const step of steps) {
+    const args = structuredClone(step.args) as Parameters<typeof todo.execute>[0];
+    assert.equal(todoCardKind({ kind: "object", value: args }), step.kind);
+    await call(args);
+    assert.equal(writes(), step.writes);
+  }
+  // Incomplete or invalid write attempts should not be disguised as reads.
+  assert.equal(todoCardKind({ kind: "object", value: { updates: [] } }), "edit");
+  assert.equal(todoCardKind({ kind: "object", value: { items: [], updates: [] } }), "edit");
+  assert.equal(todoCardKind({ kind: "cut", text: "{\"updates\":" }), "edit");
 });
