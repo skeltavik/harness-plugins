@@ -8,9 +8,14 @@ const INSTRUCTIONS = "Title this session in the same language as the opening JSO
   "Specific topic or change, 2–6 words, ≤64 characters. Keep product names. No secrets, personal details, paths or URLs. " +
   "Only the plain title on one line, no prefix, quotes, markdown or trailing punctuation. Unclear: NONE.";
 
+const normalizeName = (text: string) => text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+
 // SDK 1.10–1.11: match the first-message name exactly, including the UTF-16 cut.
 export function firstName(text: string) {
-  const words = text.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  // Once a normalized prefix exceeds the 100-unit cut, the suffix cannot
+  // affect it. Fall back for whitespace-heavy openings or an exact boundary.
+  let words = normalizeName(text.length > 4096 ? text.slice(0, 1024) : text);
+  if (text.length > 4096 && words.length <= 100) words = normalizeName(text);
   return words.slice(0, words.length > 100 && /[\uD800-\uDBFF]/.test(words[99]!) ? 99 : 100).trimEnd();
 }
 
