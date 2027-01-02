@@ -1,3 +1,5 @@
+import type { CardArgs } from "@earendil-works/pi-roam/v1/web/transcript";
+
 export function elapsed(ms: number, locale = "en") {
   const unit = (value: number, unit: string) => value.toLocaleString(locale, {
     style: "unit", unit, unitDisplay: "narrow",
@@ -12,4 +14,10 @@ export function elapsed(ms: number, locale = "en") {
 
 export function tokens(n: number, locale = "en") {
   return n.toLocaleString(locale, { notation: "compact", maximumFractionDigits: 1 });
+}
+
+// The transcript must distinguish a read from either way of editing the list.
+export function todoCardKind(args: CardArgs): "read" | "edit" {
+  return args.kind === "object" && args.value.items === undefined && args.value.updates === undefined
+    ? "read" : "edit";
 }

@@ -22,7 +22,11 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
       { text: "Run the test suite", status: "pending" },
     ];
     const provider = await testModelProvider(server, {
-      workspace: pi, by: principal, script: [callAnswer("todo", { items }), "Ready.", callAnswer("todo", { items: [] }), "Cleared."],
+      workspace: pi, by: principal, script: [
+        callAnswer("todo", { items }), callAnswer("todo", {}),
+        callAnswer("todo", { updates: [{ text: items[3]!.text, status: "in_progress" }] }),
+        "Ready.", callAnswer("todo", { items: [] }), "Cleared.",
+      ],
     }, ctx);
     const { workspace } = await server.host.root(async c => makeWorkspace(await c.get(Things, {}), SessionWorkspace, {
       workspace: pi, name: "Test", by: { kind: "person", person: principal.person },
@@ -50,6 +54,16 @@ test("Todos updates above the composer, collapses and disappears when cleared", 
     await browser.enter();
     await browser.wait(`${node}?.innerText.includes("Todos (1/4)")`);
     await browser.wait('document.body.innerText.includes("Ready.")');
+    const activity = "[data-transcript-activity]";
+    await browser.click(activity);
+    const steps = `Array.from(document.querySelectorAll('[data-transcript-step="todo"]'), step => step.innerText)`;
+    await browser.wait(`${steps}.length === 3`);
+    const labels = await browser.evaluate<string[]>(steps);
+    assert.match(labels[0]!, /Update todos/);
+    assert.match(labels[1]!, /Read todos/);
+    assert.match(labels[2]!, /Update todos/);
+    // Leave the steps pane before checking the composer across reload.
+    await page.open(`/w/${pi}/${workspace}`);
     await browser.reload();
     await browser.wait(`${node}?.innerText.includes("Todos (1/4)")`);
     await browser.wait(`document.querySelector('${field}')`);
