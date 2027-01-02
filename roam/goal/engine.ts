@@ -68,12 +68,38 @@ export function monitoring(s: Log["state"]) {
   return s?.guard === "warn" || s?.guard === "pause";
 }
 
+// Without repetition monitoring, only the terminal Goal marker is needed.
+// A multipart reply can be large: avoid joining all of its text for this check.
+function finalSignal(content: AssistantMessage["content"]) {
+  for (let i=content.length-1;i>=0;i--) {
+    const part=content[i];
+    if (part.type !== "text") continue;
+    const tail=part.text.trimEnd();
+    if (!tail) continue;
+    // The longest marker has 14 UTF-16 code units. A suffix match must
+    // still start a line, or be at the start of the entire trimmed reply.
+    const match=/Goal: (complete|blocked)$/i.exec(tail.slice(-14));
+    if (!match) return;
+    const start=tail.length-match[0].length;
+    if (start && tail[start-1] !== "\n") {
+      if (tail.slice(0,start).trim()) return;
+      // Leading whitespace is trimmed only at the start of the whole
+      // reply, not after any earlier nonempty text block.
+      for (let j=0;j<i;j++) {
+        const before=content[j];
+        if (before.type === "text" && before.text.trim()) return;
+      }
+    }
+    return match[1].toLowerCase();
+  }
+}
+
 export function answerEvent(message: AssistantMessage, monitor = true): Extract<Event, {kind:"answer"}> {
   const calls = message.content.filter(c => c.type === "toolCall");
   const tools = calls.length > 0;
   const final = !tools && message.stopReason === "stop";
-  const text = final ? message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim() : "";
-  const result = /(?:^|\n)Goal: (complete|blocked)$/i.exec(text)?.[1]?.toLowerCase();
+  const text = final && monitor ? message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n").trim() : "";
+  const result = final ? (monitor ? /(?:^|\n)Goal: (complete|blocked)$/i.exec(text)?.[1]?.toLowerCase() : finalSignal(message.content)) : undefined;
   const observation: Signal | undefined = !monitor ? undefined
     : tools ? {kind:"call", key:calls.length===1 ? signature(JSON.stringify([calls[0].name,calls[0].arguments])) : undefined}
     : final ? {kind:"reply", key:signature(text)} : undefined;
